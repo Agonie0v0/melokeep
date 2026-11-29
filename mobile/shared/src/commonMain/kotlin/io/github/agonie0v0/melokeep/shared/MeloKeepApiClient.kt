@@ -497,7 +497,10 @@ class MeloKeepApiClient(
 		return true
 	}
 
-	fun resolveMediaUrl(rawPathOrUrl: String?): String? {
+	fun resolveMediaUrl(rawPathOrUrl: String?): String? =
+		resolveMediaUrl(rawPathOrUrl, forceRefreshMediaToken = false)
+
+	fun resolveMediaUrl(rawPathOrUrl: String?, forceRefreshMediaToken: Boolean): String? {
 		val trimmed = rawPathOrUrl?.trim() ?: return null
 		if (trimmed.isEmpty()) return null
 		val cfg = settingsStore.currentConfig()
@@ -559,10 +562,59 @@ class MeloKeepApiClient(
 		if (!isProtectedMediaPath(pathOnly)) {
 			return fullUrl
 		}
-		if (hasQueryParam(fullUrl, "media_token")) {
-			return fullUrl
+		val existingToken = extractQueryParamValue(fullUrl, "media_token")
+		if (existingToken != null) {
+			val shouldReplace = forceRefreshMediaToken ||
+				isExpiredTimestampedMediaToken(existingToken, nowEpochSeconds())
+			if (!shouldReplace) {
+				return fullUrl
+			}
+			val stripped = stripQueryParam(fullUrl, "media_token")
+			return appendQueryParam(stripped, "media_token", cfg.mediaToken)
 		}
 		return appendQueryParam(fullUrl, "media_token", cfg.mediaToken)
+	}
+
+	fun sanitizeMediaUrlForStorage(rawPathOrUrl: String?): String? {
+		val trimmed = rawPathOrUrl?.trim() ?: return null
+		if (trimmed.isEmpty()) return null
+		if (trimmed.startsWith("file:", ignoreCase = true) ||
+			trimmed.startsWith("content:", ignoreCase = true)
+		) {
+			return null
+		}
+		val hasKnownScheme = trimmed.startsWith("http://", ignoreCase = true) ||
+			trimmed.startsWith("https://", ignoreCase = true)
+		if (hasKnownScheme &&
+			hasQueryParam(trimmed, "u") &&
+			(hasQueryParam(trimmed, "t") || hasQueryParam(trimmed, "s") || hasQueryParam(trimmed, "p"))
+		) {
+			// Never persist direct Subsonic URLs carrying user/salt/token credentials.
+			return null
+		}
+		val cfg = settingsStore.currentConfig()
+		val base = cfg.baseUrl.trimEnd('/')
+		val strippedBase = if (hasKnownScheme &&
+			base.isNotEmpty() &&
+			trimmed.startsWith(base, ignoreCase = true) &&
+			(trimmed.length == base.length || trimmed[base.length] in charArrayOf('/', '?', '#'))
+		) {
+			trimmed.substring(base.length).ifEmpty { "/" }
+		} else if (trimmed.startsWith("api/") || trimmed.startsWith("downloads/")) {
+			"/$trimmed"
+		} else {
+			trimmed
+		}
+		val pathOnly = strippedBase.substringBefore('?').substringBefore('#')
+		return if (hasQueryParam(strippedBase, "media_token") &&
+			(strippedBase.startsWith("/") || isProtectedMediaPath(extractUrlPathOnly(strippedBase)))
+		) {
+			stripQueryParam(strippedBase, "media_token")
+		} else if (pathOnly.startsWith("/api/") || pathOnly.startsWith("/downloads/")) {
+			stripQueryParam(strippedBase, "media_token")
+		} else {
+			strippedBase
+		}
 	}
 
 	fun searchStream(
@@ -1436,6 +1488,125 @@ class MeloKeepApiClient(
 		)
 	)
 
+	suspend fun fetchResumeMinDurationPreference(): Int? {
+		val response = httpClient.get(buildUrl("/api/preferences")) {
+			applyMeloHeaders()
+		}
+		val prefs: MeloPreferencesDocument = decodeResponse(response)
+		return prefs.player?.resumeMinDurationSec?.let {
+			MeloPlaybackProgressPolicy.sanitizeResumeMinDurationSec(it)
+		}
+	}
+
+	suspend fun updateResumeMinDurationPreference(seconds: Int): Int {
+		val sanitized = MeloPlaybackProgressPolicy.sanitizeResumeMinDurationSec(seconds)
+		val response = httpClient.put(buildUrl("/api/preferences")) {
+			applyMeloHeaders()
+			contentType(ContentType.Application.Json)
+			setBody(
+				MeloPreferencesDocument(
+					player = MeloPlayerPreferencesPatch(
+						resumeMinDurationSec = sanitized,
+					)
+				)
+			)
+		}
+		val updated: MeloPreferencesDocument = decodeResponse(response)
+		return updated.player?.resumeMinDurationSec?.let {
+			MeloPlaybackProgressPolicy.sanitizeResumeMinDurationSec(it)
+		} ?: sanitized
+	}
+
+	suspend fun lookupPlaybackProgress(
+		trackId: String,
+		source: String? = null,
+		sourceId: String? = null,
+	): MeloPlaybackProgressLookupResponse {
+		val cleanTrackId = trackId.trim()
+		if (cleanTrackId.isEmpty()) {
+			return MeloPlaybackProgressLookupResponse(found = false, trackKey = "", item = null)
+		}
+		runCatching { refreshMediaTokenIfNeeded() }
+		val response = httpClient.get(buildUrl("/api/playback/progress/lookup")) {
+			applyMeloHeaders()
+			parameter("track_id", cleanTrackId)
+			source?.trim()?.takeIf { it.isNotEmpty() }?.let { parameter("source", it) }
+			sourceId?.trim()?.takeIf { it.isNotEmpty() }?.let { parameter("source_id", it) }
+		}
+		val parsed: MeloPlaybackProgressLookupResponse = decodeResponse(response)
+		return parsed.copy(item = parsed.item?.withResolvedUrls())
+	}
+
+	suspend fun listPlaybackProgress(
+		limit: Int = 20,
+		unfinishedOnly: Boolean = true,
+		trackIds: List<String> = emptyList(),
+		source: String? = null,
+	): List<MeloPlaybackProgress> {
+		val cleanTrackIds = trackIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(100)
+		runCatching { refreshMediaTokenIfNeeded() }
+		val response = httpClient.get(buildUrl("/api/playback/progress")) {
+			applyMeloHeaders()
+			parameter("limit", limit.coerceIn(1, 200))
+			if (unfinishedOnly) {
+				parameter("unfinished_only", "1")
+			}
+			if (cleanTrackIds.isNotEmpty()) {
+				parameter("track_ids", cleanTrackIds.joinToString(","))
+			}
+			source?.trim()?.takeIf { it.isNotEmpty() }?.let { parameter("source", it) }
+		}
+		return decodeResponse<MeloPlaybackProgressListResponse>(response).items.map { it.withResolvedUrls() }
+	}
+
+	suspend fun savePlaybackProgress(
+		request: MeloPlaybackProgressUpsertRequest,
+	): MeloPlaybackProgressWriteResponse {
+		val cleanTrackId = request.trackId.trim()
+		if (cleanTrackId.isEmpty()) {
+			return MeloPlaybackProgressWriteResponse(ok = true, ignored = true, item = null)
+		}
+		val normalized = request.copy(
+			trackId = cleanTrackId,
+			source = request.source?.trim()?.takeIf { it.isNotEmpty() },
+			sourceId = request.sourceId?.trim()?.takeIf { it.isNotEmpty() },
+			title = request.title?.trim()?.takeIf { it.isNotEmpty() },
+			artist = request.artist?.trim()?.takeIf { it.isNotEmpty() },
+			album = request.album?.trim()?.takeIf { it.isNotEmpty() },
+			cover = sanitizeMediaUrlForStorage(request.cover),
+			positionMs = request.positionMs.coerceAtLeast(0L),
+			durationMs = request.durationMs.coerceAtLeast(0L),
+		)
+		val response = httpClient.put(buildUrl("/api/playback/progress")) {
+			applyMeloHeaders()
+			contentType(ContentType.Application.Json)
+			setBody(normalized)
+		}
+		val parsed: MeloPlaybackProgressWriteResponse = decodeResponse(response)
+		return parsed.copy(item = parsed.item?.withResolvedUrls())
+	}
+
+	suspend fun deletePlaybackProgress(
+		trackId: String,
+		source: String? = null,
+		sourceId: String? = null,
+	): MeloPlaybackProgressDeleteResponse {
+		val cleanTrackId = trackId.trim()
+		if (cleanTrackId.isEmpty()) {
+			return MeloPlaybackProgressDeleteResponse(ok = true, deleted = false, trackKey = "")
+		}
+		val response = httpClient.delete(buildUrl("/api/playback/progress")) {
+			applyMeloHeaders()
+			parameter("track_id", cleanTrackId)
+			source?.trim()?.takeIf { it.isNotEmpty() }?.let { parameter("source", it) }
+			sourceId?.trim()?.takeIf { it.isNotEmpty() }?.let { parameter("source_id", it) }
+		}
+		return decodeResponse(response)
+	}
+
+	private fun MeloPlaybackProgress.withResolvedUrls(): MeloPlaybackProgress =
+		copy(cover = resolveMediaUrl(cover, forceRefreshMediaToken = true) ?: "")
+
 	private fun MeloTrack.withResolvedUrls(): MeloTrack {
 		val resolvedCover = resolveMediaUrl(cover)
 		val resolvedPlaybackUrl = resolveMediaUrl(playback.url)
@@ -1665,13 +1836,57 @@ class MeloKeepApiClient(
 		}
 
 		private fun hasQueryParam(url: String, key: String): Boolean {
+			return extractQueryParamValue(url, key) != null
+		}
+
+		private fun extractQueryParamValue(url: String, key: String): String? {
 			val qIndex = url.indexOf('?')
-			if (qIndex < 0) return false
+			if (qIndex < 0) return null
 			val afterQ = url.substring(qIndex + 1).substringBefore('#')
-			return afterQ.split('&').any { param ->
+			for (param in afterQ.split('&')) {
 				val name = param.substringBefore('=')
-				name == key
+				if (name == key) {
+					return if ('=' in param) param.substringAfter('=') else ""
+				}
 			}
+			return null
+		}
+
+		private fun stripQueryParam(url: String, key: String): String {
+			val qIndex = url.indexOf('?')
+			if (qIndex < 0) return url
+			val hashIndex = url.indexOf('#')
+			val beforeQ = url.substring(0, qIndex)
+			val queryEnd = if (hashIndex > qIndex) hashIndex else url.length
+			val afterQ = url.substring(qIndex + 1, queryEnd)
+			val fragmentPart = if (hashIndex > qIndex) url.substring(hashIndex) else ""
+			val kept = afterQ.split('&')
+				.filter { it.isNotEmpty() && it.substringBefore('=') != key }
+			return if (kept.isEmpty()) {
+				"$beforeQ$fragmentPart"
+			} else {
+				"$beforeQ?${kept.joinToString("&")}$fragmentPart"
+			}
+		}
+
+		private fun extractUrlPathOnly(url: String): String {
+			val schemeSep = url.indexOf("://")
+			val afterAuthority = if (schemeSep >= 0) {
+				val afterScheme = url.substring(schemeSep + 3)
+				val slashIdx = afterScheme.indexOf('/')
+				if (slashIdx >= 0) afterScheme.substring(slashIdx) else "/"
+			} else {
+				url
+			}
+			return afterAuthority.substringBefore('?').substringBefore('#')
+		}
+
+		private fun isExpiredTimestampedMediaToken(token: String, nowEpochSec: Long): Boolean {
+			val clean = token.trim()
+			val dotIdx = clean.indexOf('.')
+			if (dotIdx <= 0) return false
+			val expiresAt = clean.substring(0, dotIdx).toLongOrNull() ?: return false
+			return expiresAt <= nowEpochSec + MEDIA_TOKEN_REFRESH_BUFFER_SECONDS
 		}
 
 		private fun appendQueryParam(url: String, key: String, value: String): String {

@@ -4369,6 +4369,352 @@ class MeloKeepSharedTest {
 		controllerScope.cancel()
 		client.close()
 	}
+
+	@Test
+	fun playbackProgressPolicyEnforcesThresholdsAndFormatsClocks() {
+		assertEquals(listOf(0, 180, 300, 600, -1), MeloPlaybackProgressPolicy.RESUME_DURATION_PRESETS)
+		assertEquals(-1, MeloPlaybackProgressPolicy.sanitizeResumeMinDurationSec(-50))
+		assertEquals(-1, MeloPlaybackProgressPolicy.sanitizeResumeMinDurationSec(-1))
+		assertEquals(0, MeloPlaybackProgressPolicy.sanitizeResumeMinDurationSec(0))
+		assertEquals(180, MeloPlaybackProgressPolicy.sanitizeResumeMinDurationSec(180))
+		assertEquals(3600, MeloPlaybackProgressPolicy.sanitizeResumeMinDurationSec(9999))
+		assertEquals(0, MeloPlaybackProgressPolicy.sanitizeResumeMinDurationSec(null))
+
+		assertFalse(MeloPlaybackProgressPolicy.isSyncableTrackId(null))
+		assertFalse(MeloPlaybackProgressPolicy.isSyncableTrackId("  "))
+		assertFalse(MeloPlaybackProgressPolicy.isSyncableTrackId("device:42"))
+		assertFalse(MeloPlaybackProgressPolicy.isSyncableTrackId("mk:device:42"))
+		assertFalse(MeloPlaybackProgressPolicy.isSyncableTrackId("radio_123"))
+		assertFalse(MeloPlaybackProgressPolicy.isSyncableTrackId("mk:radio_123"))
+		assertTrue(MeloPlaybackProgressPolicy.isSyncableTrackId("navidrome-song-1"))
+		assertTrue(MeloPlaybackProgressPolicy.isSyncableTrackId("mk:asset:a1"))
+		assertTrue(MeloPlaybackProgressPolicy.isSyncableTrackId("cand-99"))
+
+		val validItem = MeloPlaybackProgress(
+			trackKey = "asset:a1",
+			trackId = "asset:a1",
+			positionMs = 45_000L,
+			durationMs = 240_000L,
+			completed = false,
+		)
+		assertTrue(MeloPlaybackProgressPolicy.shouldAutoResume(validItem, 240_000L, 0))
+		assertTrue(MeloPlaybackProgressPolicy.shouldAutoResume(validItem, 240_000L, 180))
+		assertFalse(MeloPlaybackProgressPolicy.shouldAutoResume(validItem, 240_000L, 300))
+		assertFalse(MeloPlaybackProgressPolicy.shouldAutoResume(validItem, 240_000L, -1))
+		assertFalse(MeloPlaybackProgressPolicy.shouldAutoResume(validItem.copy(completed = true), 240_000L, 0))
+		assertFalse(MeloPlaybackProgressPolicy.shouldAutoResume(validItem.copy(positionMs = 4_999L), 240_000L, 0))
+		assertTrue(MeloPlaybackProgressPolicy.shouldAutoResume(validItem.copy(positionMs = 5_000L), 240_000L, 0))
+		assertFalse(MeloPlaybackProgressPolicy.shouldAutoResume(validItem.copy(positionMs = 235_001L), 240_000L, 0))
+		assertTrue(MeloPlaybackProgressPolicy.shouldAutoResume(validItem.copy(positionMs = 235_000L), 240_000L, 0))
+		assertFalse(
+			MeloPlaybackProgressPolicy.shouldAutoResume(
+				MeloPlaybackProgress(trackId = "long", positionMs = 980_000L, durationMs = 1_000_000L),
+				1_000_000L,
+				0,
+			)
+		)
+		assertTrue(
+			MeloPlaybackProgressPolicy.shouldAutoResume(
+				MeloPlaybackProgress(trackId = "long", positionMs = 979_999L, durationMs = 1_000_000L),
+				1_000_000L,
+				0,
+			)
+		)
+		assertFalse(
+			MeloPlaybackProgressPolicy.shouldAutoResume(
+				MeloPlaybackProgress(trackId = "unknown-dur", positionMs = 30_000L, durationMs = 0L),
+				0L,
+				180,
+			)
+		)
+
+		assertFalse(MeloPlaybackProgressPolicy.shouldMarkCompleted(12_000L, 14_000L))
+		assertTrue(MeloPlaybackProgressPolicy.shouldMarkCompleted(195_000L, 200_000L))
+		assertTrue(MeloPlaybackProgressPolicy.shouldMarkCompleted(980_000L, 1_000_000L))
+		assertFalse(MeloPlaybackProgressPolicy.shouldMarkCompleted(50_000L, 200_000L))
+
+		assertFalse(MeloPlaybackProgressPolicy.shouldReportProgress(4_000L, -1L, force = false))
+		assertTrue(MeloPlaybackProgressPolicy.shouldReportProgress(5_000L, -1L, force = false))
+		assertFalse(MeloPlaybackProgressPolicy.shouldReportProgress(7_500L, 5_000L, force = false))
+		assertTrue(MeloPlaybackProgressPolicy.shouldReportProgress(8_000L, 5_000L, force = false))
+		assertTrue(MeloPlaybackProgressPolicy.shouldReportProgress(1_200L, 1_000L, force = true))
+
+		assertEquals("00:05", MeloPlaybackProgressPolicy.formatClock(5_000L))
+		assertEquals("01:05", MeloPlaybackProgressPolicy.formatClock(65_000L))
+		assertEquals("1:01:05", MeloPlaybackProgressPolicy.formatClock(3_665_000L))
+		assertEquals("剩 03:15", MeloPlaybackProgressPolicy.formatRemaining(45_000L, 240_000L))
+		assertEquals("", MeloPlaybackProgressPolicy.formatRemaining(45_000L, 0L))
+	}
+
+	@Test
+	fun apiClientAndControllerManagePlaybackProgressAndPreferences() = runTest {
+		val backing = InMemorySettings()
+		val store = MeloSettingsStore(backing)
+		store.saveSession(
+			baseUrl = "https://melo.example.com",
+			username = "admin",
+			bearerToken = "tok-prog",
+			tokenId = "tid-prog",
+			mediaToken = "1800000000.progsig",
+			mediaTokenExpiresAt = 1800000000L,
+			authEnabled = true,
+		)
+
+		var remoteResumeSec = 300
+		val deletedQueries = mutableListOf<String>()
+		val jsonHeaders = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+
+		val engine = MockEngine { request ->
+			val path = request.url.encodedPath
+			when {
+				request.method == HttpMethod.Get && path == "/api/playback/progress/lookup" -> {
+					assertEquals("asset:a1", request.url.parameters["track_id"])
+					assertEquals("local", request.url.parameters["source"])
+					assertEquals("a1", request.url.parameters["source_id"])
+					respond(
+						content = """{"found":true,"track_key":"asset:a1","item":{"track_key":"asset:a1","track_id":"asset:a1","source":"local","source_id":"a1","title":"Night Podcast","artist":"Host","album":"Vol.1","cover":"/api/files/cover?path=asset%3Aa1","position_ms":42000,"duration_ms":320000,"completed":false,"client_updated_at":1700000010000,"updated_at":1700000011000}}""",
+						status = HttpStatusCode.OK,
+						headers = jsonHeaders,
+					)
+				}
+				request.method == HttpMethod.Get && path == "/api/playback/progress" -> {
+					assertEquals("1", request.url.parameters["unfinished_only"])
+					assertEquals("20", request.url.parameters["limit"])
+					respond(
+						content = """{"items":[{"track_key":"asset:a1","track_id":"asset:a1","source":"local","source_id":"a1","title":"Night Podcast","artist":"Host","album":"Vol.1","cover":"/api/files/cover?path=asset%3Aa1","position_ms":42000,"duration_ms":320000,"completed":false,"client_updated_at":1700000010000,"updated_at":1700000011000},{"track_key":"navidrome:nd-9","track_id":"navidrome-nd-9","source":"navidrome","source_id":"nd-9","title":"Symphony No.5","artist":"Orchestra","album":"Classics","cover":"cov-9","position_ms":90000,"duration_ms":600000,"completed":false,"client_updated_at":1700000020000,"updated_at":1700000021000}]}""",
+						status = HttpStatusCode.OK,
+						headers = jsonHeaders,
+					)
+				}
+				request.method == HttpMethod.Put && path == "/api/playback/progress" -> {
+					val body = meloJson.parseToJsonElement(request.body.toByteArray().decodeToString()).jsonObject
+					assertEquals("asset:a1", body["track_id"]?.jsonPrimitive?.contentOrNull)
+					assertEquals("local", body["source"]?.jsonPrimitive?.contentOrNull)
+					assertEquals("60000", body["position_ms"]?.jsonPrimitive?.contentOrNull)
+					respond(
+						content = """{"ok":true,"ignored":false,"item":{"track_key":"asset:a1","track_id":"asset:a1","source":"local","source_id":"a1","title":"Night Podcast","artist":"Host","album":"Vol.1","cover":"/api/files/cover?path=asset%3Aa1","position_ms":60000,"duration_ms":320000,"completed":false,"client_updated_at":1700000030000,"updated_at":1700000031000}}""",
+						status = HttpStatusCode.OK,
+						headers = jsonHeaders,
+					)
+				}
+				request.method == HttpMethod.Delete && path == "/api/playback/progress" -> {
+					val tid = request.url.parameters["track_id"].orEmpty()
+					deletedQueries += tid
+					respond(
+						content = """{"ok":true,"deleted":true,"track_key":"$tid"}""",
+						status = HttpStatusCode.OK,
+						headers = jsonHeaders,
+					)
+				}
+				request.method == HttpMethod.Get && path == "/api/preferences" -> respond(
+					content = """{"player":{"resume_min_duration_sec":$remoteResumeSec}}""",
+					status = HttpStatusCode.OK,
+					headers = jsonHeaders,
+				)
+				request.method == HttpMethod.Put && path == "/api/preferences" -> {
+					val body = meloJson.parseToJsonElement(request.body.toByteArray().decodeToString()).jsonObject
+					val nextSec = body["player"]?.jsonObject?.get("resume_min_duration_sec")?.jsonPrimitive?.contentOrNull?.toIntOrNull() ?: 0
+					remoteResumeSec = nextSec
+					respond(
+						content = """{"player":{"resume_min_duration_sec":$remoteResumeSec}}""",
+						status = HttpStatusCode.OK,
+						headers = jsonHeaders,
+					)
+				}
+				else -> respond("{}", HttpStatusCode.NotFound, jsonHeaders)
+			}
+		}
+
+		val client = MeloKeepApiClient(
+			settingsStore = store,
+			httpClientEngine = engine,
+			nowEpochSeconds = { 1700000000L },
+		)
+
+		val lookup = client.lookupPlaybackProgress("asset:a1", source = "local", sourceId = "a1")
+		assertTrue(lookup.found)
+		assertEquals("asset:a1", lookup.trackKey)
+		assertEquals(42_000L, lookup.item?.positionMs)
+		assertEquals(
+			"https://melo.example.com/api/files/cover?path=asset%3Aa1&media_token=1800000000.progsig",
+			lookup.item?.cover,
+		)
+
+		val list = client.listPlaybackProgress(limit = 20, unfinishedOnly = true)
+		assertEquals(2, list.size)
+		assertEquals("cov-9", list[1].cover)
+
+		val saved = client.savePlaybackProgress(
+			MeloPlaybackProgressUpsertRequest(
+				trackId = "asset:a1",
+				source = "local",
+				sourceId = "a1",
+				title = "Night Podcast",
+				positionMs = 60_000L,
+				durationMs = 320_000L,
+				clientUpdatedAt = 1700000030000L,
+			)
+		)
+		assertTrue(saved.ok)
+		assertFalse(saved.ignored)
+		assertEquals(60_000L, saved.item?.positionMs)
+
+		val del = client.deletePlaybackProgress("asset:a1", source = "local", sourceId = "a1")
+		assertTrue(del.ok)
+		assertTrue(del.deleted)
+		assertEquals(listOf("asset:a1"), deletedQueries)
+
+		val controllerScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+		val controller = MeloPlaybackProgressController(client, store, controllerScope)
+		controller.syncPreferencesFromServer()
+		val syncedState = withContext(Dispatchers.Default) {
+			withTimeout(5_000L) {
+				controller.state.first { it.resumeMinDurationSec == 300 }
+			}
+		}
+		assertEquals(300, syncedState.resumeMinDurationSec)
+		assertEquals(300, MeloSettingsStore(backing).resumeMinDurationSec.value)
+
+		controller.refresh(silent = false)
+		val loadedState = withContext(Dispatchers.Default) {
+			withTimeout(5_000L) {
+				controller.state.first { !it.loading && it.items.size == 2 }
+			}
+		}
+		assertEquals(2, loadedState.items.size)
+
+		controller.dismiss(loadedState.items.first())
+		val afterDismiss = withContext(Dispatchers.Default) {
+			withTimeout(5_000L) {
+				controller.state.first { it.items.size == 1 }
+			}
+		}
+		assertEquals("navidrome:nd-9", afterDismiss.items.single().trackKey)
+
+		controller.setResumeMinDurationSec(600)
+		val afterThreshold = withContext(Dispatchers.Default) {
+			withTimeout(5_000L) {
+				controller.state.first { it.resumeMinDurationSec == 600 && it.noticeMessage != null }
+			}
+		}
+		assertEquals(600, afterThreshold.resumeMinDurationSec)
+		assertEquals(600, remoteResumeSec)
+		assertEquals(600, MeloSettingsStore(backing).resumeMinDurationSec.value)
+
+		controllerScope.cancel()
+		client.close()
+	}
+
+	@Test
+	fun playbackProgressSanitizesCoversAndRefreshesExpiredMediaToken() = runTest {
+		val backing = InMemorySettings()
+		val store = MeloSettingsStore(backing)
+		store.saveSession(
+			baseUrl = "https://melo.example.com",
+			username = "admin",
+			bearerToken = "tok-refresh",
+			tokenId = "tid-refresh",
+			mediaToken = "1700000000.expired",
+			mediaTokenExpiresAt = 1700000100L, // within 300s refresh buffer at now=1700000000
+			authEnabled = true,
+		)
+
+		var tokenRefreshCalls = 0
+		var uploadedCover: String? = "UNSET"
+		val jsonHeaders = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+
+		val engine = MockEngine { request ->
+			val path = request.url.encodedPath
+			when {
+				request.method == HttpMethod.Post && path == "/api/auth/media-token" -> {
+					tokenRefreshCalls++
+					respond(
+						content = """{"media_token":"1900000000.fresh","expires_at":1900000000}""",
+						status = HttpStatusCode.OK,
+						headers = jsonHeaders,
+					)
+				}
+				request.method == HttpMethod.Get && path == "/api/playback/progress/lookup" -> respond(
+					content = """{"found":true,"track_key":"asset:a1","item":{"track_key":"asset:a1","track_id":"asset:a1","source":"local","source_id":"a1","title":"Podcast","cover":"https://melo.example.com/api/files/cover?path=asset%3Aa1&media_token=stale-token","position_ms":15000,"duration_ms":200000,"completed":false,"client_updated_at":1700000000000,"updated_at":1700000001000}}""",
+					status = HttpStatusCode.OK,
+					headers = jsonHeaders,
+				)
+				request.method == HttpMethod.Get && path == "/api/playback/progress" -> respond(
+					content = """{"items":[{"track_key":"asset:a1","track_id":"asset:a1","source":"local","source_id":"a1","title":"Podcast","cover":"/api/files/cover?path=asset%3Aa1&media_token=1600000000.old","position_ms":15000,"duration_ms":200000,"completed":false,"client_updated_at":1700000000000,"updated_at":1700000001000}]}""",
+					status = HttpStatusCode.OK,
+					headers = jsonHeaders,
+				)
+				request.method == HttpMethod.Put && path == "/api/playback/progress" -> {
+					val body = meloJson.parseToJsonElement(request.body.toByteArray().decodeToString()).jsonObject
+					uploadedCover = body["cover"]?.jsonPrimitive?.contentOrNull
+					respond(
+						content = """{"ok":true,"ignored":false,"item":{"track_key":"asset:a1","track_id":"asset:a1","source":"local","source_id":"a1","title":"Podcast","cover":"/api/files/cover?path=asset%3Aa1","position_ms":0,"duration_ms":200000,"completed":false,"client_updated_at":1700000002000,"updated_at":1700000002000}}""",
+						status = HttpStatusCode.OK,
+						headers = jsonHeaders,
+					)
+				}
+				else -> respond("{}", HttpStatusCode.NotFound, jsonHeaders)
+			}
+		}
+
+		val client = MeloKeepApiClient(
+			settingsStore = store,
+			httpClientEngine = engine,
+			nowEpochSeconds = { 1700000000L },
+		)
+
+		// Cover sanitization strips baseUrl + media_token and blocks Subsonic credential URLs
+		assertEquals(
+			"/api/files/cover?path=asset%3Aa1",
+			client.sanitizeMediaUrlForStorage("https://melo.example.com/api/files/cover?path=asset%3Aa1&media_token=1700000000.expired"),
+		)
+		assertEquals(
+			"/api/stream/trk-1?v=2",
+			client.sanitizeMediaUrlForStorage("/api/stream/trk-1?media_token=stale&v=2"),
+		)
+		assertNull(
+			client.sanitizeMediaUrlForStorage("https://navidrome.local/rest/getCoverArt.view?id=mf-123&u=alice&t=abc&s=xyz"),
+		)
+		assertEquals("mf-123", client.sanitizeMediaUrlForStorage("mf-123"))
+
+		// Expired timestamped media_token is replaced even by 1-arg resolveMediaUrl
+		assertEquals(
+			"https://melo.example.com/api/files/cover?path=a&media_token=1700000000.expired",
+			client.resolveMediaUrl("https://melo.example.com/api/files/cover?path=a&media_token=1600000000.old"),
+		)
+
+		// lookupPlaybackProgress refreshes expired media_token before resolving returned cover
+		val lookup = client.lookupPlaybackProgress("asset:a1", source = "local", sourceId = "a1")
+		assertEquals(1, tokenRefreshCalls)
+		assertEquals(
+			"https://melo.example.com/api/files/cover?path=asset%3Aa1&media_token=1900000000.fresh",
+			lookup.item?.cover,
+		)
+
+		// listPlaybackProgress replaces stale media_token using refreshed session token (no extra refresh needed now)
+		val list = client.listPlaybackProgress(limit = 10, unfinishedOnly = true)
+		assertEquals(1, tokenRefreshCalls)
+		assertEquals(
+			"https://melo.example.com/api/files/cover?path=asset%3Aa1&media_token=1900000000.fresh",
+			list.single().cover,
+		)
+
+		// savePlaybackProgress sanitizes cover before PUT
+		client.savePlaybackProgress(
+			MeloPlaybackProgressUpsertRequest(
+				trackId = "asset:a1",
+				source = "local",
+				sourceId = "a1",
+				cover = "https://melo.example.com/api/files/cover?path=asset%3Aa1&media_token=1900000000.fresh",
+				positionMs = 0L,
+				durationMs = 200_000L,
+				completed = false,
+				clientUpdatedAt = 1700000002000L,
+			)
+		)
+		assertEquals("/api/files/cover?path=asset%3Aa1", uploadedCover)
+		client.close()
+	}
 }
 
 class MeloSourceLabelRegistryTest {

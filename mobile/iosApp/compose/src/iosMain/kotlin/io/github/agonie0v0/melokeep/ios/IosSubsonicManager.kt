@@ -825,6 +825,23 @@ class IosSubsonicManager(
 		}
 	}
 
+	suspend fun fetchSongById(songId: String): Result<IosTrackItem> {
+		val normalizedId = songId.trim()
+		if (normalizedId.isBlank()) {
+			return Result.failure(IllegalArgumentException("歌曲 ID 不能为空"))
+		}
+		val activeClient = client ?: return Result.failure(IllegalStateException("未连接 Navidrome 服务器"))
+		val activeServerId = _state.value.activeServer?.id
+		return try {
+			val song = activeClient.getSong(normalizedId)
+			Result.success(song.toIosTrack(activeClient, activeServerId))
+		} catch (e: CancellationException) {
+			throw e
+		} catch (e: Throwable) {
+			Result.failure(e)
+		}
+	}
+
 	suspend fun fetchArtistDetail(artistId: String): Result<Pair<IosArtistSummary, List<IosAlbumSummary>>> {
 		val activeClient = client ?: return Result.failure(IllegalStateException("未连接 Navidrome 服务器"))
 		return try {

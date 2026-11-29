@@ -3138,3 +3138,158 @@ class MeloDailyRecommendController(
 		return existing.toMutableList().apply { set(idx, incoming) }
 	}
 }
+
+data class MeloPlaybackProgressUiState(
+	val items: List<MeloPlaybackProgress> = emptyList(),
+	val loading: Boolean = false,
+	val resumeMinDurationSec: Int = MeloPlaybackProgressPolicy.DEFAULT_RESUME_MIN_DURATION_SEC,
+	val errorMessage: String? = null,
+	val noticeMessage: String? = null,
+)
+
+class MeloPlaybackProgressController(
+	private val apiClient: MeloKeepApiClient,
+	private val settingsStore: MeloSettingsStore = apiClient.settingsStore,
+	private val scope: CoroutineScope,
+) {
+	private val _state = MutableStateFlow(
+		MeloPlaybackProgressUiState(
+			resumeMinDurationSec = settingsStore.resumeMinDurationSec.value,
+		)
+	)
+	val state: StateFlow<MeloPlaybackProgressUiState> = _state.asStateFlow()
+
+	private var refreshJob: Job? = null
+
+	init {
+		scope.launch {
+			settingsStore.resumeMinDurationSec.collect { sec ->
+				_state.update { it.copy(resumeMinDurationSec = sec) }
+			}
+		}
+		scope.launch {
+			settingsStore.config.collect { cfg ->
+				if (!cfg.isAuthenticated) {
+					refreshJob?.cancel()
+					_state.update { it.copy(items = emptyList(), loading = false) }
+				}
+			}
+		}
+	}
+
+	fun refresh(silent: Boolean = false, limit: Int = 20) {
+		if (!settingsStore.currentConfig().isAuthenticated) {
+			_state.update { it.copy(items = emptyList(), loading = false) }
+			return
+		}
+		refreshJob?.cancel()
+		refreshJob = scope.launch {
+			if (!silent) {
+				_state.update { it.copy(loading = true, errorMessage = null) }
+			}
+			try {
+				val list = apiClient.listPlaybackProgress(limit = limit, unfinishedOnly = true)
+				_state.update { it.copy(items = list, loading = false) }
+			} catch (e: CancellationException) {
+				_state.update { it.copy(loading = false) }
+				throw e
+			} catch (e: Throwable) {
+				_state.update {
+					it.copy(
+						loading = false,
+						errorMessage = if (silent) it.errorMessage else (e.message ?: "加载播放进度失败"),
+					)
+				}
+			}
+		}
+	}
+
+	fun dismiss(item: MeloPlaybackProgress) {
+		val targetKey = item.trackKey
+		val targetId = item.trackId.ifBlank { targetKey }
+		if (targetId.isBlank()) return
+		val previousItems = _state.value.items
+		_state.update { current ->
+			current.copy(
+				items = current.items.filterNot { candidate ->
+					if (targetKey.isNotBlank() && candidate.trackKey.isNotBlank()) {
+						candidate.trackKey == targetKey
+					} else {
+						candidate.trackId == item.trackId
+					}
+				}
+			)
+		}
+		if (!settingsStore.currentConfig().isAuthenticated) return
+		scope.launch {
+			try {
+				apiClient.deletePlaybackProgress(
+					trackId = targetId,
+					source = item.source.takeIf { it.isNotBlank() },
+					sourceId = item.sourceId.takeIf { it.isNotBlank() },
+				)
+			} catch (e: CancellationException) {
+				throw e
+			} catch (e: Throwable) {
+				_state.update {
+					it.copy(
+						items = previousItems,
+						errorMessage = e.message ?: "清除播放进度失败",
+					)
+				}
+			}
+		}
+	}
+
+	fun setResumeMinDurationSec(seconds: Int) {
+		val sanitized = MeloPlaybackProgressPolicy.sanitizeResumeMinDurationSec(seconds)
+		settingsStore.setResumeMinDurationSec(sanitized)
+		_state.update {
+			it.copy(
+				resumeMinDurationSec = sanitized,
+				noticeMessage = if (sanitized < 0) {
+					"已关闭自动续播"
+				} else {
+					"自动续播门槛已设为：${MeloPlaybackProgressPolicy.presetLabel(sanitized)}"
+				},
+			)
+		}
+		if (!settingsStore.currentConfig().isAuthenticated) return
+		scope.launch {
+			try {
+				val synced = apiClient.updateResumeMinDurationPreference(sanitized)
+				if (synced != settingsStore.resumeMinDurationSec.value) {
+					settingsStore.setResumeMinDurationSec(synced)
+				}
+			} catch (e: CancellationException) {
+				throw e
+			} catch (_: Throwable) {
+				// Ignore silent preference sync failures; local setting remains active.
+			}
+		}
+	}
+
+	fun syncPreferencesFromServer() {
+		if (!settingsStore.currentConfig().isAuthenticated) return
+		scope.launch {
+			try {
+				val remote = apiClient.fetchResumeMinDurationPreference()
+				if (remote != null && remote != settingsStore.resumeMinDurationSec.value) {
+					settingsStore.setResumeMinDurationSec(remote)
+				}
+			} catch (e: CancellationException) {
+				throw e
+			} catch (_: Throwable) {
+				// Ignore silent server preference sync failures.
+			}
+		}
+	}
+
+	fun clearError() {
+		_state.update { it.copy(errorMessage = null) }
+	}
+
+	fun clearNotice() {
+		_state.update { it.copy(noticeMessage = null) }
+	}
+}

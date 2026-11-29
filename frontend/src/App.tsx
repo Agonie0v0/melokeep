@@ -48,8 +48,22 @@ import {
   ApiError,
   api,
   deleteDownloadJob,
+  deletePlaybackProgress,
+  listPlaybackProgress,
+  lookupPlaybackProgress,
   reportListeningHistory,
+  savePlaybackProgress,
 } from "./api";
+import {
+  buildPlayableTrackFromProgress,
+  formatProgressClock,
+  isSyncableWebTrack,
+  shouldAutoResumeProgress,
+  shouldMarkProgressCompleted,
+  shouldReportWebProgress,
+  type PlaybackProgressItem,
+  type PlaybackProgressUpsertPayload,
+} from "./playback-progress";
 import { shouldReportWebListeningHistory } from "./daily-utils";
 import {
   countDeletableDownloadFiles,
@@ -539,7 +553,13 @@ export function App() {
     [volume, setVolume] = useState(initialPlayer.volume),
     [shuffle, setShuffle] = useState(initialPlayer.shuffle),
     [repeat, setRepeat] = useState(initialPlayer.repeat),
-    [playbackRate, setPlaybackRate] = useState(initialPlayer.playbackRate);
+    [playbackRate, setPlaybackRate] = useState(initialPlayer.playbackRate),
+    [resumeMinDurationSec, setResumeMinDurationSec] = useState(
+      initialPlayer.resumeMinDurationSec,
+    );
+  const [continueListening, setContinueListening] = useState<
+    PlaybackProgressItem[]
+  >([]);
   const [lyricText, setLyricText] = useState(""),
     [lines, setLines] = useState<LyricLine[]>([]),
     [follow, setFollow] = useState(initialPlayer.follow),
@@ -561,6 +581,7 @@ export function App() {
     shuffle,
     repeat,
     playbackRate,
+    resumeMinDurationSec,
     follow,
     largeLyrics,
     lyricsFontSize,
@@ -611,6 +632,9 @@ export function App() {
       if (patch.shuffle !== undefined) setShuffle(next.shuffle);
       if (patch.repeat !== undefined) setRepeat(next.repeat);
       if (patch.playbackRate !== undefined) setPlaybackRate(next.playbackRate);
+      if (patch.resumeMinDurationSec !== undefined) {
+        setResumeMinDurationSec(next.resumeMinDurationSec);
+      }
       if (patch.follow !== undefined) setFollow(next.follow);
       if (
         patch.largeLyrics !== undefined ||
@@ -700,7 +724,61 @@ export function App() {
     bufferingRef = useRef(false),
     historyReportedRef = useRef<string | null>(null),
     nextRef = useRef<() => void>(() => {}),
-    draggedQueueIdRef = useRef<string | null>(null);
+    draggedQueueIdRef = useRef<string | null>(null),
+    loginRequiredRef = useRef(false),
+    progressListSeqRef = useRef(0),
+    lastProgressListRefreshAtRef = useRef(0),
+    seekReportTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null),
+    autoAdvanceEndedTrackIdRef = useRef<string | null>(null),
+    manualSeekSeqRef = useRef(0),
+    remoteSyncSeqRef = useRef(0),
+    clientUpdatedAtRef = useRef(0),
+    progressSyncRef = useRef<{
+      generation: number;
+      track: Track | null;
+      trackKey: string;
+      lastReportedMs: number;
+      lastSyncedUpdatedAt: number;
+      manualSeek: boolean;
+      pendingManualSeekFlush: boolean;
+      pendingResumeItem: PlaybackProgressItem | null;
+      lookupSettled: boolean;
+      metadataReady: boolean;
+      autoResumeApplied: boolean;
+      skipAutoResume: boolean;
+      completedReported: boolean;
+    }>({
+      generation: 0,
+      track: null,
+      trackKey: "",
+      lastReportedMs: 0,
+      lastSyncedUpdatedAt: 0,
+      manualSeek: false,
+      pendingManualSeekFlush: false,
+      pendingResumeItem: null,
+      lookupSettled: true,
+      metadataReady: false,
+      autoResumeApplied: false,
+      skipAutoResume: false,
+      completedReported: false,
+    });
+  loginRequiredRef.current = loginRequired;
+  const refreshContinueListening = useCallback(async () => {
+    if (loginRequiredRef.current) return;
+    const seq = ++progressListSeqRef.current;
+    try {
+      const res = await listPlaybackProgress({
+        unfinishedOnly: true,
+        limit: 20,
+      });
+      if (seq === progressListSeqRef.current && !loginRequiredRef.current) {
+        lastProgressListRefreshAtRef.current = Date.now();
+        setContinueListening(Array.isArray(res?.items) ? res.items : []);
+      }
+    } catch {
+      /* Keep current list on transient failures. */
+    }
+  }, []);
   useEffect(() => {
     if (!shuffle) {
       shuffleOrderRef.current = { signature: "", tracks: [], cursor: -1 };
@@ -865,6 +943,7 @@ export function App() {
           setShuffle(nextPlayer.shuffle);
           setRepeat(nextPlayer.repeat);
           setPlaybackRate(nextPlayer.playbackRate);
+          setResumeMinDurationSec(nextPlayer.resumeMinDurationSec);
           setFollow(nextPlayer.follow);
           setLargeLyrics(nextPlayer.largeLyrics);
           setLyricsFontSize(nextPlayer.lyricsFontSize);
@@ -954,6 +1033,8 @@ export function App() {
             curPlayer.shuffle !== DEFAULT_PLAYER_PREFS.shuffle ||
             curPlayer.repeat !== DEFAULT_PLAYER_PREFS.repeat ||
             curPlayer.playbackRate !== DEFAULT_PLAYER_PREFS.playbackRate ||
+            curPlayer.resumeMinDurationSec !==
+              DEFAULT_PLAYER_PREFS.resumeMinDurationSec ||
             curPlayer.follow !== DEFAULT_PLAYER_PREFS.follow ||
             curPlayer.largeLyrics !== DEFAULT_PLAYER_PREFS.largeLyrics ||
             curPlayer.lyricsFontSize !== DEFAULT_PLAYER_PREFS.lyricsFontSize ||
@@ -976,7 +1057,8 @@ export function App() {
   );
   async function load() {
     const prefSeq = getPreferencesMutationSeq();
-    const [cfg, favs, list, downloads, collections, serverPrefs] =
+    const progressSeq = ++progressListSeqRef.current;
+    const [cfg, favs, list, downloads, collections, serverPrefs, progressRes] =
       await Promise.all([
         api<Config>("/config"),
         api<Track[]>("/favorites"),
@@ -984,12 +1066,21 @@ export function App() {
         api<DownloadJob[]>("/downloads?limit=500"),
         api<PlaylistSummary[]>("/playlists"),
         fetchServerPreferences().catch(() => null),
+        listPlaybackProgress({ unfinishedOnly: true, limit: 20 }).catch(
+          () => null,
+        ),
       ]);
     setConfig(cfg);
     setFavorites(favs);
     setPlaylist(list);
     setJobs(downloads);
     setSavedPlaylists(collections);
+    if (progressRes && progressSeq === progressListSeqRef.current) {
+      lastProgressListRefreshAtRef.current = Date.now();
+      setContinueListening(
+        Array.isArray(progressRes.items) ? progressRes.items : [],
+      );
+    }
     if (serverPrefs && getPreferencesMutationSeq() === prefSeq) {
       applyServerPreferences(serverPrefs);
     }
@@ -1021,6 +1112,12 @@ export function App() {
       eventSource.current?.close();
       eventSource.current = null;
       searchJob.current = null;
+      if (seekReportTimerRef.current !== null) {
+        clearTimeout(seekReportTimerRef.current);
+        seekReportTimerRef.current = null;
+      }
+      loginRequiredRef.current = true;
+      setContinueListening([]);
       setSearching(false);
       setAuthEnabled(true);
       setLoginRequired(true);
@@ -1030,7 +1127,10 @@ export function App() {
       .then((status) => {
         setAuthEnabled(Boolean(status.required));
         if (status.authenticated) load().catch(fail);
-        else setLoginRequired(true);
+        else {
+          loginRequiredRef.current = true;
+          setLoginRequired(true);
+        }
       })
       .catch(fail);
     return () => {
@@ -1365,12 +1465,367 @@ export function App() {
       browser: navigator.userAgent.slice(0, 300),
     }).catch(() => {});
   }
+  function nextClientUpdatedAt(): number {
+    const now = Date.now();
+    const next =
+      now > clientUpdatedAtRef.current ? now : clientUpdatedAtRef.current + 1;
+    clientUpdatedAtRef.current = next;
+    return next;
+  }
+  function maybeApplyAutoResume(generation: number) {
+    const sync = progressSyncRef.current;
+    if (
+      sync.generation !== generation ||
+      playGeneration.current !== generation ||
+      sync.skipAutoResume ||
+      sync.manualSeek ||
+      sync.autoResumeApplied ||
+      !sync.metadataReady ||
+      !sync.pendingResumeItem
+    ) {
+      return;
+    }
+    const element = audio.current;
+    const track = sync.track;
+    if (!element || !track || !element.getAttribute("src")) return;
+
+    const item = sync.pendingResumeItem;
+    const durSec =
+      Number.isFinite(element.duration) && element.duration > 0
+        ? element.duration
+        : track.duration || 0;
+    if (
+      !shouldAutoResumeProgress(
+        item,
+        durSec,
+        playerPrefsRef.current.resumeMinDurationSec,
+      )
+    ) {
+      return;
+    }
+
+    const maxTargetSec = durSec > 1 ? durSec - 1 : item.position_ms / 1000;
+    const targetSec = Math.max(
+      0,
+      Math.min(item.position_ms / 1000, maxTargetSec),
+    );
+    if (element.currentTime > targetSec && element.currentTime >= 5) {
+      return;
+    }
+
+    const targetPosMs = Math.round(targetSec * 1000);
+    sync.autoResumeApplied = true;
+    sync.lastReportedMs = targetPosMs;
+    element.currentTime = targetSec;
+    playbackClock.set(targetSec);
+    setNotice(`已同步续播至 ${formatProgressClock(targetPosMs)}`);
+  }
+  function sendProgressReport(options: {
+    track: Track;
+    generation: number;
+    positionSec: number;
+    durationSec: number;
+    completed: boolean;
+    keepalive?: boolean;
+    refreshList?: boolean;
+  }) {
+    if (loginRequiredRef.current || !isSyncableWebTrack(options.track)) return;
+    const durMs =
+      Number.isFinite(options.durationSec) && options.durationSec > 0
+        ? Math.round(options.durationSec * 1000)
+        : 0;
+    const posMs = options.completed
+      ? 0
+      : Math.max(0, Math.round(options.positionSec * 1000));
+    const payload: PlaybackProgressUpsertPayload = {
+      track_id: options.track.id,
+      source: options.track.source || undefined,
+      source_id: options.track.source_id || undefined,
+      title: options.track.title || undefined,
+      artist: options.track.artist || undefined,
+      album: options.track.album || undefined,
+      cover: options.track.cover || undefined,
+      position_ms: posMs,
+      duration_ms: durMs,
+      completed: options.completed,
+      client_updated_at: nextClientUpdatedAt(),
+    };
+    const sync = progressSyncRef.current;
+    if (sync.generation === options.generation) {
+      sync.lastReportedMs = posMs;
+      sync.pendingManualSeekFlush = false;
+      if (options.completed) {
+        sync.completedReported = true;
+      }
+    }
+    void savePlaybackProgress(payload, { keepalive: options.keepalive })
+      .then((res) => {
+        if (
+          res?.item &&
+          !res.ignored &&
+          progressSyncRef.current.generation === options.generation
+        ) {
+          progressSyncRef.current.trackKey =
+            res.item.track_key || progressSyncRef.current.trackKey;
+          progressSyncRef.current.lastSyncedUpdatedAt = Math.max(
+            progressSyncRef.current.lastSyncedUpdatedAt,
+            res.item.updated_at || 0,
+          );
+        }
+        if (options.refreshList && !options.keepalive) {
+          void refreshContinueListening();
+        }
+      })
+      .catch(() => {});
+  }
+  function flushCurrentProgress(
+    keepalive: boolean,
+    options: {
+      refreshList?: boolean;
+      minDeltaMs?: number;
+      explicitSeek?: boolean;
+    } = {},
+  ) {
+    if (seekReportTimerRef.current !== null) {
+      clearTimeout(seekReportTimerRef.current);
+      seekReportTimerRef.current = null;
+    }
+    const sync = progressSyncRef.current;
+    const track = sync.track || currentRef.current;
+    const element = audio.current;
+    if (
+      loginRequiredRef.current ||
+      !track ||
+      !isSyncableWebTrack(track) ||
+      sync.generation !== playGeneration.current ||
+      sync.completedReported ||
+      !element?.getAttribute("src")
+    ) {
+      return;
+    }
+    const posSec = Number.isFinite(element.currentTime)
+      ? element.currentTime
+      : playbackClock.get();
+    const durSec =
+      Number.isFinite(element.duration) && element.duration > 0
+        ? element.duration
+        : track.duration || 0;
+    const completed =
+      element.ended || shouldMarkProgressCompleted(posSec, durSec);
+    if (completed) {
+      sendProgressReport({
+        track,
+        generation: sync.generation,
+        positionSec: 0,
+        durationSec: durSec,
+        completed: true,
+        keepalive,
+        refreshList: options.refreshList ?? !keepalive,
+      });
+      return;
+    }
+    const explicitSeek = Boolean(
+      (options.explicitSeek || sync.pendingManualSeekFlush) && durSec > 0,
+    );
+    if (
+      !shouldReportWebProgress(posSec, sync.lastReportedMs, true, explicitSeek)
+    ) {
+      return;
+    }
+    const posMs = Math.round(posSec * 1000);
+    const minDeltaMs = options.minDeltaMs ?? 500;
+    if (
+      !explicitSeek &&
+      sync.lastReportedMs > 0 &&
+      Math.abs(posMs - sync.lastReportedMs) < minDeltaMs
+    ) {
+      return;
+    }
+    sendProgressReport({
+      track,
+      generation: sync.generation,
+      positionSec: posSec,
+      durationSec: durSec,
+      completed: false,
+      keepalive,
+      refreshList: options.refreshList ?? !keepalive,
+    });
+  }
+  function maybeReportPlaybackProgress(
+    positionSec: number,
+    durationSec: number,
+  ) {
+    const sync = progressSyncRef.current;
+    const track = sync.track || currentRef.current;
+    if (
+      loginRequiredRef.current ||
+      !track ||
+      !isSyncableWebTrack(track) ||
+      sync.generation !== playGeneration.current ||
+      sync.completedReported
+    ) {
+      return;
+    }
+    if (shouldMarkProgressCompleted(positionSec, durationSec)) {
+      sendProgressReport({
+        track,
+        generation: sync.generation,
+        positionSec: 0,
+        durationSec,
+        completed: true,
+        refreshList: true,
+      });
+      return;
+    }
+    if (!sync.lookupSettled) return;
+    if (!shouldReportWebProgress(positionSec, sync.lastReportedMs, false)) {
+      return;
+    }
+    sendProgressReport({
+      track,
+      generation: sync.generation,
+      positionSec,
+      durationSec,
+      completed: false,
+    });
+  }
+  async function syncCurrentTrackRemoteProgress(
+    track: Track,
+    generation: number,
+    element: HTMLAudioElement,
+  ) {
+    if (
+      loginRequiredRef.current ||
+      !isSyncableWebTrack(track) ||
+      !element.getAttribute("src") ||
+      element.ended
+    ) {
+      return;
+    }
+    const checkSeq = ++remoteSyncSeqRef.current;
+    const manualSeekAtStart = manualSeekSeqRef.current;
+    try {
+      const resp = await lookupPlaybackProgress({
+        track_id: track.id,
+        source: track.source || undefined,
+        source_id: track.source_id || undefined,
+      });
+      const sync = progressSyncRef.current;
+      if (
+        checkSeq !== remoteSyncSeqRef.current ||
+        manualSeekSeqRef.current !== manualSeekAtStart ||
+        sync.generation !== generation ||
+        playGeneration.current !== generation ||
+        !element.getAttribute("src") ||
+        element.ended
+      ) {
+        return;
+      }
+      if (!resp.found || !resp.item) return;
+      const item = resp.item;
+      if (item.track_key) {
+        sync.trackKey = item.track_key;
+      }
+      const currentMs = Math.round((element.currentTime || 0) * 1000);
+      const durSec =
+        Number.isFinite(element.duration) && element.duration > 0
+          ? element.duration
+          : track.duration || 0;
+      if (
+        item.updated_at > sync.lastSyncedUpdatedAt &&
+        Math.abs(item.position_ms - currentMs) >= 3000 &&
+        shouldAutoResumeProgress(
+          item,
+          durSec,
+          playerPrefsRef.current.resumeMinDurationSec,
+        )
+      ) {
+        const maxTargetSec = durSec > 1 ? durSec - 1 : item.position_ms / 1000;
+        const targetSec = Math.max(
+          0,
+          Math.min(item.position_ms / 1000, maxTargetSec),
+        );
+        const targetPosMs = Math.round(targetSec * 1000);
+        sync.lastSyncedUpdatedAt = item.updated_at;
+        sync.lastReportedMs = targetPosMs;
+        element.currentTime = targetSec;
+        playbackClock.set(targetSec);
+        setNotice(`已同步续播至 ${formatProgressClock(targetPosMs)}`);
+      } else {
+        sync.lastSyncedUpdatedAt = Math.max(
+          sync.lastSyncedUpdatedAt,
+          item.updated_at || 0,
+        );
+      }
+    } catch {
+      /* Ignore transient lookup errors during foreground/resume sync. */
+    }
+  }
+  const progressHandlersRef = useRef({
+    flushHidden: () => {},
+    syncVisible: () => {},
+  });
+  progressHandlersRef.current = {
+    flushHidden: () => {
+      flushCurrentProgress(true);
+    },
+    syncVisible: () => {
+      if (loginRequiredRef.current) return;
+      if (Date.now() - lastProgressListRefreshAtRef.current >= 2000) {
+        void refreshContinueListening();
+      }
+      const element = audio.current;
+      const track = currentRef.current;
+      if (
+        track &&
+        element &&
+        element.getAttribute("src") &&
+        !element.ended &&
+        progressSyncRef.current.generation === playGeneration.current
+      ) {
+        void syncCurrentTrackRemoteProgress(
+          track,
+          playGeneration.current,
+          element,
+        );
+      }
+    },
+  };
+  useEffect(() => {
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "hidden") {
+        progressHandlersRef.current.flushHidden();
+      } else if (document.visibilityState === "visible") {
+        progressHandlersRef.current.syncVisible();
+      }
+    };
+    const onPageHide = () => {
+      progressHandlersRef.current.flushHidden();
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    window.addEventListener("pagehide", onPageHide);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      window.removeEventListener("pagehide", onPageHide);
+      if (seekReportTimerRef.current !== null) {
+        clearTimeout(seekReportTimerRef.current);
+        seekReportTimerRef.current = null;
+      }
+    };
+  }, []);
   async function play(
     track: Track,
     context: Track[] = [track],
     fromQueue = false,
     preserveShuffle = false,
+    options?: { skipAutoResume?: boolean },
   ) {
+    flushCurrentProgress(false);
+    const skipAutoResume =
+      Boolean(options?.skipAutoResume) ||
+      (autoAdvanceEndedTrackIdRef.current !== null &&
+        autoAdvanceEndedTrackIdRef.current === track.id);
+    autoAdvanceEndedTrackIdRef.current = null;
     playbackQueue.current = context;
     playingFromQueue.current = fromQueue;
     if (shuffle && !preserveShuffle) {
@@ -1385,6 +1840,22 @@ export function App() {
     }
     const generation = ++playGeneration.current;
     historyReportedRef.current = null;
+    const syncable = !loginRequiredRef.current && isSyncableWebTrack(track);
+    progressSyncRef.current = {
+      generation,
+      track,
+      trackKey: "",
+      lastReportedMs: 0,
+      lastSyncedUpdatedAt: 0,
+      manualSeek: false,
+      pendingManualSeekFlush: false,
+      pendingResumeItem: null,
+      lookupSettled: !syncable || skipAutoResume,
+      metadataReady: false,
+      autoResumeApplied: false,
+      skipAutoResume,
+      completedReported: false,
+    };
     audio.current?.pause();
     // load() can discard the queued pause event; keep failed preparation in sync.
     setPlaying(false);
@@ -1398,6 +1869,38 @@ export function App() {
     setLines([]);
     playbackClock.set(0);
     setDuration(track.duration);
+    if (syncable && !skipAutoResume) {
+      void lookupPlaybackProgress({
+        track_id: track.id,
+        source: track.source || undefined,
+        source_id: track.source_id || undefined,
+      })
+        .then((resp) => {
+          const sync = progressSyncRef.current;
+          if (
+            sync.generation !== generation ||
+            playGeneration.current !== generation
+          ) {
+            return;
+          }
+          sync.lookupSettled = true;
+          sync.trackKey =
+            resp.track_key || resp.item?.track_key || sync.trackKey;
+          if (resp.found && resp.item) {
+            sync.lastSyncedUpdatedAt = Math.max(
+              sync.lastSyncedUpdatedAt,
+              resp.item.updated_at || 0,
+            );
+            sync.pendingResumeItem = resp.item;
+            maybeApplyAutoResume(generation);
+          }
+        })
+        .catch(() => {
+          if (progressSyncRef.current.generation === generation) {
+            progressSyncRef.current.lookupSettled = true;
+          }
+        });
+    }
     void api<{ text: string }>(`/tracks/${track.id}/lyrics`)
       .then(({ text }) => {
         if (generation !== playGeneration.current) return;
@@ -1418,6 +1921,9 @@ export function App() {
           ? track
           : await api<Track>(`/tracks/${track.id}/playback`, "POST");
       if (generation !== playGeneration.current) return false;
+      if (progressSyncRef.current.generation === generation) {
+        progressSyncRef.current.track = prepared;
+      }
       setCurrent(prepared);
       setTracks((previous) =>
         previous.map((item) => (item.id === prepared.id ? prepared : item)),
@@ -1455,6 +1961,26 @@ export function App() {
       return true;
     } catch (error) {
       if (generation === playGeneration.current) {
+        if (
+          stage === "prepare" &&
+          error instanceof ApiError &&
+          error.status === 404 &&
+          track.source !== "navidrome" &&
+          track.source !== "local"
+        ) {
+          reportPlayback(
+            track,
+            "failed",
+            stage,
+            `${error.name}: ${error.message}`,
+          );
+          setNotice(
+            track.title
+              ? `「${track.title}」的在线试听链接已失效，请重新搜索该曲目后播放`
+              : "该在线曲目的试听链接已失效，请重新搜索后播放",
+          );
+          return false;
+        }
         const message = playbackErrorMessage(error);
         if (!message) return false;
         reportPlayback(
@@ -1504,11 +2030,37 @@ export function App() {
   }
   function seek(seconds: number) {
     if (audio.current?.src && audio.current.readyState > 0) {
-      audio.current.currentTime = Math.min(
-        seconds,
-        audio.current.duration || duration,
-      );
-      playbackClock.set(seconds);
+      const dur =
+        Number.isFinite(audio.current.duration) && audio.current.duration > 0
+          ? audio.current.duration
+          : duration;
+      const clamped = Math.max(0, dur > 0 ? Math.min(seconds, dur) : seconds);
+      audio.current.currentTime = clamped;
+      playbackClock.set(clamped);
+      manualSeekSeqRef.current += 1;
+      const sync = progressSyncRef.current;
+      if (sync.generation === playGeneration.current && sync.track) {
+        sync.manualSeek = true;
+        sync.pendingManualSeekFlush = true;
+        sync.pendingResumeItem = null;
+        sync.completedReported = false;
+        if (seekReportTimerRef.current !== null) {
+          clearTimeout(seekReportTimerRef.current);
+          seekReportTimerRef.current = null;
+        }
+        if (isSyncableWebTrack(sync.track) && !loginRequiredRef.current) {
+          const targetGeneration = sync.generation;
+          seekReportTimerRef.current = setTimeout(() => {
+            seekReportTimerRef.current = null;
+            if (progressSyncRef.current.generation !== targetGeneration) return;
+            flushCurrentProgress(false, {
+              refreshList: true,
+              minDeltaMs: 0,
+              explicitSeek: true,
+            });
+          }, 800);
+        }
+      }
     }
   }
   async function toggle() {
@@ -1518,7 +2070,13 @@ export function App() {
         await play(current, playbackQueue.current, playingFromQueue.current);
         return;
       }
-      await audio.current.play().catch((error) => {
+      const element = audio.current;
+      void syncCurrentTrackRemoteProgress(
+        current,
+        playGeneration.current,
+        element,
+      );
+      await element.play().catch((error) => {
         const message = playbackErrorMessage(error);
         if (!message) return;
         reportPlayback(
@@ -2617,12 +3175,21 @@ export function App() {
     );
     if (currentRef.current && deletedTrackIds.has(currentRef.current.id)) {
       ++playGeneration.current;
+      if (seekReportTimerRef.current !== null) {
+        clearTimeout(seekReportTimerRef.current);
+        seekReportTimerRef.current = null;
+      }
+      progressSyncRef.current.track = null;
+      progressSyncRef.current.completedReported = true;
       audio.current?.pause();
       audio.current?.removeAttribute("src");
       audio.current?.load();
       setCurrent(null);
       setLoadingPlay(false);
     }
+    setContinueListening((previous) =>
+      previous.filter((item) => !deletedTrackIds.has(item.track_id)),
+    );
   }
   async function manageJobs(
     action: string,
@@ -3631,6 +4198,42 @@ export function App() {
       </div>
     </>
   );
+  const continueListeningProps = {
+    items: continueListening,
+    resumeMinDurationSec,
+    onResume: (item: PlaybackProgressItem) => {
+      const playable = buildPlayableTrackFromProgress(item);
+      void play(playable, [playable], false);
+    },
+    onDismiss: (item: PlaybackProgressItem) => {
+      setContinueListening((previous) =>
+        previous.filter((entry) =>
+          item.track_key
+            ? entry.track_key !== item.track_key
+            : entry.track_id !== item.track_id,
+        ),
+      );
+      void deletePlaybackProgress({
+        track_id: item.track_id || item.track_key,
+        source: item.source || undefined,
+        source_id: item.source_id || undefined,
+      })
+        .then(() => {
+          const sync = progressSyncRef.current;
+          if (sync.trackKey && sync.trackKey === item.track_key) {
+            sync.lastReportedMs = 0;
+            sync.lastSyncedUpdatedAt = 0;
+          }
+        })
+        .catch((error) => {
+          void refreshContinueListening();
+          fail(error);
+        });
+    },
+    onChangeResumeMinDurationSec: (seconds: number) => {
+      updatePlayerPrefs({ resumeMinDurationSec: seconds }, { debounceMs: 0 });
+    },
+  };
   return (
     <>
       <audio
@@ -3645,6 +4248,7 @@ export function App() {
               ? element!.duration
               : currentRef.current?.duration || 0;
           maybeReportListeningHistory(pos, dur);
+          maybeReportPlaybackProgress(pos, dur);
         }}
         onDurationChange={() =>
           setDuration(
@@ -3653,12 +4257,17 @@ export function App() {
               : currentRef.current?.duration || 0,
           )
         }
-        onLoadedMetadata={() =>
+        onLoadedMetadata={() => {
           applyAudioPlaybackRate(
             audio.current,
             playerPrefsRef.current.playbackRate,
-          )
-        }
+          );
+          const sync = progressSyncRef.current;
+          if (sync.generation === playGeneration.current) {
+            sync.metadataReady = true;
+            maybeApplyAutoResume(sync.generation);
+          }
+        }}
         onPlay={() => {
           applyAudioPlaybackRate(
             audio.current,
@@ -3690,7 +4299,21 @@ export function App() {
             );
           }
         }}
-        onPause={() => setPlaying(false)}
+        onPause={() => {
+          setPlaying(false);
+          const element = audio.current;
+          if (
+            element &&
+            !element.ended &&
+            element.getAttribute("src") &&
+            !progressSyncRef.current.completedReported
+          ) {
+            flushCurrentProgress(false, {
+              refreshList: true,
+              minDeltaMs: 300,
+            });
+          }
+        }}
         onEnded={() => {
           const element = audio.current;
           const dur =
@@ -3699,13 +4322,38 @@ export function App() {
               : currentRef.current?.duration || 0;
           const pos = Math.max(element?.currentTime || 0, dur);
           maybeReportListeningHistory(pos, dur);
+          const endedTrack = currentRef.current;
+          if (
+            endedTrack &&
+            isSyncableWebTrack(endedTrack) &&
+            !progressSyncRef.current.completedReported &&
+            progressSyncRef.current.generation === playGeneration.current
+          ) {
+            sendProgressReport({
+              track: endedTrack,
+              generation: playGeneration.current,
+              positionSec: 0,
+              durationSec: dur,
+              completed: true,
+              refreshList: true,
+            });
+          } else if (
+            progressSyncRef.current.generation === playGeneration.current
+          ) {
+            progressSyncRef.current.completedReported = true;
+          }
           if (sleepStopAfterCurrentRef.current) {
             sleepStopAfterCurrentRef.current = false;
             setSleepTimer(null);
             setNotice("睡眠定时已结束，已停止播放");
             return;
           }
-          nextRef.current();
+          autoAdvanceEndedTrackIdRef.current = endedTrack?.id ?? null;
+          try {
+            nextRef.current();
+          } finally {
+            autoAdvanceEndedTrackIdRef.current = null;
+          }
         }}
         onError={() => {
           if (!audio.current?.getAttribute("src") || !currentRef.current)
@@ -4190,6 +4838,7 @@ export function App() {
               volumeControl={volumeControl}
               playbackRate={playbackRate}
               queueListContent={renderQueueList(false)}
+              continueListening={continueListeningProps}
               onBack={() => setView(returnView)}
               onTogglePlay={() => void toggle()}
               onSeek={seek}
@@ -4728,6 +5377,7 @@ export function App() {
               setTab={setLibraryTab}
               initialJobFocus={libraryJobFocus}
               onClearJobFocus={() => setLibraryJobFocus(null)}
+              continueListening={continueListeningProps}
               openSettings={openSettings}
               files={files}
               selected={selectedFiles}
@@ -5526,6 +6176,7 @@ export function App() {
                   password: loginPass,
                 });
                 setAuthEnabled(true);
+                loginRequiredRef.current = false;
                 setLoginRequired(false);
                 setLoginPass("");
                 setShowLoginPassword(false);

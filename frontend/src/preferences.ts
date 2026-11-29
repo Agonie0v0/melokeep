@@ -1,5 +1,9 @@
 import { api } from "./api.ts";
 import {
+  DEFAULT_RESUME_MIN_DURATION_SEC,
+  sanitizeResumeMinDurationSec,
+} from "./playback-progress.ts";
+import {
   DEFAULT_APPEARANCE,
   HEX_ACCENT_COLOR,
   THEME_PRESETS,
@@ -45,6 +49,7 @@ export interface PlayerPreferences {
   shuffle?: boolean;
   repeat?: boolean;
   playback_rate?: number;
+  resume_min_duration_sec?: number;
   follow_lyrics?: boolean;
   large_lyrics?: boolean;
   lyrics_font_size?: number;
@@ -74,6 +79,7 @@ export interface LocalPlayerState {
   shuffle: boolean;
   repeat: boolean;
   playbackRate: number;
+  resumeMinDurationSec: number;
   follow: boolean;
   largeLyrics: boolean;
   lyricsFontSize: number;
@@ -89,6 +95,7 @@ export const DEFAULT_PLAYER_PREFS: LocalPlayerState = {
   shuffle: false,
   repeat: true,
   playbackRate: DEFAULT_PLAYBACK_RATE,
+  resumeMinDurationSec: DEFAULT_RESUME_MIN_DURATION_SEC,
   follow: true,
   largeLyrics: false,
   lyricsFontSize: DEFAULT_LYRICS_FONT_SIZE,
@@ -212,6 +219,10 @@ export function normalizePlayerPrefs(
     shuffle: typeof raw.shuffle === "boolean" ? raw.shuffle : fallback.shuffle,
     repeat: typeof raw.repeat === "boolean" ? raw.repeat : fallback.repeat,
     playbackRate: sanitizePlaybackRate(raw.playbackRate, fallback.playbackRate),
+    resumeMinDurationSec: sanitizeResumeMinDurationSec(
+      raw.resumeMinDurationSec,
+      fallback.resumeMinDurationSec,
+    ),
     follow: typeof raw.follow === "boolean" ? raw.follow : fallback.follow,
     largeLyrics,
     lyricsFontSize,
@@ -238,6 +249,7 @@ export function parsePlayerPreferences(
       shuffle: dto.shuffle,
       repeat: dto.repeat,
       playbackRate: dto.playback_rate,
+      resumeMinDurationSec: dto.resume_min_duration_sec,
       follow: dto.follow_lyrics,
       largeLyrics: dto.large_lyrics,
       lyricsFontSize: dto.lyrics_font_size,
@@ -258,6 +270,7 @@ export function toPlayerPreferences(
     shuffle: clean.shuffle,
     repeat: clean.repeat,
     playback_rate: clean.playbackRate,
+    resume_min_duration_sec: clean.resumeMinDurationSec,
     follow_lyrics: clean.follow,
     large_lyrics: clean.largeLyrics,
     lyrics_font_size: clean.lyricsFontSize,

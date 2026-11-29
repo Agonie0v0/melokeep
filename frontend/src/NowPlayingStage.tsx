@@ -32,6 +32,10 @@ import {
   X,
 } from "lucide-react";
 import { Button, Cover } from "./components";
+import {
+  ContinueListeningBar,
+  type ContinueListeningBarProps,
+} from "./ContinueListeningBar";
 import { type LyricLine } from "./lyrics";
 import {
   PlaybackRateControl,
@@ -100,6 +104,7 @@ export function NowPlayingStage({
   volumeControl,
   playbackRate = DEFAULT_PLAYBACK_RATE,
   queueListContent,
+  continueListening,
   onBack,
   onTogglePlay,
   onSeek,
@@ -153,6 +158,7 @@ export function NowPlayingStage({
   volumeControl: ReactNode;
   playbackRate?: number;
   queueListContent: ReactNode;
+  continueListening?: Omit<ContinueListeningBarProps, "compact">;
   onBack: () => void;
   onTogglePlay: () => void;
   onSeek: (seconds: number) => void;
@@ -999,7 +1005,12 @@ export function NowPlayingStage({
           </footer>
         </>
       ) : (
-        <div className="empty">尚未播放曲目。返回搜索，选择一首音乐。</div>
+        <div className="np-empty-stage">
+          <div className="empty">尚未播放曲目。返回搜索，选择一首音乐。</div>
+          {continueListening && (
+            <ContinueListeningBar {...continueListening} compact />
+          )}
+        </div>
       )}
     </section>
   );

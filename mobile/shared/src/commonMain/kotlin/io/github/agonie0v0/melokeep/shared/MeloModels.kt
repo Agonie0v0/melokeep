@@ -1006,3 +1006,204 @@ sealed interface MeloDailyRecommendEvent {
 	data class Done(val payload: MeloDailyRecommendDonePayload) : MeloDailyRecommendEvent
 	data class Error(val detail: String) : MeloDailyRecommendEvent
 }
+
+@Serializable
+data class MeloPlaybackProgress(
+	@SerialName("track_key")
+	val trackKey: String = "",
+	@SerialName("track_id")
+	val trackId: String = "",
+	val source: String = "",
+	@SerialName("source_id")
+	val sourceId: String = "",
+	val title: String = "",
+	val artist: String = "",
+	val album: String = "",
+	val cover: String = "",
+	@SerialName("position_ms")
+	val positionMs: Long = 0L,
+	@SerialName("duration_ms")
+	val durationMs: Long = 0L,
+	val completed: Boolean = false,
+	@SerialName("client_updated_at")
+	val clientUpdatedAt: Long = 0L,
+	@SerialName("updated_at")
+	val updatedAt: Long = 0L,
+) {
+	val progressFraction: Float
+		get() = if (durationMs > 0L) {
+			(positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+		} else {
+			0f
+		}
+}
+
+@Serializable
+data class MeloPlaybackProgressUpsertRequest(
+	@SerialName("track_id")
+	val trackId: String,
+	val source: String? = null,
+	@SerialName("source_id")
+	val sourceId: String? = null,
+	val title: String? = null,
+	val artist: String? = null,
+	val album: String? = null,
+	val cover: String? = null,
+	@SerialName("position_ms")
+	val positionMs: Long,
+	@SerialName("duration_ms")
+	val durationMs: Long,
+	val completed: Boolean? = null,
+	@SerialName("client_updated_at")
+	val clientUpdatedAt: Long? = null,
+)
+
+@Serializable
+data class MeloPlaybackProgressLookupResponse(
+	val found: Boolean = false,
+	@SerialName("track_key")
+	val trackKey: String = "",
+	val item: MeloPlaybackProgress? = null,
+)
+
+@Serializable
+data class MeloPlaybackProgressListResponse(
+	val items: List<MeloPlaybackProgress> = emptyList(),
+)
+
+@Serializable
+data class MeloPlaybackProgressWriteResponse(
+	val ok: Boolean = false,
+	val ignored: Boolean = false,
+	val item: MeloPlaybackProgress? = null,
+)
+
+@Serializable
+data class MeloPlaybackProgressDeleteResponse(
+	val ok: Boolean = false,
+	val deleted: Boolean = false,
+	@SerialName("track_key")
+	val trackKey: String = "",
+)
+
+@Serializable
+internal data class MeloPlayerPreferencesPatch(
+	@SerialName("resume_min_duration_sec")
+	val resumeMinDurationSec: Int? = null,
+)
+
+@Serializable
+internal data class MeloPreferencesDocument(
+	val player: MeloPlayerPreferencesPatch? = null,
+)
+
+object MeloPlaybackProgressPolicy {
+	const val DEFAULT_RESUME_MIN_DURATION_SEC: Int = 0
+	val RESUME_DURATION_PRESETS: List<Int> = listOf(0, 180, 300, 600, -1)
+	const val MIN_RESUME_POSITION_MS: Long = 5_000L
+	const val MIN_REMAINING_MS: Long = 5_000L
+	const val COMPLETED_RATIO: Double = 0.98
+	const val MIN_AUTO_COMPLETE_DURATION_MS: Long = 15_000L
+	const val REPORT_INTERVAL_MS: Long = 10_000L
+	const val REPORT_MIN_DELTA_MS: Long = 3_000L
+	const val SEEK_DEBOUNCE_MS: Long = 800L
+	const val RESUME_STALE_DIFF_MS: Long = 3_000L
+
+	fun sanitizeResumeMinDurationSec(
+		value: Int?,
+		fallback: Int = DEFAULT_RESUME_MIN_DURATION_SEC,
+	): Int {
+		if (value == null) return fallback
+		if (value < 0) return -1
+		return value.coerceIn(0, 3600)
+	}
+
+	fun presetLabel(seconds: Int): String = when (sanitizeResumeMinDurationSec(seconds)) {
+		-1 -> "关闭"
+		0 -> "全部音频"
+		180 -> "≥3 分钟"
+		300 -> "≥5 分钟"
+		600 -> "≥10 分钟"
+		else -> {
+			val clean = sanitizeResumeMinDurationSec(seconds)
+			if (clean % 60 == 0) "≥${clean / 60} 分钟" else "≥${clean} 秒"
+		}
+	}
+
+	fun shortPresetLabel(seconds: Int): String = when (sanitizeResumeMinDurationSec(seconds)) {
+		-1 -> "关闭"
+		0 -> "全部"
+		180 -> "≥3分"
+		300 -> "≥5分"
+		600 -> "≥10分"
+		else -> {
+			val clean = sanitizeResumeMinDurationSec(seconds)
+			if (clean % 60 == 0) "≥${clean / 60}分" else "≥${clean}秒"
+		}
+	}
+
+	fun isSyncableTrackId(rawTrackId: String?): Boolean {
+		val clean = rawTrackId?.trim()?.removePrefix("mk:")?.trim().orEmpty()
+		if (clean.isEmpty()) return false
+		if (clean.startsWith("device:", ignoreCase = true)) return false
+		if (clean.startsWith("radio_", ignoreCase = true)) return false
+		return true
+	}
+
+	fun shouldAutoResume(
+		item: MeloPlaybackProgress?,
+		durationMs: Long,
+		resumeMinDurationSec: Int = DEFAULT_RESUME_MIN_DURATION_SEC,
+	): Boolean {
+		if (resumeMinDurationSec < 0) return false
+		if (item == null || item.completed || item.positionMs < MIN_RESUME_POSITION_MS) return false
+		val effectiveDurationMs = maxOf(durationMs.coerceAtLeast(0L), item.durationMs.coerceAtLeast(0L))
+		if (resumeMinDurationSec > 0) {
+			if (effectiveDurationMs <= 0L) return false
+			if (effectiveDurationMs < resumeMinDurationSec.toLong() * 1000L) return false
+		}
+		if (effectiveDurationMs > 0L) {
+			val remainingMs = effectiveDurationMs - item.positionMs
+			if (remainingMs < MIN_REMAINING_MS) return false
+			if (item.positionMs * 100L >= effectiveDurationMs * 98L) return false
+		}
+		return true
+	}
+
+	fun shouldMarkCompleted(
+		positionMs: Long,
+		durationMs: Long,
+	): Boolean {
+		if (durationMs < MIN_AUTO_COMPLETE_DURATION_MS) return false
+		val pos = positionMs.coerceAtLeast(0L)
+		val remainingMs = durationMs - pos
+		return remainingMs <= MIN_REMAINING_MS || (pos * 100L >= durationMs * 98L)
+	}
+
+	fun shouldReportProgress(
+		positionMs: Long,
+		lastReportedMs: Long,
+		force: Boolean = false,
+	): Boolean {
+		val pos = positionMs.coerceAtLeast(0L)
+		if (force) return pos >= 1_000L
+		if (pos < MIN_RESUME_POSITION_MS) return false
+		return lastReportedMs < 0L || kotlin.math.abs(pos - lastReportedMs) >= REPORT_MIN_DELTA_MS
+	}
+
+	fun formatClock(ms: Long): String {
+		val totalSeconds = (ms.coerceAtLeast(0L) / 1000L)
+		val hours = totalSeconds / 3600L
+		val minutes = (totalSeconds % 3600L) / 60L
+		val seconds = totalSeconds % 60L
+		val minText = minutes.toString().padStart(2, '0')
+		val secText = seconds.toString().padStart(2, '0')
+		return if (hours > 0L) "$hours:$minText:$secText" else "$minText:$secText"
+	}
+
+	fun formatRemaining(positionMs: Long, durationMs: Long): String {
+		if (durationMs <= 0L) return ""
+		val remainingMs = (durationMs - positionMs.coerceAtLeast(0L)).coerceAtLeast(0L)
+		return "剩 ${formatClock(remainingMs)}"
+	}
+}

@@ -157,6 +157,7 @@ import io.github.agonie0v0.melokeep.shared.MeloAiController
 import io.github.agonie0v0.melokeep.shared.MeloDailyRecommendController
 import io.github.agonie0v0.melokeep.shared.MeloKeepApiClient
 import io.github.agonie0v0.melokeep.shared.MeloLocalLibraryController
+import io.github.agonie0v0.melokeep.shared.MeloPlaybackProgressController
 import io.github.agonie0v0.melokeep.shared.MeloSearchController
 import io.github.agonie0v0.melokeep.shared.MeloSettingsController
 import io.github.agonie0v0.melokeep.shared.MeloSettingsStore
@@ -192,10 +193,14 @@ fun MeloKeepIosApp(
 	settingsStore: MeloSettingsStore,
 	apiClient: MeloKeepApiClient,
 	dailyRecommendController: MeloDailyRecommendController? = null,
+	progressController: MeloPlaybackProgressController? = null,
 ) {
 	val scope = rememberCoroutineScope()
 	val localLibraryController = remember(apiClient, scope) {
 		MeloLocalLibraryController(apiClient, scope)
+	}
+	val activeProgressController = remember(progressController, apiClient, settingsStore, scope) {
+		progressController ?: MeloPlaybackProgressController(apiClient, settingsStore, scope)
 	}
 
 	val prefs by subsonicManager.prefs.collectAsState()
@@ -204,6 +209,7 @@ fun MeloKeepIosApp(
 	val searchState by searchController.state.collectAsState()
 	val studioState by studioController.state.collectAsState()
 	val localLibraryState by localLibraryController.state.collectAsState()
+	val progressState by activeProgressController.state.collectAsState()
 	val aiState by aiController.state.collectAsState()
 	val settingsState by settingsController.state.collectAsState()
 	val meloConfig by settingsStore.config.collectAsState()
@@ -244,6 +250,13 @@ fun MeloKeepIosApp(
 		}
 	}
 
+	LaunchedEffect(meloConfig.isAuthenticated) {
+		if (meloConfig.isAuthenticated) {
+			activeProgressController.syncPreferencesFromServer()
+			activeProgressController.refresh(silent = true)
+		}
+	}
+
 	val currentTrack = playerState.currentTrack
 	val showMiniPlayer = currentTrack != null &&
 		(!prefs.hidePlayerIfIdle || playerState.isPlaying || playerState.isLoading)
@@ -262,6 +275,8 @@ fun MeloKeepIosApp(
 		?: studioState.noticeMessage
 		?: localLibraryState.errorMessage
 		?: localLibraryState.noticeMessage
+		?: progressState.errorMessage
+		?: progressState.noticeMessage
 		?: aiState.errorMessage
 		?: aiState.noticeMessage
 		?: settingsState.noticeMessage
@@ -277,6 +292,8 @@ fun MeloKeepIosApp(
 		studioController.clearNotice()
 		localLibraryController.clearError()
 		localLibraryController.clearNotice()
+		activeProgressController.clearError()
+		activeProgressController.clearNotice()
 		aiController.clearError()
 		aiController.clearNotice()
 		settingsController.clearNotice()
@@ -398,6 +415,7 @@ fun MeloKeepIosApp(
 												currentTab = IosRootTab.STUDIO
 											},
 											dailyRecommendController = dailyRecommendController,
+											progressController = activeProgressController,
 										)
 
 										IosRootTab.DISCOVER -> IosDiscoverRoute(
