@@ -19,9 +19,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
@@ -4460,8 +4462,8 @@ class MeloKeepSharedTest {
 			authEnabled = true,
 		)
 
-		var remoteResumeSec = 300
-		val deletedQueries = mutableListOf<String>()
+		val remoteResumeSec = MutableStateFlow(300)
+		val deletedQueries = MutableStateFlow<List<String>>(emptyList())
 		val jsonHeaders = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString())
 
 		val engine = MockEngine { request ->
@@ -4499,7 +4501,7 @@ class MeloKeepSharedTest {
 				}
 				request.method == HttpMethod.Delete && path == "/api/playback/progress" -> {
 					val tid = request.url.parameters["track_id"].orEmpty()
-					deletedQueries += tid
+					deletedQueries.update { it + tid }
 					respond(
 						content = """{"ok":true,"deleted":true,"track_key":"$tid"}""",
 						status = HttpStatusCode.OK,
@@ -4507,16 +4509,16 @@ class MeloKeepSharedTest {
 					)
 				}
 				request.method == HttpMethod.Get && path == "/api/preferences" -> respond(
-					content = """{"player":{"resume_min_duration_sec":$remoteResumeSec}}""",
+					content = """{"player":{"resume_min_duration_sec":${remoteResumeSec.value}}}""",
 					status = HttpStatusCode.OK,
 					headers = jsonHeaders,
 				)
 				request.method == HttpMethod.Put && path == "/api/preferences" -> {
 					val body = meloJson.parseToJsonElement(request.body.toByteArray().decodeToString()).jsonObject
 					val nextSec = body["player"]?.jsonObject?.get("resume_min_duration_sec")?.jsonPrimitive?.contentOrNull?.toIntOrNull() ?: 0
-					remoteResumeSec = nextSec
+					remoteResumeSec.value = nextSec
 					respond(
-						content = """{"player":{"resume_min_duration_sec":$remoteResumeSec}}""",
+						content = """{"player":{"resume_min_duration_sec":${remoteResumeSec.value}}}""",
 						status = HttpStatusCode.OK,
 						headers = jsonHeaders,
 					)
@@ -4562,7 +4564,7 @@ class MeloKeepSharedTest {
 		val del = client.deletePlaybackProgress("asset:a1", source = "local", sourceId = "a1")
 		assertTrue(del.ok)
 		assertTrue(del.deleted)
-		assertEquals(listOf("asset:a1"), deletedQueries)
+		assertEquals(listOf("asset:a1"), deletedQueries.value)
 
 		val controllerScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 		val controller = MeloPlaybackProgressController(client, store, controllerScope)
@@ -4590,6 +4592,12 @@ class MeloKeepSharedTest {
 			}
 		}
 		assertEquals("navidrome:nd-9", afterDismiss.items.single().trackKey)
+		val syncedDeletes = withContext(Dispatchers.Default) {
+			withTimeout(5_000L) {
+				deletedQueries.first { it.size == 2 }
+			}
+		}
+		assertEquals(listOf("asset:a1", "asset:a1"), syncedDeletes)
 
 		controller.setResumeMinDurationSec(600)
 		val afterThreshold = withContext(Dispatchers.Default) {
@@ -4598,7 +4606,12 @@ class MeloKeepSharedTest {
 			}
 		}
 		assertEquals(600, afterThreshold.resumeMinDurationSec)
-		assertEquals(600, remoteResumeSec)
+		val syncedRemoteResume = withContext(Dispatchers.Default) {
+			withTimeout(5_000L) {
+				remoteResumeSec.first { it == 600 }
+			}
+		}
+		assertEquals(600, syncedRemoteResume)
 		assertEquals(600, MeloSettingsStore(backing).resumeMinDurationSec.value)
 
 		controllerScope.cancel()
