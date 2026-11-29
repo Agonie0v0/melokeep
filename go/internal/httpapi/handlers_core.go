@@ -1232,6 +1232,15 @@ func sanitizeUIPreferencesPatch(dst *model.UIPreferencesDTO, req model.UIPrefere
 		case "center", "left":
 			dst.Player.LyricsAlign = strings.TrimSpace(req.Player.LyricsAlign)
 		}
+		if req.Player.ResumeMinDurationSec != nil {
+			v := *req.Player.ResumeMinDurationSec
+			if v < -1 {
+				v = -1
+			} else if v > 3600 {
+				v = 3600
+			}
+			dst.Player.ResumeMinDurationSec = &v
+		}
 	}
 
 	if req.LibraryTreeWidth != nil {

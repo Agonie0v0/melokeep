@@ -10,6 +10,10 @@ import { LibraryJobs } from "./LibraryJobs";
 import { tagLabels } from "./LibrarySettings";
 import { LibraryWorkbench } from "./LibraryWorkbench";
 import { WorkspaceTabs } from "./WorkspaceTabs";
+import {
+  ContinueListeningBar,
+  type ContinueListeningBarProps,
+} from "./ContinueListeningBar";
 import { Modal } from "./components";
 import { api } from "./api";
 import type { NavidromeViewPreferences } from "./preferences";
@@ -48,6 +52,7 @@ export function LibraryWorkspace({
   serverNavidromeView,
   initialJobFocus,
   onClearJobFocus,
+  continueListening,
   ...props
 }: LibraryProps & {
   openSettings: (tab: "library" | "navidrome") => void;
@@ -57,6 +62,7 @@ export function LibraryWorkspace({
   serverNavidromeView?: NavidromeViewPreferences | null;
   initialJobFocus?: { id: string; key: number } | null;
   onClearJobFocus?: () => void;
+  continueListening?: Omit<ContinueListeningBarProps, "compact">;
 }) {
   const [focus, setFocus] = useState(initialJobFocus?.id ?? "");
   const [focusKey, setFocusKey] = useState(initialJobFocus?.key ?? 0);
@@ -209,6 +215,7 @@ export function LibraryWorkspace({
           setTab(nextTab);
         }}
       />
+      {continueListening && <ContinueListeningBar {...continueListening} />}
       {error && !operation && !workbenchModal && (
         <p role="alert" className="library-error">
           {error}

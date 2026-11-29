@@ -27,6 +27,7 @@ test("player preferences defaults and lyric color presets match specification", 
   assert.equal(DEFAULT_PLAYER_PREFS.lyricsInactiveOpacity, 0.45);
   assert.equal(DEFAULT_PLAYER_PREFS.lyricsAlign, "center");
   assert.equal(DEFAULT_PLAYER_PREFS.playbackRate, 1);
+  assert.equal(DEFAULT_PLAYER_PREFS.resumeMinDurationSec, 0);
   assert.equal(DEFAULT_PLAYBACK_RATE, 1);
   assert.equal(PLAYBACK_RATE_MIN, 0.5);
   assert.equal(PLAYBACK_RATE_MAX, 3);
@@ -88,6 +89,7 @@ test("parsePlayerPreferences and toPlayerPreferences handle DTO round-trip and l
     shuffle: true,
     repeat: false,
     playbackRate: 1,
+    resumeMinDurationSec: 0,
     follow: false,
     largeLyrics: true,
     lyricsFontSize: 30,
@@ -101,6 +103,7 @@ test("parsePlayerPreferences and toPlayerPreferences handle DTO round-trip and l
     shuffle: true,
     repeat: false,
     playback_rate: 1,
+    resume_min_duration_sec: 0,
     follow_lyrics: false,
     large_lyrics: true,
     lyrics_font_size: 30,
@@ -114,6 +117,7 @@ test("parsePlayerPreferences and toPlayerPreferences handle DTO round-trip and l
     shuffle: true,
     repeat: false,
     playback_rate: 1.75,
+    resume_min_duration_sec: 300,
     follow_lyrics: false,
     lyrics_font_size: 30,
     lyrics_active_color: " #F59E0B ",
@@ -125,6 +129,7 @@ test("parsePlayerPreferences and toPlayerPreferences handle DTO round-trip and l
     shuffle: true,
     repeat: false,
     playbackRate: 1.75,
+    resumeMinDurationSec: 300,
     follow: false,
     largeLyrics: true,
     lyricsFontSize: 30,
@@ -137,6 +142,7 @@ test("parsePlayerPreferences and toPlayerPreferences handle DTO round-trip and l
     shuffle: true,
     repeat: false,
     playback_rate: 1.75,
+    resume_min_duration_sec: 300,
     follow_lyrics: false,
     large_lyrics: true,
     lyrics_font_size: 30,
@@ -164,6 +170,7 @@ test("parsePlayerPreferences and toPlayerPreferences handle DTO round-trip and l
   const invalidFallback = parsePlayerPreferences(
     {
       playback_rate: "bad",
+      resume_min_duration_sec: "bad",
       lyrics_font_size: "bad",
       lyrics_active_color: "not-hex",
       lyrics_inactive_opacity: -Infinity,
@@ -172,6 +179,7 @@ test("parsePlayerPreferences and toPlayerPreferences handle DTO round-trip and l
     customSpeed,
   );
   assert.equal(invalidFallback.playbackRate, 1.75);
+  assert.equal(invalidFallback.resumeMinDurationSec, 300);
   assert.equal(invalidFallback.lyricsFontSize, 30);
   assert.equal(invalidFallback.lyricsActiveColor, "#F59E0B");
   assert.equal(invalidFallback.lyricsInactiveOpacity, 0.72);
@@ -274,7 +282,27 @@ test("localStorage player preferences sanitize legacy and corrupted payloads", (
 
     store.set("melokeep-player", "{broken json");
     assert.deepEqual(loadInitialPlayerPrefs(), DEFAULT_PLAYER_PREFS);
+
+    saveLocalPlayerPrefs(normalizePlayerPrefs({ resumeMinDurationSec: -1 }));
+    assert.equal(loadInitialPlayerPrefs().resumeMinDurationSec, -1);
+
+    saveLocalPlayerPrefs(normalizePlayerPrefs({ resumeMinDurationSec: 9999 }));
+    assert.equal(loadInitialPlayerPrefs().resumeMinDurationSec, 3600);
   } finally {
     globalThis.localStorage = prevStorage;
   }
+});
+
+test("resume_min_duration_sec DTO round-trip preserves -1 and clamps out-of-range values", () => {
+  const disabled = parsePlayerPreferences({ resume_min_duration_sec: -1 });
+  assert.equal(disabled.resumeMinDurationSec, -1);
+  assert.equal(toPlayerPreferences(disabled).resume_min_duration_sec, -1);
+
+  const clampedLow = parsePlayerPreferences({ resume_min_duration_sec: -20 });
+  assert.equal(clampedLow.resumeMinDurationSec, -1);
+  assert.equal(toPlayerPreferences(clampedLow).resume_min_duration_sec, -1);
+
+  const clampedHigh = parsePlayerPreferences({ resume_min_duration_sec: 9999 });
+  assert.equal(clampedHigh.resumeMinDurationSec, 3600);
+  assert.equal(toPlayerPreferences(clampedHigh).resume_min_duration_sec, 3600);
 });

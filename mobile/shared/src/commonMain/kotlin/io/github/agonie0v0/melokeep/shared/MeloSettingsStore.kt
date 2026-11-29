@@ -41,6 +41,9 @@ class MeloSettingsStore(
 	private val _onboardingDismissed = MutableStateFlow(readOnboardingDismissed())
 	val onboardingDismissed: StateFlow<Boolean> = _onboardingDismissed.asStateFlow()
 
+	private val _resumeMinDurationSec = MutableStateFlow(readResumeMinDurationSec())
+	val resumeMinDurationSec: StateFlow<Int> = _resumeMinDurationSec.asStateFlow()
+
 	fun currentConfig(): MeloServerConfig = _config.value
 
 	fun saveConfig(newConfig: MeloServerConfig): MeloServerConfig {
@@ -297,6 +300,12 @@ class MeloSettingsStore(
 		_onboardingDismissed.value = dismissed
 	}
 
+	fun setResumeMinDurationSec(seconds: Int) {
+		val sanitized = MeloPlaybackProgressPolicy.sanitizeResumeMinDurationSec(seconds)
+		settings.putInt(KEY_RESUME_MIN_DURATION_SEC, sanitized)
+		_resumeMinDurationSec.value = sanitized
+	}
+
 	private fun loadAndMigrateProfiles() {
 		val legacyConfig = readPersistedFlatConfig()
 		val rawProfiles = settings.getString(KEY_SERVER_PROFILES, "")
@@ -472,6 +481,14 @@ class MeloSettingsStore(
 		return settings.getBoolean(KEY_ONBOARDING_DISMISSED, false)
 	}
 
+	private fun readResumeMinDurationSec(): Int {
+		val raw = settings.getInt(
+			KEY_RESUME_MIN_DURATION_SEC,
+			MeloPlaybackProgressPolicy.DEFAULT_RESUME_MIN_DURATION_SEC,
+		)
+		return MeloPlaybackProgressPolicy.sanitizeResumeMinDurationSec(raw)
+	}
+
 	companion object {
 		const val MAX_SEARCH_HISTORY = 20
 		const val KEY_SERVER_PROFILES = "melokeep.server_profiles"
@@ -490,6 +507,7 @@ class MeloSettingsStore(
 		private const val KEY_LIBRARY_SEARCH_HISTORY = "melo_library_search_history"
 		private const val KEY_STUDIO_THEME_PRESET = "melo_studio_theme_preset"
 		private const val KEY_ONBOARDING_DISMISSED = "melo_onboarding_dismissed"
+		private const val KEY_RESUME_MIN_DURATION_SEC = "melo_resume_min_duration_sec"
 		private const val DEFAULT_STUDIO_THEME_PRESET = "obsidian"
 		private val SUPPORTED_THEME_PRESETS = setOf(
 			"obsidian",

@@ -46,6 +46,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
@@ -72,6 +74,7 @@ import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -87,13 +90,21 @@ import io.github.agonie0v0.melokeep.shared.MeloLibraryFile
 import io.github.agonie0v0.melokeep.shared.MeloLibraryFolder
 import io.github.agonie0v0.melokeep.shared.MeloLocalLibraryController
 import io.github.agonie0v0.melokeep.shared.MeloPlaybackInfo
+import io.github.agonie0v0.melokeep.shared.MeloPlaybackProgress
+import io.github.agonie0v0.melokeep.shared.MeloPlaybackProgressController
+import io.github.agonie0v0.melokeep.shared.MeloPlaybackProgressPolicy
 import io.github.agonie0v0.melokeep.shared.MeloSettingsStore
 import io.github.agonie0v0.melokeep.shared.MeloStudioController
 import io.github.agonie0v0.melokeep.shared.MeloTrack
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.koin.compose.koinInject
+import paige.navic.database.mapper.toDomainModel
+import paige.navic.database.mapper.toEntity
 import paige.navic.di.LocalNavStack
 import paige.navic.di.LocalSnackBarState
 import paige.navic.domain.manager.runtime.PreferenceManager
@@ -102,12 +113,16 @@ import paige.navic.domain.manager.session.SessionManager
 import paige.navic.domain.manager.session.SessionState
 import paige.navic.domain.model.DomainSong
 import paige.navic.domain.model.settings.ListViewMode
+import paige.navic.domain.repository.SongRepository
 import paige.navic.playback.MediaPlayer
+import paige.navic.ui.component.common.CoverArt
 import paige.navic.ui.icons.Icons
 import paige.navic.ui.icons.outlined.Add
+import paige.navic.ui.icons.outlined.Check
 import paige.navic.ui.icons.outlined.Close
 import paige.navic.ui.icons.outlined.Delete
 import paige.navic.ui.icons.outlined.LibraryMusic
+import paige.navic.ui.icons.outlined.Note
 import paige.navic.ui.icons.outlined.Refresh
 import paige.navic.ui.icons.outlined.Search
 import paige.navic.ui.navigation.Screen
@@ -172,7 +187,9 @@ fun MeloUnifiedLibraryScreen(
 	val settingsStore = koinInject<MeloSettingsStore>()
 	val studioController = koinInject<MeloStudioController>()
 	val localController = koinInject<MeloLocalLibraryController>()
+	val progressController = koinInject<MeloPlaybackProgressController>()
 	val apiClient = koinInject<MeloKeepApiClient>()
+	val songRepository = koinInject<SongRepository>()
 	val player = koinInject<MediaPlayer>()
 	val downloadManager = koinInject<DownloadManager>()
 	val preferenceManager = koinInject<PreferenceManager>()
@@ -185,8 +202,10 @@ fun MeloUnifiedLibraryScreen(
 	val librarySearchHistory by settingsStore.librarySearchHistory.collectAsStateWithLifecycle()
 	val studioState by studioController.state.collectAsStateWithLifecycle()
 	val localState by localController.state.collectAsStateWithLifecycle()
+	val progressState by progressController.state.collectAsStateWithLifecycle()
 	val allDownloads by downloadManager.allDownloads.collectAsStateWithLifecycle(initialValue = emptyList())
 	val downloadsMap = remember(allDownloads) { allDownloads.associateBy { it.songId } }
+	var resumingTrackKey by remember { mutableStateOf<String?>(null) }
 
 	var navidromeConnectionSheetOpen by rememberSaveable { mutableStateOf(false) }
 	var dailyMixSheetOpen by rememberSaveable { mutableStateOf(false) }
@@ -243,6 +262,12 @@ fun MeloUnifiedLibraryScreen(
 		onClearError = localController::clearError,
 		onClearNotice = localController::clearNotice
 	)
+	MeloFeedbackObserver(
+		errorMessage = progressState.errorMessage,
+		noticeMessage = progressState.noticeMessage,
+		onClearError = progressController::clearError,
+		onClearNotice = progressController::clearNotice
+	)
 
 	// 仅「文件夹」子栏目沿用目录过滤，其余子栏目始终基于根目录全量文件聚合
 	val folderArg = if (localSubTab == LibraryLocalSubTab.FOLDERS) studioState.currentFolder else null
@@ -252,6 +277,13 @@ fun MeloUnifiedLibraryScreen(
 			folder = folderArg
 		) {
 			localController.refreshAll()
+		}
+	}
+
+	LaunchedEffect(isMeloConnected) {
+		if (isMeloConnected) {
+			progressController.syncPreferencesFromServer()
+			progressController.refresh(silent = true)
 		}
 	}
 
@@ -432,6 +464,141 @@ fun MeloUnifiedLibraryScreen(
 							scope.launch { deviceMusicRepo.refresh() }
 						}
 					)
+
+					AnimatedVisibility(
+						visible = isMeloConnected && progressState.items.isNotEmpty()
+					) {
+						AndroidContinueListeningBar(
+							items = progressState.items,
+							resumeMinDurationSec = progressState.resumeMinDurationSec,
+							resumingTrackKey = resumingTrackKey,
+							resolveCoverArtId = { item ->
+								val raw = item.cover.trim()
+								when {
+									raw.isEmpty() -> null
+									raw.startsWith("http://", ignoreCase = true) ||
+										raw.startsWith("https://", ignoreCase = true) ||
+										raw.startsWith("content://", ignoreCase = true) ||
+										raw.startsWith("file://", ignoreCase = true) -> raw
+									raw.startsWith("/") -> apiClient.resolveMediaUrl(raw)
+									!isNavidromeLoggedIn &&
+										(item.source.equals("navidrome", ignoreCase = true) ||
+											item.trackKey.startsWith("navidrome:")) ->
+										apiClient.resolveMediaUrl("/api/navidrome/cover/${Uri.encode(raw)}")
+									else -> raw
+								}
+							},
+							onSelectResumeMinDurationSec = progressController::setResumeMinDurationSec,
+							onDismissItem = progressController::dismiss,
+							onResumeItem = { item ->
+								val key = item.trackKey.ifBlank { item.trackId }
+								if (resumingTrackKey != null) return@AndroidContinueListeningBar
+								resumingTrackKey = key
+								scope.launch {
+									try {
+										val isNavidromeItem = item.source.equals("navidrome", ignoreCase = true) ||
+											item.trackKey.startsWith("navidrome:") ||
+											item.trackId.startsWith("navidrome-") ||
+											item.trackId.startsWith("navidrome:")
+										val isLocalAssetItem = item.source.equals("local", ignoreCase = true) ||
+											item.trackKey.startsWith("asset:") ||
+											item.trackId.startsWith("asset:") ||
+											item.trackId.startsWith("local-")
+
+										when {
+											isNavidromeItem -> {
+												val subsonicId = item.sourceId.trim().ifBlank {
+													item.trackId.removePrefix("navidrome-").removePrefix("navidrome:").trim()
+												}
+												if (subsonicId.isBlank()) {
+													snackBarState.currentSnackbarData?.dismiss()
+													snackBarState.showSnackbar("无法识别该 Navidrome 曲目")
+													return@launch
+												}
+												val cachedSong = withContext(Dispatchers.IO) {
+													songRepository.getSongById(subsonicId)
+												}
+												val resolvedSong = cachedSong ?: if (isNavidromeLoggedIn) {
+													withContext(Dispatchers.IO) {
+														sessionManager.api.getSong(subsonicId).toEntity().toDomainModel()
+													}
+												} else {
+													null
+												}
+												if (resolvedSong != null) {
+													player.playNow(resolvedSong)
+												} else {
+													snackBarState.currentSnackbarData?.dismiss()
+													snackBarState.showSnackbar("请先连接 Navidrome 服务以续播该曲目")
+												}
+											}
+
+											isLocalAssetItem -> {
+												val assetId = item.sourceId.trim().ifBlank {
+													item.trackId.removePrefix("asset:").removePrefix("local-").trim()
+												}
+												if (assetId.isBlank()) {
+													snackBarState.currentSnackbarData?.dismiss()
+													snackBarState.showSnackbar("无法识别该本地库曲目")
+													return@launch
+												}
+												val rawTrackId = "asset:$assetId"
+												val matchedTrack = studioState.libraryFiles.firstNotNullOfOrNull { file ->
+													file.track?.takeIf { t -> t.id == rawTrackId || t.sourceId == assetId }
+												}
+												val meloTrack = matchedTrack ?: run {
+													val encodedPath = Uri.encode(rawTrackId)
+													val resolvedCover = apiClient.resolveMediaUrl(
+														item.cover.ifBlank { "/api/files/cover?path=$encodedPath" }
+													)
+													MeloTrack(
+														id = rawTrackId,
+														source = "local",
+														sourceId = assetId,
+														title = item.title.ifBlank { "未知曲目" },
+														artist = item.artist,
+														album = item.album,
+														duration = (item.durationMs / 1000.0).coerceAtLeast(0.0),
+														cover = resolvedCover,
+														playback = MeloPlaybackInfo(
+															state = "ready",
+															url = apiClient.resolveMediaUrl("/api/files/audio?path=$encodedPath")
+														)
+													)
+												}
+												player.playNow(MeloTrackMapper.toDomainSong(meloTrack))
+											}
+
+											else -> {
+												val rawTrackId = item.trackId.removePrefix("mk:").trim()
+												if (rawTrackId.isBlank()) {
+													snackBarState.currentSnackbarData?.dismiss()
+													snackBarState.showSnackbar("无法识别该在线曲目")
+													return@launch
+												}
+												val resolved = withContext(Dispatchers.IO) {
+													apiClient.resolveTrackPlayback(rawTrackId)
+												}
+												if (resolved.playback.url.isNullOrBlank()) {
+													snackBarState.currentSnackbarData?.dismiss()
+													snackBarState.showSnackbar("该曲目暂不可播放，请重新搜索后尝试")
+												} else {
+													player.playNow(MeloTrackMapper.toDomainSong(resolved))
+												}
+											}
+										}
+									} catch (e: CancellationException) {
+										throw e
+									} catch (e: Throwable) {
+										snackBarState.currentSnackbarData?.dismiss()
+										snackBarState.showSnackbar("恢复播放失败：${e.message ?: "请检查网络或曲目来源"}")
+									} finally {
+										resumingTrackKey = null
+									}
+								}
+							}
+						)
+					}
 
 					AnimatedContent(
 						targetState = sourceMode,
@@ -1588,4 +1755,255 @@ internal fun libraryResolveRootForFolder(
 	return files.firstOrNull { it.root.isNotBlank() }?.root
 		?: folders.firstOrNull { it.root.isNotBlank() }?.root
 		?: ""
+}
+
+@Composable
+private fun AndroidContinueListeningBar(
+	items: List<MeloPlaybackProgress>,
+	resumeMinDurationSec: Int,
+	resumingTrackKey: String?,
+	resolveCoverArtId: (MeloPlaybackProgress) -> String?,
+	onSelectResumeMinDurationSec: (Int) -> Unit,
+	onDismissItem: (MeloPlaybackProgress) -> Unit,
+	onResumeItem: (MeloPlaybackProgress) -> Unit,
+) {
+	var presetMenuExpanded by remember { mutableStateOf(false) }
+
+	Column(
+		modifier = Modifier
+			.fillMaxWidth()
+			.padding(top = 2.dp, bottom = 6.dp),
+		verticalArrangement = Arrangement.spacedBy(8.dp)
+	) {
+		Row(
+			modifier = Modifier
+				.fillMaxWidth()
+				.padding(horizontal = 16.dp),
+			horizontalArrangement = Arrangement.SpaceBetween,
+			verticalAlignment = Alignment.CenterVertically
+		) {
+			Text(
+				text = "继续收听",
+				style = MaterialTheme.typography.titleSmall.copy(
+					fontFamily = defaultFont(grade = 100),
+					fontWeight = FontWeight.SemiBold
+				),
+				color = MaterialTheme.colorScheme.onSurface
+			)
+
+			Box {
+				Surface(
+					onClick = { presetMenuExpanded = true },
+					shape = CircleShape,
+					color = if (resumeMinDurationSec >= 0) {
+						MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+					} else {
+						MaterialTheme.colorScheme.surfaceContainer
+					},
+					border = BorderStroke(
+						MeloHairlineWidth,
+						if (resumeMinDurationSec >= 0) {
+							MaterialTheme.colorScheme.primary.copy(alpha = 0.30f)
+						} else {
+							libraryHairlineBorderColor()
+						}
+					)
+				) {
+					Text(
+						text = "续播 · ${MeloPlaybackProgressPolicy.shortPresetLabel(resumeMinDurationSec)}",
+						style = MaterialTheme.typography.labelSmall.copy(
+							fontWeight = FontWeight.Medium
+						).tabularNums(),
+						color = if (resumeMinDurationSec >= 0) {
+							MaterialTheme.colorScheme.primary
+						} else {
+							MaterialTheme.colorScheme.onSurfaceVariant
+						},
+						maxLines = 1,
+						softWrap = false,
+						modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+					)
+				}
+
+				DropdownMenu(
+					expanded = presetMenuExpanded,
+					onDismissRequest = { presetMenuExpanded = false }
+				) {
+					MeloPlaybackProgressPolicy.RESUME_DURATION_PRESETS.forEach { preset ->
+						val selected = preset == resumeMinDurationSec
+						DropdownMenuItem(
+							text = {
+								Text(
+									text = MeloPlaybackProgressPolicy.presetLabel(preset),
+									fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+									color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+								)
+							},
+							trailingIcon = {
+								if (selected) {
+									Icon(
+										imageVector = Icons.Outlined.Check,
+										contentDescription = null,
+										tint = MaterialTheme.colorScheme.primary,
+										modifier = Modifier.size(16.dp)
+									)
+								}
+							},
+							onClick = {
+								presetMenuExpanded = false
+								onSelectResumeMinDurationSec(preset)
+							}
+						)
+					}
+				}
+			}
+		}
+
+		LazyRow(
+			contentPadding = PaddingValues(horizontal = 16.dp),
+			horizontalArrangement = Arrangement.spacedBy(10.dp)
+		) {
+			items(
+				items = items,
+				key = { it.trackKey.ifBlank { "${it.source}:${it.trackId}" } },
+				contentType = { "continue-listening-card" }
+			) { item ->
+				val itemKey = item.trackKey.ifBlank { item.trackId }
+				val isResuming = resumingTrackKey == itemKey
+				val timeLabel = buildString {
+					append(MeloPlaybackProgressPolicy.formatClock(item.positionMs))
+					append(" / ")
+					append(
+						if (item.durationMs > 0L) {
+							MeloPlaybackProgressPolicy.formatClock(item.durationMs)
+						} else {
+							"--:--"
+						}
+					)
+				}
+				val subtitle = listOfNotNull(
+					item.artist.trim().takeIf { it.isNotEmpty() },
+					item.album.trim().takeIf { it.isNotEmpty() }
+				).joinToString(" · ").ifBlank { "未知歌手" }
+
+				Surface(
+					onClick = { onResumeItem(item) },
+					shape = RoundedCornerShape(14.dp),
+					color = MaterialTheme.colorScheme.surfaceContainer,
+					border = libraryHairlineBorder(),
+					modifier = Modifier.width(248.dp)
+				) {
+					Column(modifier = Modifier.fillMaxWidth()) {
+						Row(
+							modifier = Modifier
+								.fillMaxWidth()
+								.padding(start = 10.dp, top = 9.dp, end = 6.dp, bottom = 8.dp),
+							verticalAlignment = Alignment.CenterVertically
+						) {
+							Box(
+								modifier = Modifier
+									.size(44.dp)
+									.clip(RoundedCornerShape(9.dp))
+									.background(MaterialTheme.colorScheme.surfaceContainerHigh),
+								contentAlignment = Alignment.Center
+							) {
+								Icon(
+									imageVector = Icons.Outlined.Note,
+									contentDescription = null,
+									tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+									modifier = Modifier.size(20.dp)
+								)
+								val cleanCover = resolveCoverArtId(item)
+								if (!cleanCover.isNullOrBlank()) {
+									CoverArt(
+										coverArtId = cleanCover,
+										contentDescription = item.title,
+										contentScale = ContentScale.Crop,
+										shape = RoundedCornerShape(9.dp),
+										modifier = Modifier.fillMaxSize()
+									)
+								}
+								if (isResuming) {
+									Box(
+										modifier = Modifier
+											.fillMaxSize()
+											.background(MaterialTheme.colorScheme.surface.copy(alpha = 0.72f)),
+										contentAlignment = Alignment.Center
+									) {
+										CircularProgressIndicator(
+											modifier = Modifier.size(18.dp),
+											strokeWidth = 2.dp
+										)
+									}
+								}
+							}
+
+							Column(
+								modifier = Modifier
+									.weight(1f)
+									.padding(start = 10.dp, end = 4.dp),
+								verticalArrangement = Arrangement.spacedBy(2.dp)
+							) {
+								Text(
+									text = item.title.ifBlank { "未知曲目" },
+									style = MaterialTheme.typography.bodyMedium.copy(
+										fontWeight = FontWeight.SemiBold
+									),
+									color = MaterialTheme.colorScheme.onSurface,
+									maxLines = 1,
+									overflow = TextOverflow.Ellipsis
+								)
+								Text(
+									text = subtitle,
+									style = MaterialTheme.typography.bodySmall,
+									color = MaterialTheme.colorScheme.onSurfaceVariant,
+									maxLines = 1,
+									overflow = TextOverflow.Ellipsis
+								)
+								Text(
+									text = timeLabel,
+									style = MaterialTheme.typography.labelSmall.tabularNums(),
+									color = MaterialTheme.colorScheme.primary,
+									maxLines = 1,
+									overflow = TextOverflow.Ellipsis
+								)
+							}
+
+							Box(
+								modifier = Modifier
+									.align(Alignment.Top)
+									.size(24.dp)
+									.clip(CircleShape)
+									.clickable { onDismissItem(item) },
+								contentAlignment = Alignment.Center
+							) {
+								Icon(
+									imageVector = Icons.Outlined.Close,
+									contentDescription = "清除播放进度",
+									tint = MaterialTheme.colorScheme.onSurfaceVariant,
+									modifier = Modifier.size(14.dp)
+								)
+							}
+						}
+
+						Box(
+							modifier = Modifier
+								.fillMaxWidth()
+								.height(3.dp)
+								.background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f))
+						) {
+							if (item.progressFraction > 0f) {
+								Box(
+									modifier = Modifier
+										.fillMaxWidth(item.progressFraction)
+										.height(3.dp)
+										.background(MaterialTheme.colorScheme.primary)
+								)
+							}
+						}
+					}
+				}
+			}
+		}
+	}
 }

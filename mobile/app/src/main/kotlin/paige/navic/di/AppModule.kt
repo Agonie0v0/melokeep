@@ -20,6 +20,7 @@ import io.github.agonie0v0.melokeep.shared.MeloAiController
 import io.github.agonie0v0.melokeep.shared.MeloDailyRecommendController
 import io.github.agonie0v0.melokeep.shared.MeloKeepApiClient
 import io.github.agonie0v0.melokeep.shared.MeloLocalLibraryController
+import io.github.agonie0v0.melokeep.shared.MeloPlaybackProgressController
 import io.github.agonie0v0.melokeep.shared.MeloSearchController
 import io.github.agonie0v0.melokeep.shared.MeloSettingsController
 import io.github.agonie0v0.melokeep.shared.MeloSettingsStore
@@ -57,6 +58,7 @@ val appModule = module {
 	single { MeloSettingsController(get(), get(named("meloScope"))) }
 	single { MeloLocalLibraryController(get(), get(named("meloScope"))) }
 	single { MeloDailyRecommendController(get(), get(named("meloScope"))) }
+	single { MeloPlaybackProgressController(get(), get(), get(named("meloScope"))) }
 	singleOf(::CoilSingleton)
 	single { get<CoilSingleton>().coilImageLoader }
 	single(named("static")) { get<CoilSingleton>().staticCoilImageLoader }

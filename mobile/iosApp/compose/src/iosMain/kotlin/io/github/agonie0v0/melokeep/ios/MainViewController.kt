@@ -10,6 +10,7 @@ import com.russhwolf.settings.Settings
 import io.github.agonie0v0.melokeep.shared.MeloAiController
 import io.github.agonie0v0.melokeep.shared.MeloDailyRecommendController
 import io.github.agonie0v0.melokeep.shared.MeloKeepApiClient
+import io.github.agonie0v0.melokeep.shared.MeloPlaybackProgressController
 import io.github.agonie0v0.melokeep.shared.MeloSearchController
 import io.github.agonie0v0.melokeep.shared.MeloSettingsController
 import io.github.agonie0v0.melokeep.shared.MeloSettingsStore
@@ -25,7 +26,12 @@ private object IosAppContainer {
 	val meloSettingsStore = MeloSettingsStore(settings)
 	val meloApiClient = MeloKeepApiClient(meloSettingsStore)
 	val subsonicManager = IosSubsonicManager(settings, meloApiClient)
-	val audioPlayer = IosAudioPlayer(subsonicManager, settings)
+	val progressController = MeloPlaybackProgressController(meloApiClient, meloSettingsStore, appScope)
+	val audioPlayer = IosAudioPlayer(
+		subsonicManager = subsonicManager,
+		settings = settings,
+		progressController = progressController,
+	)
 	val searchController = MeloSearchController(meloApiClient, appScope)
 	val studioController = MeloStudioController(meloApiClient, appScope)
 	val aiController = MeloAiController(meloApiClient, appScope)
@@ -55,6 +61,7 @@ fun MainViewController(): UIViewController {
 			settingsStore = IosAppContainer.meloSettingsStore,
 			apiClient = IosAppContainer.meloApiClient,
 			dailyRecommendController = IosAppContainer.dailyRecommendController,
+			progressController = IosAppContainer.progressController,
 		)
 	}
 	IosImagePicker.rootHostViewController = vc

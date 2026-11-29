@@ -31,4 +31,6 @@ class SnackBarManager {
 
 	fun notifyAddedToQueue() = notify(R.string.notice_added_to_queue)
 	fun notifyPlayNext() = notify(R.string.notice_play_next)
+	fun notifyPlaybackResumed(clock: String) = notify(R.string.notice_playback_resumed, clock)
+	fun show(message: String) = notify(R.string.notice_error_message, message)
 }

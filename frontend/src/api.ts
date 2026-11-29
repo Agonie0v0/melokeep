@@ -1,4 +1,11 @@
 import type {
+  PlaybackProgressDeleteResponse,
+  PlaybackProgressListResponse,
+  PlaybackProgressLookupResponse,
+  PlaybackProgressUpsertPayload,
+  PlaybackProgressWriteResponse,
+} from "./playback-progress.ts";
+import type {
   DailyRecommendation,
   DailyRecommendSeed,
   DeleteDownloadResult,
@@ -277,5 +284,108 @@ export function reportListeningHistory(
     "/recommendations/history",
     "POST",
     payload,
+  );
+}
+
+export function listPlaybackProgress(
+  options: {
+    limit?: number;
+    unfinishedOnly?: boolean;
+    trackIds?: string[];
+    source?: string;
+  } = {},
+  signal?: AbortSignal,
+): Promise<PlaybackProgressListResponse> {
+  const params = new URLSearchParams();
+  if (options.unfinishedOnly !== undefined) {
+    params.set("unfinished_only", options.unfinishedOnly ? "1" : "0");
+  }
+  if (options.limit !== undefined) {
+    params.set("limit", String(options.limit));
+  }
+  if (options.trackIds?.length) {
+    params.set("track_ids", options.trackIds.join(","));
+  }
+  if (options.source) {
+    params.set("source", options.source);
+  }
+  const query = params.toString();
+  return api<PlaybackProgressListResponse>(
+    query ? `/playback/progress?${query}` : "/playback/progress",
+    "GET",
+    undefined,
+    signal,
+  );
+}
+
+export function lookupPlaybackProgress(
+  params: {
+    track_id: string;
+    source?: string;
+    source_id?: string;
+  },
+  signal?: AbortSignal,
+): Promise<PlaybackProgressLookupResponse> {
+  const query = new URLSearchParams();
+  query.set("track_id", params.track_id);
+  if (params.source) query.set("source", params.source);
+  if (params.source_id) query.set("source_id", params.source_id);
+  return api<PlaybackProgressLookupResponse>(
+    `/playback/progress/lookup?${query.toString()}`,
+    "GET",
+    undefined,
+    signal,
+  );
+}
+
+export async function savePlaybackProgress(
+  payload: PlaybackProgressUpsertPayload,
+  opts?: { keepalive?: boolean; signal?: AbortSignal },
+): Promise<PlaybackProgressWriteResponse> {
+  if (opts?.keepalive) {
+    const response = await fetch("/api/playback/progress", {
+      method: "PUT",
+      credentials: "same-origin",
+      headers: {
+        "Content-Type": "application/json",
+        "X-MeloKeep-Request": "1",
+      },
+      keepalive: true,
+      body: JSON.stringify(payload),
+      signal: opts.signal,
+    });
+    const data = (await response.json().catch(() => ({
+      ok: response.ok,
+      item: null,
+    }))) as PlaybackProgressWriteResponse;
+    if (!response.ok) {
+      throw new ApiError(
+        formatApiDetail((data as unknown as Record<string, unknown>)?.detail) ||
+          `请求失败 (${response.status})`,
+        response.status,
+      );
+    }
+    return data;
+  }
+  return api<PlaybackProgressWriteResponse>(
+    "/playback/progress",
+    "PUT",
+    payload,
+    opts?.signal,
+  );
+}
+
+export function deletePlaybackProgress(params: {
+  track_id: string;
+  source?: string;
+  source_id?: string;
+}): Promise<PlaybackProgressDeleteResponse> {
+  const query = new URLSearchParams();
+  query.set("track_id", params.track_id);
+  if (params.source) query.set("source", params.source);
+  if (params.source_id) query.set("source_id", params.source_id);
+  return api<PlaybackProgressDeleteResponse>(
+    `/playback/progress?${query.toString()}`,
+    "DELETE",
   );
 }

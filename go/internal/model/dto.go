@@ -748,6 +748,75 @@ type PlayerPreferencesDTO struct {
 	LyricsActiveColor     *string  `json:"lyrics_active_color,omitempty"`
 	LyricsInactiveOpacity *float64 `json:"lyrics_inactive_opacity,omitempty"`
 	LyricsAlign           string   `json:"lyrics_align,omitempty"`
+	ResumeMinDurationSec  *int     `json:"resume_min_duration_sec,omitempty"`
+}
+
+// PlaybackProgressDTO represents a normalized cross-client playback progress record.
+type PlaybackProgressDTO struct {
+	TrackKey        string `json:"track_key"`
+	TrackID         string `json:"track_id"`
+	Source          string `json:"source"`
+	SourceID        string `json:"source_id"`
+	Title           string `json:"title"`
+	Artist          string `json:"artist"`
+	Album           string `json:"album"`
+	Cover           string `json:"cover"`
+	PositionMS      int64  `json:"position_ms"`
+	DurationMS      int64  `json:"duration_ms"`
+	Completed       bool   `json:"completed"`
+	ClientUpdatedAt int64  `json:"client_updated_at"`
+	UpdatedAt       int64  `json:"updated_at"`
+}
+
+// PlaybackProgressUpsertRequest is the payload accepted by PUT /api/playback/progress.
+type PlaybackProgressUpsertRequest struct {
+	TrackID         string `json:"track_id"`
+	Source          string `json:"source,omitempty"`
+	SourceID        string `json:"source_id,omitempty"`
+	Title           string `json:"title,omitempty"`
+	Artist          string `json:"artist,omitempty"`
+	Album           string `json:"album,omitempty"`
+	Cover           string `json:"cover,omitempty"`
+	PositionMS      int64  `json:"position_ms"`
+	DurationMS      int64  `json:"duration_ms"`
+	Completed       bool   `json:"completed,omitempty"`
+	ClientUpdatedAt int64  `json:"client_updated_at,omitempty"`
+}
+
+// PlaybackProgressLookupDTO is returned by GET /api/playback/progress/lookup.
+type PlaybackProgressLookupDTO struct {
+	Found    bool                 `json:"found"`
+	TrackKey string               `json:"track_key"`
+	Item     *PlaybackProgressDTO `json:"item"`
+}
+
+// PlaybackProgressListDTO is returned by GET /api/playback/progress.
+type PlaybackProgressListDTO struct {
+	Items []PlaybackProgressDTO `json:"items"`
+}
+
+// MarshalJSON ensures Items is always serialized as [] rather than null.
+func (p PlaybackProgressListDTO) MarshalJSON() ([]byte, error) {
+	type playbackProgressListAlias PlaybackProgressListDTO
+	out := playbackProgressListAlias(p)
+	if out.Items == nil {
+		out.Items = []PlaybackProgressDTO{}
+	}
+	return json.Marshal(out)
+}
+
+// PlaybackProgressWriteDTO is returned by PUT /api/playback/progress.
+type PlaybackProgressWriteDTO struct {
+	OK      bool                 `json:"ok"`
+	Ignored bool                 `json:"ignored"`
+	Item    *PlaybackProgressDTO `json:"item"`
+}
+
+// PlaybackProgressDeleteDTO is returned by DELETE /api/playback/progress.
+type PlaybackProgressDeleteDTO struct {
+	OK       bool   `json:"ok"`
+	Deleted  bool   `json:"deleted"`
+	TrackKey string `json:"track_key"`
 }
 
 // NavidromeViewPreferencesDTO describes persisted Navidrome browser view preferences.

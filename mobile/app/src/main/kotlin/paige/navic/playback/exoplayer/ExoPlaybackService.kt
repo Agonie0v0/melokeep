@@ -15,6 +15,9 @@ import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import io.github.agonie0v0.melokeep.shared.MeloDailyRecommendController
+import io.github.agonie0v0.melokeep.shared.MeloKeepApiClient
+import io.github.agonie0v0.melokeep.shared.MeloPlaybackProgressController
+import io.github.agonie0v0.melokeep.shared.MeloSettingsStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.MainScope
@@ -26,6 +29,7 @@ import org.koin.core.component.KoinComponent
 import org.koin.core.component.inject
 import paige.navic.R
 import paige.navic.domain.manager.playback.EqualizerManager
+import paige.navic.playback.exoplayer.impl.listeners.PlaybackProgressSyncListener
 import paige.navic.playback.exoplayer.impl.listeners.ScrobbleExoListener
 import paige.navic.domain.manager.runtime.NotificationIds
 import paige.navic.domain.manager.runtime.NotificationStringIds
@@ -33,6 +37,7 @@ import paige.navic.domain.manager.runtime.PreferenceManager
 import paige.navic.domain.manager.session.connectivity.ReachabilityFlow
 import paige.navic.domain.manager.session.SessionManager
 import paige.navic.domain.manager.session.SyncManager
+import paige.navic.domain.manager.ui.SnackBarManager
 import paige.navic.playback.exoplayer.impl.playback.ExoEqualizerManager
 import paige.navic.domain.repository.LyricsRepository
 import paige.navic.statusbar.DesktopLyricsController
@@ -55,6 +60,10 @@ class ExoPlaybackService : MediaSessionService(), KoinComponent {
 	private val equalizerManager: EqualizerManager by inject()
 	private val lyricsRepository: LyricsRepository by inject()
 	private val dailyRecommendController: MeloDailyRecommendController by inject()
+	private val meloApiClient: MeloKeepApiClient by inject()
+	private val meloSettingsStore: MeloSettingsStore by inject()
+	private val progressController: MeloPlaybackProgressController by inject()
+	private val snackBarManager: SnackBarManager by inject()
 	private var statusBarLyricsController: StatusBarLyricsController? = null
 	private var desktopLyricsController: DesktopLyricsController? = null
 	private var statusBarLyricsProvider: StatusBarLyricsNotificationProvider? = null
@@ -62,6 +71,7 @@ class ExoPlaybackService : MediaSessionService(), KoinComponent {
 	private lateinit var exoEqualizerManager: ExoEqualizerManager
 
 	private lateinit var scrobbleListener: ScrobbleExoListener
+	private var playbackProgressListener: PlaybackProgressSyncListener? = null
 
 	override fun onCreate() {
 		super.onCreate()
@@ -109,6 +119,14 @@ class ExoPlaybackService : MediaSessionService(), KoinComponent {
 				dailyRecommendController
 			)
 
+			playbackProgressListener = PlaybackProgressSyncListener(
+				player = player,
+				apiClient = meloApiClient,
+				settingsStore = meloSettingsStore,
+				progressController = progressController,
+				snackBarManager = snackBarManager
+			)
+
 			player.addListener(exoEqualizerManager)
 
 			exoEqualizerManager.apply {
@@ -132,6 +150,8 @@ class ExoPlaybackService : MediaSessionService(), KoinComponent {
 	override fun onDestroy() {
 		exoEqualizerManager.releaseEqualizer()
 		scrobbleListener.release()
+		playbackProgressListener?.release()
+		playbackProgressListener = null
 		desktopLyricsController?.release()
 		desktopLyricsController = null
 		statusBarLyricsController?.release()

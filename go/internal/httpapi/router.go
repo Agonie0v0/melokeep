@@ -349,6 +349,10 @@ func (s *Server) registerRoutes() {
 
 	// Core, auth, config, logs & engine routes.
 	s.addRoute(http.MethodPost, "/api/playback/events", "engine_api.playback_event", s.handlePlaybackEvent)
+	s.addRoute(http.MethodGet, "/api/playback/progress", "engine_api.playback_progress_list", s.handlePlaybackProgressList)
+	s.addRoute(http.MethodGet, "/api/playback/progress/lookup", "engine_api.playback_progress_lookup", s.handlePlaybackProgressLookup)
+	s.addRoute(http.MethodPut, "/api/playback/progress", "engine_api.playback_progress_upsert", s.handlePlaybackProgressUpsert)
+	s.addRoute(http.MethodDelete, "/api/playback/progress", "engine_api.playback_progress_delete", s.handlePlaybackProgressDelete)
 	s.addRoute(http.MethodGet, "/api/health", "engine_api.health", s.handleHealth)
 	s.addRoute(http.MethodGet, "/api/auth/status", "engine_api.auth_status", s.handleAuthStatus)
 	s.addRoute(http.MethodPost, "/api/auth/login", "legacy.app.login", s.handleLogin)
