@@ -17,13 +17,13 @@ type mediaUserStore interface {
 	RememberAuthMediaUser(ctx context.Context, userID string) error
 }
 
-func deriveMediaSigningKey(baseSecret []byte, credFingerprint string) []byte {
-	if credFingerprint == "" {
+func deriveMediaSigningKey(baseSecret []byte, credEpoch string) []byte {
+	if credEpoch == "" {
 		return baseSecret
 	}
 	mac := hmac.New(sha256.New, baseSecret)
 	_, _ = mac.Write([]byte("melokeep-media-key-v2\x00"))
-	_, _ = mac.Write([]byte(credFingerprint))
+	_, _ = mac.Write([]byte(credEpoch))
 	return mac.Sum(nil)
 }
 
@@ -134,7 +134,7 @@ func (m *SessionManager) SignMediaTokenForSession(userID, sessionKind, sessionID
 	userID = strings.TrimSpace(userID)
 	ctx := context.Background()
 	baseSecret, _ := m.ensureMediaSecretAndUsers(ctx, false)
-	key := deriveMediaSigningKey(baseSecret, m.CredentialFingerprint())
+	key := deriveMediaSigningKey(baseSecret, m.CredentialEpoch())
 
 	expiresAt := m.currentTime().UTC().Add(ttl).Unix()
 	sig := computeBoundMediaHMAC(key, expiresAt, sessionKind, sessionID, userID)
@@ -151,7 +151,7 @@ func (m *SessionManager) SignMediaToken(userID string, ttl time.Duration) (strin
 	ctx := context.Background()
 	baseSecret, _ := m.ensureMediaSecretAndUsers(ctx, false)
 	m.rememberMediaUser(ctx, userID)
-	key := deriveMediaSigningKey(baseSecret, m.CredentialFingerprint())
+	key := deriveMediaSigningKey(baseSecret, m.CredentialEpoch())
 
 	expiresAt := m.currentTime().UTC().Add(ttl).Unix()
 	sig := computeMediaHMAC(key, expiresAt, userID)
@@ -190,7 +190,7 @@ func (m *SessionManager) VerifyMediaToken(token string) (string, bool) {
 	}
 
 	ctx := context.Background()
-	credFP := m.CredentialFingerprint()
+	credEpoch := m.CredentialEpoch()
 
 	if len(parts) == 3 {
 		binding := parts[1]
@@ -212,7 +212,7 @@ func (m *SessionManager) VerifyMediaToken(token string) (string, bool) {
 			if gErr != nil || !ok || rec.ExpiresAt <= nowUnix {
 				return "", false
 			}
-			if !credentialFingerprintMatches(credFP, rec.CredentialHash) {
+			if !credentialEpochMatches(credEpoch, rec.CredentialHash) {
 				return "", false
 			}
 			boundUserID = rec.UserID
@@ -221,7 +221,7 @@ func (m *SessionManager) VerifyMediaToken(token string) (string, bool) {
 		}
 
 		verifyBound := func(baseSecret []byte) bool {
-			key := deriveMediaSigningKey(baseSecret, credFP)
+			key := deriveMediaSigningKey(baseSecret, credEpoch)
 			expected := computeBoundMediaHMAC(key, expUnix, sessionKind, sessionID, boundUserID)
 			return hmac.Equal(expected, sigBytes)
 		}
@@ -242,7 +242,7 @@ func (m *SessionManager) VerifyMediaToken(token string) (string, bool) {
 	}
 
 	matchUsers := func(baseSecret []byte, users []string) (string, bool) {
-		key := deriveMediaSigningKey(baseSecret, credFP)
+		key := deriveMediaSigningKey(baseSecret, credEpoch)
 		for _, u := range users {
 			expected := computeMediaHMAC(key, expUnix, u)
 			if hmac.Equal(expected, sigBytes) {

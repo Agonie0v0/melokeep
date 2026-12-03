@@ -848,12 +848,24 @@ func TestCredentialRotationAndUserRenameDeviceVisibility(t *testing.T) {
 		MediaToken string `json:"media_token"`
 	}
 	_ = json.Unmarshal(loginRec.Body.Bytes(), &login1)
+	savedRec1, ok, err := st.GetDeviceToken(ctx, login1.TokenID)
+	if err != nil || !ok {
+		t.Fatalf("expected login1 device stored: ok=%v err=%v", ok, err)
+	}
+	unboundMT1, _ := srv1.deps.Sessions.SignMediaToken("admin", time.Hour)
 
 	// Restart with renamed username (admin -> alice): old Bearer & media_token invalid,
-	// yet alice sees OldPhone in GET /api/auth/devices and can DELETE it without 403.
+	// and OldPhone is physically purged from DB.
 	srv2, err := NewServer(makeAuthDependencies(st, "alice", "pass-v1", true))
 	if err != nil {
 		t.Fatal(err)
+	}
+	ep2 := srv2.deps.Sessions.CredentialEpoch()
+	if !strings.HasPrefix(ep2, "ep-") {
+		t.Fatalf("expected srv2 to rotate to random epoch, got %q", ep2)
+	}
+	if _, ok, gErr := st.GetDeviceToken(ctx, login1.TokenID); gErr != nil || ok {
+		t.Fatalf("expected OldPhone %q physically purged after username rename, ok=%v err=%v", login1.TokenID, ok, gErr)
 	}
 	oldCheck := httptest.NewRequest(http.MethodGet, "/api/config", nil)
 	oldCheck.Header.Set("Authorization", "Bearer "+login1.Token)
@@ -863,7 +875,10 @@ func TestCredentialRotationAndUserRenameDeviceVisibility(t *testing.T) {
 		t.Fatalf("expected 401 for old device token after username rename, got %d", oldRec.Code)
 	}
 	if _, ok := srv2.deps.Sessions.VerifyMediaToken(login1.MediaToken); ok {
-		t.Fatal("expected old media_token invalid after username rename")
+		t.Fatal("expected old device media_token invalid after username rename")
+	}
+	if _, ok := srv2.deps.Sessions.VerifyMediaToken(unboundMT1); ok {
+		t.Fatal("expected old unbound media_token invalid after username rename")
 	}
 
 	aliceLogin := httptest.NewRequest(http.MethodPost, "/api/auth/login", strings.NewReader(`{"username":"alice","password":"pass-v1","client_type":"app","device_name":"AlicePhone"}`))
@@ -872,16 +887,31 @@ func TestCredentialRotationAndUserRenameDeviceVisibility(t *testing.T) {
 	aliceRec := httptest.NewRecorder()
 	srv2.ServeHTTP(aliceRec, aliceLogin)
 	var login2 struct {
-		Token string `json:"token"`
+		Token   string `json:"token"`
+		TokenID string `json:"token_id"`
 	}
 	_ = json.Unmarshal(aliceRec.Body.Bytes(), &login2)
 
+	// OldPhone must already be absent from /api/auth/devices after physical purge.
 	listReq := httptest.NewRequest(http.MethodGet, "/api/auth/devices", nil)
 	listReq.Header.Set("Authorization", "Bearer "+login2.Token)
 	listRec := httptest.NewRecorder()
 	srv2.ServeHTTP(listRec, listReq)
-	if listRec.Code != http.StatusOK || !strings.Contains(listRec.Body.String(), login1.TokenID) {
-		t.Fatalf("expected old device %q visible after username rename, got %d %s", login1.TokenID, listRec.Code, listRec.Body.String())
+	if listRec.Code != http.StatusOK || strings.Contains(listRec.Body.String(), login1.TokenID) {
+		t.Fatalf("expected old device %q already purged from /api/auth/devices, got %d %s", login1.TokenID, listRec.Code, listRec.Body.String())
+	}
+
+	// Single-admin cross-user visibility/deletion: if a residual record with user_id="admin" exists,
+	// alice can still view it and DELETE it with 200 (not 403).
+	if err := st.PutDeviceToken(ctx, savedRec1); err != nil {
+		t.Fatalf("re-insert residual admin record: %v", err)
+	}
+	listReq2 := httptest.NewRequest(http.MethodGet, "/api/auth/devices", nil)
+	listReq2.Header.Set("Authorization", "Bearer "+login2.Token)
+	listRec2 := httptest.NewRecorder()
+	srv2.ServeHTTP(listRec2, listReq2)
+	if listRec2.Code != http.StatusOK || !strings.Contains(listRec2.Body.String(), login1.TokenID) {
+		t.Fatalf("expected residual old-user device %q visible after re-insert, got %d %s", login1.TokenID, listRec2.Code, listRec2.Body.String())
 	}
 
 	delReq := httptest.NewRequest(http.MethodDelete, "/api/auth/devices/"+login1.TokenID, nil)
@@ -890,5 +920,124 @@ func TestCredentialRotationAndUserRenameDeviceVisibility(t *testing.T) {
 	srv2.ServeHTTP(delRec, delReq)
 	if delRec.Code != http.StatusOK {
 		t.Fatalf("expected DELETE residual old-user device to return 200 (not 403), got %d %s", delRec.Code, delRec.Body.String())
+	}
+
+	// Roll back credentials (alice/pass-v1 -> admin/pass-v1): new random epoch minted,
+	// AlicePhone purged, and even manually re-inserting OldPhone cannot resurrect login1 tokens.
+	srv3, err := NewServer(makeAuthDependencies(st, "admin", "pass-v1", true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ep3 := srv3.deps.Sessions.CredentialEpoch()
+	fpAdmin := auth.ComputeCredentialFingerprintFromStrings("admin", "pass-v1")
+	if !strings.HasPrefix(ep3, "ep-") || ep3 == ep2 || ep3 == fpAdmin {
+		t.Fatalf("expected fresh random epoch on rollback via NewServer, got %q (ep2=%q fpAdmin=%q)", ep3, ep2, fpAdmin)
+	}
+	if _, ok, gErr := st.GetDeviceToken(ctx, login2.TokenID); gErr != nil || ok {
+		t.Fatalf("expected AlicePhone purged on rollback, ok=%v err=%v", ok, gErr)
+	}
+	if err := st.PutDeviceToken(ctx, savedRec1); err != nil {
+		t.Fatalf("re-insert savedRec1 on rollback: %v", err)
+	}
+	rollbackCheck := httptest.NewRequest(http.MethodGet, "/api/config", nil)
+	rollbackCheck.Header.Set("Authorization", "Bearer "+login1.Token)
+	rollbackRec := httptest.NewRecorder()
+	srv3.ServeHTTP(rollbackRec, rollbackCheck)
+	if rollbackRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for re-inserted OldPhone after rollback, got %d", rollbackRec.Code)
+	}
+	if _, ok := srv3.deps.Sessions.VerifyMediaToken(login1.MediaToken); ok {
+		t.Fatal("expected old device media_token permanently rejected after rollback")
+	}
+	if _, ok := srv3.deps.Sessions.VerifyMediaToken(unboundMT1); ok {
+		t.Fatal("expected old unbound media_token permanently rejected after rollback")
+	}
+}
+
+func TestHTTPAPICredentialEpochPreservesPreboundEpochAndNoAuthCycle(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(ctx, store.Options{Path: filepath.Join(t.TempDir(), "melokeep.db")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	// 1. NewServer MUST NOT overwrite a credential epoch already set on deps.Sessions.
+	prebound := "ep-prebound-by-caller-0123456789abcdef"
+	deps := makeAuthDependencies(st, "admin", "pass-A", true)
+	deps.Sessions.SetCredentialEpoch(prebound)
+	srvPre, err := NewServer(deps)
+	if err != nil {
+		t.Fatalf("NewServer prebound: %v", err)
+	}
+	if got := srvPre.deps.Sessions.CredentialEpoch(); got != prebound {
+		t.Fatalf("NewServer overwrote prebound credential epoch: got %q, want %q", got, prebound)
+	}
+
+	// 2. Direct NewServer cycle: PassA -> NoAuth -> PassA purges tokens and blocks resurrection.
+	st2, err := store.Open(ctx, store.Options{Path: filepath.Join(t.TempDir(), "melokeep2.db")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st2.Close()
+
+	srvA1, err := NewServer(makeAuthDependencies(st2, "admin", "pass-A", true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	loginReq := httptest.NewRequest(http.MethodPost, "/api/auth/login", strings.NewReader(`{"username":"admin","password":"pass-A","client_type":"app","device_name":"Phone1"}`))
+	loginReq.Header.Set("Content-Type", "application/json")
+	loginReq.Header.Set(auth.CSRFHeaderName, auth.CSRFHeaderValue)
+	loginRec := httptest.NewRecorder()
+	srvA1.ServeHTTP(loginRec, loginReq)
+	var loginA1 struct {
+		Token      string `json:"token"`
+		TokenID    string `json:"token_id"`
+		MediaToken string `json:"media_token"`
+	}
+	_ = json.Unmarshal(loginRec.Body.Bytes(), &loginA1)
+	savedRec, ok, err := st2.GetDeviceToken(ctx, loginA1.TokenID)
+	if err != nil || !ok {
+		t.Fatalf("GetDeviceToken: ok=%v err=%v", ok, err)
+	}
+	unboundMT, _ := srvA1.deps.Sessions.SignMediaToken("admin", time.Hour)
+
+	// Switch to NoAuth via NewServer -> purges Phone1 and persists random epoch with empty fingerprint.
+	srvNoAuth, err := NewServer(Dependencies{Store: st2, AuthEnabled: false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(srvNoAuth.deps.Sessions.CredentialEpoch(), "ep-") {
+		t.Fatalf("expected random epoch after disabling auth, got %q", srvNoAuth.deps.Sessions.CredentialEpoch())
+	}
+	if list, err := st2.ListDeviceTokens(ctx, ""); err != nil || len(list) != 0 {
+		t.Fatalf("expected tokens purged on NoAuth NewServer, got %+v err=%v", list, err)
+	}
+
+	// Re-enable PassA -> brand-new random epoch, old tokens permanently dead even if re-inserted.
+	srvA2, err := NewServer(makeAuthDependencies(st2, "admin", "pass-A", true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fpA := auth.ComputeCredentialFingerprintFromStrings("admin", "pass-A")
+	epA2 := srvA2.deps.Sessions.CredentialEpoch()
+	if !strings.HasPrefix(epA2, "ep-") || epA2 == fpA || epA2 == srvNoAuth.deps.Sessions.CredentialEpoch() {
+		t.Fatalf("expected fresh random epoch on re-enable, got %q", epA2)
+	}
+	if err := st2.PutDeviceToken(ctx, savedRec); err != nil {
+		t.Fatal(err)
+	}
+	chkReq := httptest.NewRequest(http.MethodGet, "/api/config", nil)
+	chkReq.Header.Set("Authorization", "Bearer "+loginA1.Token)
+	chkRec := httptest.NewRecorder()
+	srvA2.ServeHTTP(chkRec, chkReq)
+	if chkRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 after PassA->NoAuth->PassA cycle, got %d", chkRec.Code)
+	}
+	if _, ok := srvA2.deps.Sessions.VerifyMediaToken(loginA1.MediaToken); ok {
+		t.Fatal("expected old device media_token rejected after NoAuth cycle")
+	}
+	if _, ok := srvA2.deps.Sessions.VerifyMediaToken(unboundMT); ok {
+		t.Fatal("expected old unbound media_token rejected after NoAuth cycle")
 	}
 }

@@ -289,3 +289,119 @@ func TestCredentialFingerprintRotationSessionBoundMediaTokenAndMediaReadActor(t 
 		t.Fatal("expected device media_token invalid immediately after device revocation")
 	}
 }
+
+func TestCredentialEpochPreventsRollbackResurrectionForDeviceAndMediaTokens(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(ctx, store.Options{Path: store.DefaultDBPath(t.TempDir())})
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	defer st.Close()
+
+	fpA := auth.ComputeCredentialFingerprintFromStrings("admin", "pass-A-strong")
+	fpB := auth.ComputeCredentialFingerprintFromStrings("admin", "pass-B-strong")
+
+	// 1. Simulate v1.0.32 database state (no auth_credential_epoch record yet):
+	// device token and media tokens created directly under fpA.
+	smLegacy := auth.NewSessionManagerWithStore(st)
+	smLegacy.SetCredentialFingerprint(fpA)
+	rawTokA, recA, err := smLegacy.CreateDeviceToken(ctx, "admin", "LegacyPhoneA")
+	if err != nil {
+		t.Fatalf("CreateDeviceToken legacy: %v", err)
+	}
+	devMTA, _ := smLegacy.SignMediaTokenForSession("admin", auth.MediaSessionDevice, recA.ID, time.Hour)
+	unboundMTA, _ := smLegacy.SignMediaToken("admin", time.Hour)
+
+	// 2. First v1.0.33 startup with PassA keeps v1.0.32 device & media tokens valid.
+	epA1, rotated, purged, err := st.SyncAuthCredentialEpoch(ctx, fpA)
+	if err != nil || rotated || purged != 0 || epA1 != fpA {
+		t.Fatalf("v1.0.32 upgrade sync failed: ep=%q rotated=%v purged=%d err=%v", epA1, rotated, purged, err)
+	}
+	smA1 := auth.NewSessionManagerWithStore(st)
+	smA1.SetCredentialEpoch(epA1)
+	if smA1.CredentialEpoch() != epA1 || smA1.CredentialFingerprint() != epA1 {
+		t.Fatalf("expected epoch getters consistent: %q vs %q", smA1.CredentialEpoch(), smA1.CredentialFingerprint())
+	}
+	if _, valid, err := smA1.ValidateBearerToken(ctx, rawTokA); err != nil || !valid {
+		t.Fatalf("expected v1.0.32 device token valid after upgrade, valid=%v err=%v", valid, err)
+	}
+	if _, valid := smA1.VerifyMediaToken(devMTA); !valid {
+		t.Fatal("expected v1.0.32 device media_token valid after upgrade")
+	}
+	if _, valid := smA1.VerifyMediaToken(unboundMTA); !valid {
+		t.Fatal("expected v1.0.32 unbound media_token valid after upgrade")
+	}
+
+	// 3. PassA -> PassB: physically purges PassA token and invalidates all PassA tokens.
+	epB, rotated, purged, err := st.SyncAuthCredentialEpoch(ctx, fpB)
+	if err != nil || !rotated || purged != 1 || !strings.HasPrefix(epB, "ep-") {
+		t.Fatalf("PassA->PassB sync failed: ep=%q rotated=%v purged=%d err=%v", epB, rotated, purged, err)
+	}
+	smB := auth.NewSessionManagerWithStore(st)
+	smB.SetCredentialEpoch(epB)
+	if _, valid, err := smB.ValidateBearerToken(ctx, rawTokA); err != nil || valid {
+		t.Fatalf("expected PassA device token invalid under PassB, valid=%v err=%v", valid, err)
+	}
+	if _, valid := smB.VerifyMediaToken(devMTA); valid {
+		t.Fatal("expected PassA device media_token invalid under PassB")
+	}
+	if _, valid := smB.VerifyMediaToken(unboundMTA); valid {
+		t.Fatal("expected PassA unbound media_token invalid under PassB")
+	}
+
+	// 4. PassB -> PassA rollback: generates a brand-new random epoch != fpA; even if an attacker
+	// or partial backup re-inserts recA into DB, old PassA device & media tokens stay permanently dead.
+	epA2, rotated, purged, err := st.SyncAuthCredentialEpoch(ctx, fpA)
+	if err != nil || !rotated || purged != 0 || !strings.HasPrefix(epA2, "ep-") || epA2 == fpA || epA2 == epB {
+		t.Fatalf("PassB->PassA rollback sync failed: ep=%q rotated=%v purged=%d err=%v", epA2, rotated, purged, err)
+	}
+	if err := st.PutDeviceToken(ctx, recA); err != nil {
+		t.Fatalf("manual re-insert recA: %v", err)
+	}
+	smA2 := auth.NewSessionManagerWithStore(st)
+	smA2.SetCredentialEpoch(epA2)
+	if _, valid, err := smA2.ValidateBearerToken(ctx, rawTokA); err != nil || valid {
+		t.Fatalf("expected re-inserted PassA device token permanently rejected after rollback, valid=%v err=%v", valid, err)
+	}
+	if _, valid := smA2.VerifyMediaToken(devMTA); valid {
+		t.Fatal("expected old PassA device media_token permanently rejected after rollback")
+	}
+	if _, valid := smA2.VerifyMediaToken(unboundMTA); valid {
+		t.Fatal("expected old PassA unbound media_token permanently rejected after rollback")
+	}
+
+	// Fresh token issued after rollback binds to epA2 and survives normal restart.
+	rawTokA2, recA2, err := smA2.CreateDeviceToken(ctx, "admin", "NewPhoneA2")
+	if err != nil {
+		t.Fatalf("CreateDeviceToken post-rollback: %v", err)
+	}
+	if recA2.CredentialHash != epA2 {
+		t.Fatalf("expected new token bound to epA2=%q, got %q", epA2, recA2.CredentialHash)
+	}
+	devMTA2, _ := smA2.SignMediaTokenForSession("admin", auth.MediaSessionDevice, recA2.ID, time.Hour)
+	unboundMTA2, _ := smA2.SignMediaToken("admin", time.Hour)
+
+	// 5. PassA -> NoAuth -> PassA: purges devices on disable and permanently prevents resurrection.
+	epNoAuth, rotated, purged, err := st.SyncAuthCredentialEpoch(ctx, "")
+	if err != nil || !rotated || purged != 2 || !strings.HasPrefix(epNoAuth, "ep-") {
+		t.Fatalf("PassA->NoAuth sync failed: ep=%q rotated=%v purged=%d err=%v", epNoAuth, rotated, purged, err)
+	}
+	epA3, rotated, purged, err := st.SyncAuthCredentialEpoch(ctx, fpA)
+	if err != nil || !rotated || purged != 0 || !strings.HasPrefix(epA3, "ep-") || epA3 == epA2 || epA3 == epNoAuth {
+		t.Fatalf("NoAuth->PassA sync failed: ep=%q rotated=%v purged=%d err=%v", epA3, rotated, purged, err)
+	}
+	if err := st.PutDeviceToken(ctx, recA2); err != nil {
+		t.Fatalf("manual re-insert recA2: %v", err)
+	}
+	smA3 := auth.NewSessionManagerWithStore(st)
+	smA3.SetCredentialEpoch(epA3)
+	if _, valid, err := smA3.ValidateBearerToken(ctx, rawTokA2); err != nil || valid {
+		t.Fatalf("expected PassA device token permanently rejected after NoAuth cycle, valid=%v err=%v", valid, err)
+	}
+	if _, valid := smA3.VerifyMediaToken(devMTA2); valid {
+		t.Fatal("expected PassA device media_token permanently rejected after NoAuth cycle")
+	}
+	if _, valid := smA3.VerifyMediaToken(unboundMTA2); valid {
+		t.Fatal("expected PassA unbound media_token permanently rejected after NoAuth cycle")
+	}
+}
