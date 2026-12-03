@@ -537,6 +537,12 @@ func TestCaseInsensitiveMoveBlocksNestedCaseVariantAndBatchDeleteDeduplicates(t 
 	if err := os.MkdirAll(jazzSubDir, 0o755); err != nil {
 		t.Fatalf("mkdir Jazz/sub: %v", err)
 	}
+	// On case-sensitive filesystems (e.g. Linux CI runners), also materialize the
+	// lowercase folder path so ValidateFolderPath(mustExist=true) reaches the
+	// handler's case-insensitive self/descendant check instead of returning 404.
+	if err := os.MkdirAll(filepath.Join(musicRoot, "jazz", "sub"), 0o755); err != nil {
+		t.Fatalf("mkdir jazz/sub: %v", err)
+	}
 	songPath := filepath.Join(jazzSubDir, "blue.wav")
 	if err := os.WriteFile(songPath, []byte("RIFF-jazz"), 0o644); err != nil {
 		t.Fatalf("write blue.wav: %v", err)
