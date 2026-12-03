@@ -603,3 +603,176 @@ func TestHandleStreamRangeCapFallbackAnd401Refresh(t *testing.T) {
 		t.Fatalf("expected 401 refresh sequence, resolve=%d ranges=%v", resolveCalls.Load(), seenRanges)
 	}
 }
+
+func TestStreamContentTypeFilteringAndSanitization(t *testing.T) {
+	rejected := []string{
+		"image/svg+xml",
+		"image/svg+xml; charset=utf-8",
+		"application/xhtml+xml",
+		"text/html",
+		"TEXT/HTML; charset=utf-8",
+		"application/json",
+		"application/json; charset=utf-8",
+		"application/xml",
+		"text/xml",
+		"application/javascript",
+		"text/javascript",
+		"text/plain",
+		"text/plain; charset=utf-8",
+		"application/atom+xml",
+	}
+	for _, ct := range rejected {
+		if !isRejectedStreamContentType(ct) {
+			t.Errorf("isRejectedStreamContentType(%q) = false, want true", ct)
+		}
+	}
+
+	allowed := []struct {
+		in   string
+		want string
+	}{
+		{in: "audio/mpeg", want: "audio/mpeg"},
+		{in: "Audio/FLAC; charset=binary", want: "audio/flac"},
+		{in: "audio/mp4", want: "audio/mp4"},
+		{in: "audio/x-m4a", want: "audio/x-m4a"},
+		{in: "video/mp4", want: "video/mp4"},
+		{in: "application/octet-stream", want: "application/octet-stream"},
+		{in: "application/ogg", want: "application/ogg"},
+		{in: "application/vnd.apple.mpegurl", want: "application/vnd.apple.mpegurl"},
+		{in: "application/x-mpegurl; charset=utf-8", want: "application/x-mpegurl"},
+		// Non-whitelisted non-rejected types must downgrade to application/octet-stream.
+		{in: "application/pdf", want: "application/octet-stream"},
+		{in: "text/css", want: "application/octet-stream"},
+		{in: "image/png", want: "application/octet-stream"},
+		{in: "", want: "application/octet-stream"},
+	}
+	for _, tc := range allowed {
+		if isRejectedStreamContentType(tc.in) {
+			t.Errorf("isRejectedStreamContentType(%q) = true, want false", tc.in)
+		}
+		if got := sanitizeStreamContentType(tc.in); got != tc.want {
+			t.Errorf("sanitizeStreamContentType(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestHandleStreamSecurityHeadersAndMIMEEnforcement(t *testing.T) {
+	var currentCT atomic.Value
+	currentCT.Store("audio/flac")
+	payload := []byte("fLaC-SAFE-STREAM-BYTES")
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ct, _ := currentCT.Load().(string)
+		if ct != "" {
+			w.Header().Set("Content-Type", ct)
+		} else {
+			w.Header()["Content-Type"] = nil
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(payload)
+	}))
+	defer upstream.Close()
+
+	srv, st, root := newTestServer(t, nil)
+	reg, _ := provider.NewRegistry([]provider.Entry{
+		{
+			Provider: &stubProvider{
+				id:         "AudiusMusicClient",
+				engineName: "AudiusMusicClient",
+				resolveFn: func(_ context.Context, _ model.ProviderTrack, _ model.QualityPolicy) ([]model.ResolvedMedia, error) {
+					return []model.ResolvedMedia{{VariantID: "v1", URL: upstream.URL + "/media"}}, nil
+				},
+			},
+			Meta: provider.Metadata{Label: "Audius", Category: "开放许可"},
+		},
+	})
+	srv.deps.Providers = reg
+
+	ctx := context.Background()
+	trID, err := st.UpsertProviderTrack(ctx, store.ProviderTrackRecord{
+		Source:     "AudiusMusicClient",
+		Locator:    "sec-stream-1",
+		RootSource: "AudiusMusicClient",
+		Title:      "Sec Stream Track",
+		Artist:     "Tester",
+	}, []model.MediaVariant{{VariantID: "v1", Label: "FLAC", Codec: "flac", Availability: "resolved"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PutPublicRef(ctx, model.PublicRef{
+		PublicID: "sec-stream-remote", Kind: "candidate", TargetID: trID, Source: "AudiusMusicClient", SourceID: "sec-stream-1",
+	}, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Safe media types and downgraded non-whitelist types must carry nosniff + CSP default-src 'none'.
+	okCases := []struct {
+		upstreamCT string
+		wantCT     string
+	}{
+		{upstreamCT: "audio/flac", wantCT: "audio/flac"},
+		{upstreamCT: "application/vnd.apple.mpegurl; charset=utf-8", wantCT: "application/vnd.apple.mpegurl"},
+		{upstreamCT: "application/x-mpegurl", wantCT: "application/x-mpegurl"},
+		{upstreamCT: "application/ogg", wantCT: "application/ogg"},
+		{upstreamCT: "application/pdf", wantCT: "application/octet-stream"},
+		{upstreamCT: "text/css", wantCT: "application/octet-stream"},
+		{upstreamCT: "", wantCT: "application/octet-stream"},
+	}
+	for _, tc := range okCases {
+		currentCT.Store(tc.upstreamCT)
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/stream/sec-stream-remote", nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("upstreamCT=%q: status=%d want 200; body=%s", tc.upstreamCT, rec.Code, rec.Body.String())
+		}
+		if got := rec.Header().Get("Content-Type"); got != tc.wantCT {
+			t.Fatalf("upstreamCT=%q: Content-Type=%q want %q", tc.upstreamCT, got, tc.wantCT)
+		}
+		if got := rec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+			t.Fatalf("upstreamCT=%q: X-Content-Type-Options=%q want nosniff", tc.upstreamCT, got)
+		}
+		if got := rec.Header().Get("Content-Security-Policy"); got != "default-src 'none'" {
+			t.Fatalf("upstreamCT=%q: Content-Security-Policy=%q want default-src 'none'", tc.upstreamCT, got)
+		}
+	}
+
+	// 2. Rejected active/document Content-Types must be blocked with 502 and still carry security headers.
+	for _, badCT := range []string{
+		"image/svg+xml",
+		"application/xhtml+xml",
+		"text/html; charset=utf-8",
+		"application/json",
+		"application/xml",
+		"text/xml",
+		"application/javascript",
+		"text/javascript",
+		"text/plain",
+	} {
+		currentCT.Store(badCT)
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/stream/sec-stream-remote", nil))
+		if rec.Code != http.StatusBadGateway {
+			t.Fatalf("badCT=%q: status=%d want 502; body=%s", badCT, rec.Code, rec.Body.String())
+		}
+		if got := rec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+			t.Fatalf("badCT=%q: X-Content-Type-Options=%q want nosniff", badCT, got)
+		}
+		if got := rec.Header().Get("Content-Security-Policy"); got != "default-src 'none'" {
+			t.Fatalf("badCT=%q: Content-Security-Policy=%q want default-src 'none'", badCT, got)
+		}
+	}
+
+	// 3. Local asset served through /api/stream/{sid} must also include nosniff + CSP default-src 'none'.
+	assetID, _ := seedLocalStreamTestAsset(t, st, root, "open-lab/sec-local.flac", payload)
+	recLocal := httptest.NewRecorder()
+	srv.ServeHTTP(recLocal, httptest.NewRequest(http.MethodGet, "/api/stream/asset:"+assetID, nil))
+	if recLocal.Code != http.StatusOK {
+		t.Fatalf("local /api/stream status=%d want 200; body=%s", recLocal.Code, recLocal.Body.String())
+	}
+	if got := recLocal.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+		t.Fatalf("local /api/stream X-Content-Type-Options=%q want nosniff", got)
+	}
+	if got := recLocal.Header().Get("Content-Security-Policy"); got != "default-src 'none'" {
+		t.Fatalf("local /api/stream Content-Security-Policy=%q want default-src 'none'", got)
+	}
+}

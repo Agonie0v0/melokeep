@@ -13,6 +13,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -1139,6 +1140,22 @@ func (c *Client) OpenMedia(ctx context.Context, endpoint, id, rangeHeader string
 	return c.openMediaAttempt(ctx, "stream", id, rangeHeader)
 }
 
+var safeNavidromeStreamMediaTypeRe = regexp.MustCompile(`^(?:audio|video)/[a-z0-9][a-z0-9.+_-]*$`)
+
+func sanitizeNavidromeStreamContentType(mimeOnly string) string {
+	switch mimeOnly {
+	case "application/octet-stream",
+		"application/ogg",
+		"application/vnd.apple.mpegurl",
+		"application/x-mpegurl":
+		return mimeOnly
+	}
+	if safeNavidromeStreamMediaTypeRe.MatchString(mimeOnly) {
+		return mimeOnly
+	}
+	return "application/octet-stream"
+}
+
 func (c *Client) openMediaAttempt(ctx context.Context, endpoint, id, rangeHeader string) (*MediaStream, error) {
 	params := url.Values{"id": {id}}
 	switch endpoint {
@@ -1158,7 +1175,14 @@ func (c *Client) openMediaAttempt(ctx context.Context, endpoint, id, rangeHeader
 		return nil, err
 	}
 	ct := strings.ToLower(resp.Header.Get("Content-Type"))
-	if strings.Contains(ct, "json") || strings.Contains(ct, "xml") {
+	mimeOnly := strings.TrimSpace(strings.Split(ct, ";")[0])
+	if strings.Contains(mimeOnly, "json") ||
+		strings.Contains(mimeOnly, "xml") ||
+		strings.Contains(mimeOnly, "html") ||
+		strings.Contains(mimeOnly, "svg") ||
+		strings.Contains(mimeOnly, "xhtml") ||
+		strings.Contains(mimeOnly, "javascript") ||
+		strings.Contains(mimeOnly, "ecmascript") {
 		_ = resp.Body.Close()
 		return nil, model.NewError(model.ErrInvalidResponse, http.StatusBadGateway, "Navidrome 未返回可用媒体，请检查文件和账号权限")
 	}
@@ -1168,14 +1192,18 @@ func (c *Client) openMediaAttempt(ctx context.Context, endpoint, id, rangeHeader
 			safe.Set(k, v)
 		}
 	}
-	if endpoint == "download" {
+	switch endpoint {
+	case "stream":
+		safe.Set("Content-Type", sanitizeNavidromeStreamContentType(mimeOnly))
+		safe.Set("X-Content-Type-Options", "nosniff")
+		safe.Set("Content-Security-Policy", "default-src 'none'")
+	case "download":
 		if v := resp.Header.Get("Content-Disposition"); v != "" {
 			safe.Set("Content-Disposition", v)
 		}
 		safe.Set("X-Content-Type-Options", "nosniff")
-	}
-	if endpoint == "getCoverArt" {
-		mimeOnly := strings.TrimSpace(strings.Split(ct, ";")[0])
+		safe.Set("Content-Security-Policy", "default-src 'none'")
+	case "getCoverArt":
 		switch mimeOnly {
 		case "image/jpeg", "image/jpg", "image/png", "image/webp", "image/gif":
 			safe.Set("Content-Type", mimeOnly)

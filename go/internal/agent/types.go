@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"net"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -106,15 +107,56 @@ func (s Settings) Normalized() Settings {
 	return out
 }
 
+func canonicalOriginForURL(rawURL string) (string, error) {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
+		return "", nil
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u.Scheme == "" || u.Hostname() == "" {
+		return "", model.NewError(model.ErrInvalidInput, http.StatusBadRequest, "AI API 地址格式无效")
+	}
+	scheme := strings.ToLower(u.Scheme)
+	host := strings.ToLower(u.Hostname())
+	port := u.Port()
+	if (scheme == "http" && port == "80") || (scheme == "https" && port == "443") {
+		port = ""
+	}
+	if port != "" {
+		return scheme + "://" + net.JoinHostPort(host, port), nil
+	}
+	if strings.Contains(host, ":") {
+		return scheme + "://[" + host + "]", nil
+	}
+	return scheme + "://" + host, nil
+}
+
 func MergeSettings(existing Settings, patch Settings) (Settings, error) {
 	if err := patch.Validate(); err != nil {
 		return Settings{}, err
 	}
 	merged := patch.Normalized()
+	incomingKey := strings.TrimSpace(patch.APIKey)
+	existingKey := strings.TrimSpace(existing.APIKey)
+	if existingKey == config.HiddenPlaceholder {
+		existingKey = ""
+	}
 	if patch.ClearKey {
 		merged.APIKey = ""
-	} else if patch.APIKey == "" || patch.APIKey == config.HiddenPlaceholder {
-		merged.APIKey = existing.APIKey
+	} else if incomingKey == "" || incomingKey == config.HiddenPlaceholder {
+		if existingKey != "" {
+			newOrigin, errNew := canonicalOriginForURL(merged.BaseURL)
+			if errNew != nil {
+				return Settings{}, errNew
+			}
+			oldOrigin, errOld := canonicalOriginForURL(existing.BaseURL)
+			if errOld != nil || newOrigin != oldOrigin {
+				return Settings{}, model.NewError(model.ErrInvalidInput, http.StatusBadRequest, "更换 API 地址后请重新填写 API Key 或清空密钥，不能复用原地址的已隐藏密钥")
+			}
+			merged.APIKey = existing.APIKey
+		} else {
+			merged.APIKey = ""
+		}
 	} else {
 		merged.APIKey = patch.APIKey
 	}

@@ -658,3 +658,253 @@ func TestNavidromeStreamAndDownloadTimeouts(t *testing.T) {
 	}
 	_ = cov.Body.Close()
 }
+
+func TestMergeSettingsRejectsOriginChangeSecretReuse(t *testing.T) {
+	existing := Settings{
+		Enabled:  true,
+		URL:      "https://nav1.example.com/music",
+		Username: "alice",
+		Password: "saved-password",
+		APIKey:   "saved-api-key",
+	}
+
+	rejectCases := []struct {
+		name string
+		upd  SettingsUpdate
+	}{
+		{
+			name: "changed_host_placeholder_secrets",
+			upd: SettingsUpdate{
+				Enabled:  true,
+				URL:      "https://evil.example.com/music",
+				Username: "alice",
+				Password: config.HiddenPlaceholder,
+				APIKey:   config.HiddenPlaceholder,
+			},
+		},
+		{
+			name: "changed_host_empty_secrets_without_clear",
+			upd: SettingsUpdate{
+				Enabled:  true,
+				URL:      "https://evil.example.com",
+				Username: "alice",
+				Password: "",
+				APIKey:   "",
+			},
+		},
+		{
+			name: "changed_host_replace_password_still_reusing_apikey",
+			upd: SettingsUpdate{
+				Enabled:  true,
+				URL:      "https://nav2.example.com",
+				Username: "alice",
+				Password: "brand-new-password",
+				APIKey:   config.HiddenPlaceholder,
+			},
+		},
+		{
+			name: "changed_host_replace_apikey_still_reusing_password",
+			upd: SettingsUpdate{
+				Enabled:  true,
+				URL:      "https://nav2.example.com",
+				Username: "alice",
+				Password: config.HiddenPlaceholder,
+				APIKey:   "brand-new-apikey",
+			},
+		},
+		{
+			name: "scheme_downgrade_http",
+			upd: SettingsUpdate{
+				Enabled:  true,
+				URL:      "http://nav1.example.com/music",
+				Username: "alice",
+				Password: config.HiddenPlaceholder,
+				APIKey:   config.HiddenPlaceholder,
+			},
+		},
+		{
+			name: "port_change",
+			upd: SettingsUpdate{
+				Enabled:  true,
+				URL:      "https://nav1.example.com:4533/music",
+				Username: "alice",
+				Password: config.HiddenPlaceholder,
+				APIKey:   config.HiddenPlaceholder,
+			},
+		},
+		{
+			name: "two_step_clear_url_without_clear_secrets",
+			upd: SettingsUpdate{
+				Enabled:  false,
+				URL:      "",
+				Username: "alice",
+				Password: config.HiddenPlaceholder,
+				APIKey:   config.HiddenPlaceholder,
+			},
+		},
+	}
+
+	for _, tc := range rejectCases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := MergeSettings(existing, tc.upd); err == nil {
+				t.Fatalf("expected MergeSettings to reject %s", tc.name)
+			} else if de, ok := model.AsDomainError(err); !ok || de.Code != model.ErrInvalidInput || de.HTTPStatus() != http.StatusBadRequest {
+				t.Fatalf("expected 400 ErrInvalidInput for %s, got %v", tc.name, err)
+			}
+		})
+	}
+
+	// Same canonical origin (case + default :443 port + subpath change) preserves secrets.
+	sameOrigin, err := MergeSettings(existing, SettingsUpdate{
+		Enabled:  true,
+		URL:      "HTTPS://NAV1.EXAMPLE.COM:443/subsonic",
+		Username: "alice",
+		Password: config.HiddenPlaceholder,
+		APIKey:   config.HiddenPlaceholder,
+	})
+	if err != nil {
+		t.Fatalf("expected same canonical origin to succeed: %v", err)
+	}
+	if sameOrigin.Password != "saved-password" || sameOrigin.APIKey != "saved-api-key" {
+		t.Fatalf("expected secrets preserved on same canonical origin, got pass=%q key=%q", sameOrigin.Password, sameOrigin.APIKey)
+	}
+
+	// Origin change with new password and explicit ClearAPIKey succeeds.
+	replaced, err := MergeSettings(existing, SettingsUpdate{
+		Enabled:     true,
+		URL:         "https://nav2.example.com",
+		Username:    "bob",
+		Password:    "new-pass",
+		ClearAPIKey: true,
+	})
+	if err != nil {
+		t.Fatalf("expected origin change with new password + ClearAPIKey to succeed: %v", err)
+	}
+	if replaced.Password != "new-pass" || replaced.APIKey != "" {
+		t.Fatalf("unexpected replaced settings: %+v", replaced)
+	}
+
+	// Origin change with both ClearPassword and ClearAPIKey succeeds and clears both.
+	cleared, err := MergeSettings(existing, SettingsUpdate{
+		Enabled:       false,
+		URL:           "https://nav3.example.com",
+		Username:      "bob",
+		ClearPassword: true,
+		ClearAPIKey:   true,
+	})
+	if err != nil {
+		t.Fatalf("expected origin change with ClearPassword+ClearAPIKey to succeed: %v", err)
+	}
+	if cleared.Password != "" || cleared.APIKey != "" {
+		t.Fatalf("expected both secrets cleared, got %+v", cleared)
+	}
+
+	// Verify Client.UpdateSettings leaves stored settings intact on rejection.
+	st := newTestStore(t)
+	pool := transport.NewPool(transport.WithAllowTestLoopback(true))
+	defer pool.CloseAll()
+	client, err := NewClient(pool, st, existing, nil)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	if _, err := client.UpdateSettings(context.Background(), auth.WebAdminActor("admin"), SettingsUpdate{
+		Enabled:  true,
+		URL:      "https://attacker.example.com",
+		Username: "alice",
+		Password: config.HiddenPlaceholder,
+		APIKey:   config.HiddenPlaceholder,
+	}); err == nil {
+		t.Fatal("expected UpdateSettings to reject origin change reusing hidden secrets")
+	}
+	if cur := client.Settings(); cur.URL != existing.URL || cur.Password != existing.Password || cur.APIKey != existing.APIKey {
+		t.Fatalf("client settings mutated after rejected UpdateSettings: %+v", cur)
+	}
+}
+
+func TestOpenMediaStreamSecurityHeadersAndDangerousMIMERejection(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Query().Get("id") {
+		case "ok-flac":
+			w.Header().Set("Content-Type", "audio/flac")
+			_, _ = w.Write([]byte("fLaC"))
+		case "ok-mp3-params":
+			w.Header().Set("Content-Type", "Audio/MPEG; charset=binary")
+			_, _ = w.Write([]byte("ID3"))
+		case "downgrade-pdf":
+			w.Header().Set("Content-Type", "application/pdf")
+			_, _ = w.Write([]byte("%PDF"))
+		case "bad-html":
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = w.Write([]byte("<script>alert(1)</script>"))
+		case "bad-svg":
+			w.Header().Set("Content-Type", "image/svg+xml")
+			_, _ = w.Write([]byte("<svg onload=alert(1)/>"))
+		case "bad-xhtml":
+			w.Header().Set("Content-Type", "application/xhtml+xml")
+			_, _ = w.Write([]byte("<html xmlns='http://www.w3.org/1999/xhtml'/>"))
+		case "bad-js":
+			w.Header().Set("Content-Type", "text/javascript")
+			_, _ = w.Write([]byte("alert(1)"))
+		case "bad-json":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"subsonic-response":{"status":"failed"}}`))
+		case "bad-xml":
+			w.Header().Set("Content-Type", "text/xml")
+			_, _ = w.Write([]byte(`<subsonic-response status="failed"/>`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	pool := transport.NewPool(transport.WithAllowTestLoopback(true))
+	defer pool.CloseAll()
+	client, err := NewClient(pool, nil, Settings{
+		Enabled:  true,
+		URL:      srv.URL,
+		Username: "alice",
+		APIKey:   "k-sec",
+	}, nil)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	ctx := context.Background()
+
+	// Valid audio & downgraded unknown MIME must include nosniff + CSP default-src 'none'.
+	okCases := []struct {
+		id     string
+		wantCT string
+	}{
+		{id: "ok-flac", wantCT: "audio/flac"},
+		{id: "ok-mp3-params", wantCT: "audio/mpeg"},
+		{id: "downgrade-pdf", wantCT: "application/octet-stream"},
+	}
+	for _, tc := range okCases {
+		ms, err := client.OpenMedia(ctx, "stream", tc.id, "")
+		if err != nil {
+			t.Fatalf("OpenMedia(stream, %s): %v", tc.id, err)
+		}
+		_ = ms.Body.Close()
+		if got := ms.Headers.Get("Content-Type"); got != tc.wantCT {
+			t.Fatalf("%s: Content-Type = %q, want %q", tc.id, got, tc.wantCT)
+		}
+		if got := ms.Headers.Get("X-Content-Type-Options"); got != "nosniff" {
+			t.Fatalf("%s: X-Content-Type-Options = %q, want nosniff", tc.id, got)
+		}
+		if got := ms.Headers.Get("Content-Security-Policy"); got != "default-src 'none'" {
+			t.Fatalf("%s: Content-Security-Policy = %q, want default-src 'none'", tc.id, got)
+		}
+	}
+
+	// Dangerous HTML / SVG / XHTML / JS / JSON / XML stream responses must be rejected with 502 ErrInvalidResponse.
+	for _, badID := range []string{"bad-html", "bad-svg", "bad-xhtml", "bad-js", "bad-json", "bad-xml"} {
+		ms, err := client.OpenMedia(ctx, "stream", badID, "")
+		if err == nil {
+			_ = ms.Body.Close()
+			t.Fatalf("expected OpenMedia(stream, %s) to reject dangerous content type", badID)
+		}
+		if de, ok := model.AsDomainError(err); !ok || de.Code != model.ErrInvalidResponse || de.HTTPStatus() != http.StatusBadGateway {
+			t.Fatalf("%s: expected 502 ErrInvalidResponse, got %v", badID, err)
+		}
+	}
+}

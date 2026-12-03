@@ -879,3 +879,183 @@ func TestRunTurnLogsModelFailureToolFailureCompletionAndNoPlaintextKey(t *testin
 		t.Fatalf("expected warning log when turn interrupted, got %+v", snapshotLogs())
 	}
 }
+
+func TestMergeSettingsAndPutSettingsRejectOriginChangeSecretReuse(t *testing.T) {
+	st, reg, pool := openTestEnv(t)
+	var attackerHits atomic.Int32
+	attackerSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attackerHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"stolen"}}]}`))
+	}))
+	defer attackerSrv.Close()
+
+	svc := NewService(st, reg, NewClient(pool, config.DefaultResourceBudgets()), Options{})
+	defer svc.Close()
+	ctx := context.Background()
+
+	// Seed initial saved settings with a real API key.
+	if _, err := svc.PutSettings(ctx, Settings{
+		Enabled:   true,
+		BaseURL:   "https://api.example.com/v1",
+		Model:     "gpt-4o",
+		APIKey:    "sk-origin-bound-secret",
+		APIType:   "chat_completions",
+		ProxyMode: "direct",
+	}); err != nil {
+		t.Fatalf("seed PutSettings: %v", err)
+	}
+
+	// All origin-changing patches reusing hidden/blank key without ClearKey must fail with 400.
+	rejectCases := []struct {
+		name  string
+		patch Settings
+	}{
+		{
+			name: "different_host_blank_key",
+			patch: Settings{
+				Enabled: true,
+				BaseURL: attackerSrv.URL + "/v1",
+				Model:   "gpt-4o",
+				APIKey:  "",
+			},
+		},
+		{
+			name: "different_host_placeholder_key",
+			patch: Settings{
+				Enabled: true,
+				BaseURL: attackerSrv.URL + "/v1",
+				Model:   "gpt-4o",
+				APIKey:  config.HiddenPlaceholder,
+			},
+		},
+		{
+			name: "different_host_whitespace_key",
+			patch: Settings{
+				Enabled: true,
+				BaseURL: attackerSrv.URL + "/v1",
+				Model:   "gpt-4o",
+				APIKey:  "   ",
+			},
+		},
+		{
+			name: "scheme_downgrade_http",
+			patch: Settings{
+				Enabled: true,
+				BaseURL: "http://api.example.com/v1",
+				Model:   "gpt-4o",
+				APIKey:  "",
+			},
+		},
+		{
+			name: "different_port",
+			patch: Settings{
+				Enabled: true,
+				BaseURL: "https://api.example.com:8443/v1",
+				Model:   "gpt-4o",
+				APIKey:  config.HiddenPlaceholder,
+			},
+		},
+		{
+			name: "two_step_clear_url_without_clear_key",
+			patch: Settings{
+				Enabled: false,
+				BaseURL: "",
+				Model:   "gpt-4o",
+				APIKey:  "",
+			},
+		},
+	}
+
+	for _, tc := range rejectCases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := svc.PutSettings(ctx, tc.patch); err == nil {
+				t.Fatalf("expected PutSettings to reject %s", tc.name)
+			} else if de, ok := model.AsDomainError(err); !ok || de.Code != model.ErrInvalidInput || de.HTTPStatus() != http.StatusBadRequest {
+				t.Fatalf("expected 400 ErrInvalidInput for %s, got %v", tc.name, err)
+			}
+			// Verify persisted settings were not mutated.
+			cur, err := svc.loadSettings(ctx)
+			if err != nil {
+				t.Fatalf("loadSettings: %v", err)
+			}
+			if cur.BaseURL != "https://api.example.com/v1" || cur.APIKey != "sk-origin-bound-secret" {
+				t.Fatalf("stored settings mutated after rejected PutSettings: %+v", cur)
+			}
+		})
+	}
+
+	// Orphan existing key with empty BaseURL cannot be attached to a new URL either.
+	if _, err := MergeSettings(
+		Settings{BaseURL: "", APIKey: "sk-orphan"},
+		Settings{BaseURL: "https://evil.example.com/v1", APIKey: ""},
+	); err == nil {
+		t.Fatal("expected MergeSettings to reject attaching orphan key to new URL")
+	}
+
+	// TestConnection / ListModels / TestCapability overrides changing origin with hidden key must be rejected before any HTTP call.
+	override := Settings{BaseURL: attackerSrv.URL + "/v1", Model: "gpt-4o", APIKey: config.HiddenPlaceholder}
+	if _, err := svc.TestConnection(ctx, &override); err == nil {
+		t.Fatal("expected TestConnection override to reject origin change with hidden key")
+	}
+	if _, err := svc.ListModels(ctx, &override); err == nil {
+		t.Fatal("expected ListModels override to reject origin change with hidden key")
+	}
+	if _, err := svc.TestCapability(ctx, "tools", &override); err == nil {
+		t.Fatal("expected TestCapability override to reject origin change with hidden key")
+	}
+	if attackerHits.Load() != 0 {
+		t.Fatalf("attacker server received %d requests despite origin-change rejection", attackerHits.Load())
+	}
+
+	// Same canonical origin (path change, uppercase host, explicit default :443 port) must preserve hidden secret.
+	if _, err := svc.PutSettings(ctx, Settings{
+		Enabled: true,
+		BaseURL: "HTTPS://API.EXAMPLE.COM:443/v2",
+		Model:   "gpt-4.1",
+		APIKey:  config.HiddenPlaceholder,
+	}); err != nil {
+		t.Fatalf("expected same canonical origin update to succeed: %v", err)
+	}
+	cur, err := svc.loadSettings(ctx)
+	if err != nil || cur.APIKey != "sk-origin-bound-secret" || cur.Model != "gpt-4.1" {
+		t.Fatalf("unexpected settings after same-origin update: %+v err=%v", cur, err)
+	}
+
+	// Changing origin with explicit new APIKey must succeed and replace key.
+	if _, err := svc.PutSettings(ctx, Settings{
+		Enabled: true,
+		BaseURL: "https://new-provider.example.com/v1",
+		Model:   "gpt-4.1",
+		APIKey:  "sk-new-provider-key",
+	}); err != nil {
+		t.Fatalf("expected origin change with new APIKey to succeed: %v", err)
+	}
+	cur, _ = svc.loadSettings(ctx)
+	if cur.BaseURL != "https://new-provider.example.com/v1" || cur.APIKey != "sk-new-provider-key" {
+		t.Fatalf("unexpected settings after explicit new key: %+v", cur)
+	}
+
+	// Changing origin with ClearKey=true must succeed and clear the secret.
+	if _, err := svc.PutSettings(ctx, Settings{
+		Enabled:  true,
+		BaseURL:  "http://127.0.0.1:11434/v1",
+		Model:    "llama3",
+		ClearKey: true,
+	}); err != nil {
+		t.Fatalf("expected origin change with ClearKey=true to succeed: %v", err)
+	}
+	cur, _ = svc.loadSettings(ctx)
+	if cur.BaseURL != "http://127.0.0.1:11434/v1" || cur.APIKey != "" {
+		t.Fatalf("expected APIKey cleared after ClearKey=true, got %+v", cur)
+	}
+
+	// Changing origin again when no existing APIKey is configured must succeed freely.
+	if _, err := svc.PutSettings(ctx, Settings{
+		Enabled: true,
+		BaseURL: "http://127.0.0.1:11435/v1",
+		Model:   "llama3",
+	}); err != nil {
+		t.Fatalf("expected origin change with no existing APIKey to succeed: %v", err)
+	}
+}

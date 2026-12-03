@@ -895,14 +895,53 @@ func (s *Server) handleTrackEpisodes(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, episodes)
 }
 
+var safeStreamMediaTypeRe = regexp.MustCompile(`^(?:audio|video)/[a-z0-9][a-z0-9.+_-]*$`)
+
+func parseStreamMediaType(ct string) string {
+	base := strings.TrimSpace(ct)
+	if base == "" {
+		return ""
+	}
+	if semi := strings.IndexByte(base, ';'); semi >= 0 {
+		base = base[:semi]
+	}
+	return strings.ToLower(strings.TrimSpace(base))
+}
+
 func isRejectedStreamContentType(ct string) bool {
-	lower := strings.ToLower(strings.TrimSpace(strings.Split(ct, ";")[0]))
+	lower := parseStreamMediaType(ct)
 	switch lower {
-	case "text/html", "application/json", "application/xml", "text/xml":
+	case "text/html",
+		"application/xhtml+xml",
+		"image/svg+xml",
+		"application/json",
+		"application/xml",
+		"text/xml",
+		"application/javascript",
+		"text/javascript",
+		"text/plain":
 		return true
 	default:
-		return false
+		return strings.HasSuffix(lower, "+xml") ||
+			strings.HasSuffix(lower, "+html") ||
+			strings.Contains(lower, "javascript") ||
+			strings.Contains(lower, "ecmascript")
 	}
+}
+
+func sanitizeStreamContentType(ct string) string {
+	lower := parseStreamMediaType(ct)
+	switch lower {
+	case "application/octet-stream",
+		"application/ogg",
+		"application/vnd.apple.mpegurl",
+		"application/x-mpegurl":
+		return lower
+	}
+	if safeStreamMediaTypeRe.MatchString(lower) {
+		return lower
+	}
+	return "application/octet-stream"
 }
 
 const streamRangeChunkBytes int64 = 4 << 20
@@ -933,6 +972,8 @@ func capOpenEndedRangeHeader(raw string, chunkBytes int64) (string, bool) {
 }
 
 func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'")
 	sid := r.PathValue("sid")
 	tr, asset, found, err := s.loadDomainTrack(r.Context(), sid)
 	if err != nil {
@@ -1063,14 +1104,14 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadGateway, "音源返回无效媒体内容")
 			return
 		}
-		for _, h := range []string{"Content-Type", "Content-Length", "Content-Range", "Accept-Ranges", "ETag", "Last-Modified"} {
+		for _, h := range []string{"Content-Length", "Content-Range", "Accept-Ranges", "ETag", "Last-Modified"} {
 			if val := resp.Header.Get(h); val != "" {
 				w.Header().Set(h, val)
 			}
 		}
-		if w.Header().Get("Content-Type") == "" {
-			w.Header().Set("Content-Type", "application/octet-stream")
-		}
+		w.Header().Set("Content-Type", sanitizeStreamContentType(ct))
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Content-Security-Policy", "default-src 'none'")
 		w.WriteHeader(resp.StatusCode)
 		if r.Method != http.MethodHead {
 			bufPtr := streamCopyBufPool.Get().(*[]byte)

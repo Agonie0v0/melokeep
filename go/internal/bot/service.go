@@ -153,8 +153,12 @@ func (s *Service) applyConfig(ctx context.Context, cfg Config) error {
 		}
 	}
 	raw, _ := json.Marshal(validated)
-	sum := sha256.Sum256(raw)
-	rev := hex.EncodeToString(sum[:16])
+	h := sha256.New()
+	_, _ = h.Write(raw)
+	if validated.FeishuAPIURL != "" || validated.DingTalkAPIURL != "" || validated.DiscordAPIURL != "" {
+		_, _ = h.Write([]byte("|" + validated.FeishuAPIURL + "|" + validated.DingTalkAPIURL + "|" + validated.DiscordAPIURL))
+	}
+	rev := hex.EncodeToString(h.Sum(nil)[:16])
 
 	s.mu.Lock()
 	oldRev := s.rev
@@ -205,8 +209,35 @@ func (s *Service) TestConnection(ctx context.Context, channel string, incoming *
 	}
 	cfg := s.Config()
 	if incoming != nil {
-		cfg = MergeConfig(cfg, *incoming, clearSecrets)
+		var err error
+		cfg, err = MergeConfig(cfg, *incoming, clearSecrets)
+		if err != nil {
+			return nil, err
+		}
 	}
+	// Validate URL protocols (e.g. HTTPS for WeComAPIURL), origin shapes, and global fields
+	// before making any outbound request, while keeping single-channel draft tests working even
+	// when other unenabled or draft channels have incomplete fields.
+	validateDraft := cfg
+	validateDraft.TGEnabled = false
+	validateDraft.WeComEnabled = false
+	validateDraft.FeishuEnabled = false
+	validateDraft.FeishuBotEnabled = false
+	validateDraft.DingTalkEnabled = false
+	validateDraft.DingTalkBotEnabled = false
+	validateDraft.DiscordEnabled = false
+	validateDraft.DiscordBotEnabled = false
+	validated, err := ValidateConfig(validateDraft)
+	if err != nil {
+		return nil, err
+	}
+	cfg = SanitizeSecrets(cfg)
+	cfg.LinkTTLSeconds = validated.LinkTTLSeconds
+	cfg.TGProxyMode = validated.TGProxyMode
+	cfg.FeishuRegion = validated.FeishuRegion
+	cfg.TGAPIURL = validated.TGAPIURL
+	cfg.WeComAPIURL = validated.WeComAPIURL
+	cfg.PublicURL = validated.PublicURL
 	testRev := "test-" + strconv.FormatInt(s.nowFn().UnixNano(), 10)
 	proxy := ""
 	if s.projectProxy != nil {
@@ -312,7 +343,10 @@ func (s *Service) UpdateConfig(ctx context.Context, actor auth.Actor, incoming C
 	prevCfg := s.Config()
 	prevRev := s.Revision()
 	prevOrigin := s.channels.telegramOrigin(prevCfg, s.localAPI)
-	merged := MergeConfig(prevCfg, incoming, clearSecrets)
+	merged, err := MergeConfig(prevCfg, incoming, clearSecrets)
+	if err != nil {
+		return nil, err
+	}
 	if err := s.applyConfig(ctx, merged); err != nil {
 		return nil, err
 	}
