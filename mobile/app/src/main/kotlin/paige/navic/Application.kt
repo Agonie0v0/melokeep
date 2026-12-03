@@ -10,6 +10,7 @@ import android.app.ActivityManager
 import android.content.Intent
 import android.os.Build
 import android.util.Log
+import io.github.agonie0v0.melokeep.shared.MeloAndroidSecretStorage
 import org.koin.android.ext.koin.androidContext
 import org.koin.android.ext.koin.androidLogger
 import org.koin.androidx.workmanager.koin.workManagerFactory
@@ -25,6 +26,7 @@ class Application : android.app.Application(), KoinComponent {
 	override fun onCreate() {
 		super.onCreate()
 		CredentialEncryptor.init(this)
+		MeloAndroidSecretStorage.init(this)
 
 		if (isCrashProcess()) {
 			return

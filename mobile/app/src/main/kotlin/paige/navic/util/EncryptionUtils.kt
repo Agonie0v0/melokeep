@@ -12,6 +12,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import com.russhwolf.settings.Settings
+import io.github.agonie0v0.melokeep.shared.MeloSecretStorage
 import java.security.KeyStore
 import java.security.SecureRandom
 import javax.crypto.Cipher
@@ -175,5 +176,50 @@ fun Settings.insertEncryptedString(key: String, value: String?) {
 		remove(key)
 	} else {
 		putString(key, CredentialEncryptor.encrypt(value, fallbackSettings = this))
+	}
+}
+
+/**
+ * [MeloSecretStorage] backed by [CredentialEncryptor] (Android Keystore AES-256-GCM)
+ * and a dedicated private [SharedPreferences] file separate from default preferences.
+ */
+class CredentialEncryptorMeloSecretStorage(
+	context: Context,
+	private val fallbackSettings: Settings? = null,
+) : MeloSecretStorage {
+	private val prefs: SharedPreferences =
+		context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+	override fun getSecret(key: String): String? {
+		if (key.isBlank()) return null
+		val raw = prefs.getString(key, null) ?: return null
+		if (raw.isEmpty()) return null
+		if (!CredentialEncryptor.isEncrypted(raw)) {
+			runCatching { putSecret(key, raw) }
+			return raw
+		}
+		val decrypted = CredentialEncryptor.decrypt(raw, fallbackSettings = fallbackSettings)
+		return decrypted.ifEmpty { null }
+	}
+
+	override fun putSecret(key: String, value: String) {
+		if (key.isBlank()) return
+		if (value.isEmpty()) {
+			removeSecret(key)
+			return
+		}
+		val encrypted = CredentialEncryptor.encrypt(value, fallbackSettings = fallbackSettings)
+		check(prefs.edit().putString(key, encrypted).commit()) {
+			"Failed to commit encrypted MeloKeep secret for key: $key"
+		}
+	}
+
+	override fun removeSecret(key: String) {
+		if (key.isBlank()) return
+		prefs.edit().remove(key).commit()
+	}
+
+	companion object {
+		private const val PREFS_NAME = "melokeep_secure_tokens_v1"
 	}
 }

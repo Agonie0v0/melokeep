@@ -69,6 +69,7 @@ class MeloKeepApiClient(
 		val engine = httpClientEngineFactory?.invoke() ?: fixedEngine ?: createPlatformHttpClientEngine()
 		return HttpClient(engine) {
 			expectSuccess = false
+			followRedirects = false
 			install(ContentNegotiation) {
 				json(meloJson)
 			}
@@ -147,12 +148,15 @@ class MeloKeepApiClient(
 	}
 
 	private suspend fun probeSingleCandidate(candidateBase: String): MeloProbeResult {
-		var currentUrl = "$candidateBase/api/health"
+		val initialUrl = "$candidateBase/api/health"
+		val storedBaseUrl = settingsStore.currentConfig().baseUrl
+		var currentUrl = initialUrl
 		var response: HttpResponse? = null
 		for (hop in 0..MAX_REDIRECT_HOPS) {
+			val tokenForHop = if (shouldForwardBearerToken(currentUrl, storedBaseUrl)) null else ""
 			val res = try {
 				httpClient.get(currentUrl) {
-					applyMeloHeaders()
+					applyMeloHeaders(tokenOverride = tokenForHop)
 				}
 			} catch (e: CancellationException) {
 				throw e
@@ -167,7 +171,12 @@ class MeloKeepApiClient(
 			if (statusCode in REDIRECT_STATUS_CODES) {
 				val location = res.headers[HttpHeaders.Location]?.trim()
 				if (!location.isNullOrBlank() && hop < MAX_REDIRECT_HOPS) {
-					currentUrl = resolveRedirectUrl(currentUrl, location)
+					currentUrl = validateManualRedirectTarget(
+						currentUrl = currentUrl,
+						location = location,
+						statusCode = statusCode,
+						contextLabel = "服务器探测",
+					)
 					continue
 				}
 			}
@@ -177,6 +186,12 @@ class MeloKeepApiClient(
 
 		val finalResponse = response ?: throw MeloApiException(0, "重定向次数过多 ($currentUrl)")
 		val finalUrl = finalResponse.call.request.url.toString().ifBlank { currentUrl }
+		validateRedirectOriginConsistency(
+			initialUrl = initialUrl,
+			targetUrl = finalUrl,
+			statusCode = finalResponse.status.value.takeIf { it > 0 } ?: 302,
+			contextLabel = "服务器探测",
+		)
 		val statusCode = finalResponse.status.value
 		val bodyText = try {
 			finalResponse.bodyAsText()
@@ -375,8 +390,9 @@ class MeloKeepApiClient(
 		if (normalizedBase.isEmpty()) {
 			throw MeloApiException(0, "请输入 MeloKeep 服务器地址")
 		}
+		val initialUrl = "$normalizedBase/api/auth/login"
 		var currentBase = normalizedBase
-		var currentUrl = "$currentBase/api/auth/login"
+		var currentUrl = initialUrl
 		var finalResponse: HttpResponse? = null
 
 		for (hop in 0..MAX_REDIRECT_HOPS) {
@@ -407,8 +423,25 @@ class MeloKeepApiClient(
 			if (statusCode in LOGIN_REDIRECT_STATUS_CODES) {
 				val location = res.headers[HttpHeaders.Location]?.trim()
 				if (!location.isNullOrBlank() && hop < MAX_REDIRECT_HOPS) {
-					val resolvedUrl = resolveRedirectUrl(currentUrl, location)
+					val resolvedUrl = validateManualRedirectTarget(
+						currentUrl = currentUrl,
+						location = location,
+						statusCode = statusCode,
+						contextLabel = "登录",
+					)
 					val (nextBase, nextPostUrl) = resolveLoginRedirectTarget(resolvedUrl, currentBase)
+					validateRedirectOriginConsistency(
+						initialUrl = currentUrl,
+						targetUrl = nextPostUrl,
+						statusCode = statusCode,
+						contextLabel = "登录",
+					)
+					validateRedirectOriginConsistency(
+						initialUrl = currentBase,
+						targetUrl = nextBase,
+						statusCode = statusCode,
+						contextLabel = "登录",
+					)
 					currentBase = nextBase
 					currentUrl = nextPostUrl
 					continue
@@ -420,7 +453,19 @@ class MeloKeepApiClient(
 
 		val response = finalResponse ?: throw MeloApiException(0, "登录重定向次数过多 ($currentUrl)")
 		val actualUrl = response.call.request.url.toString().ifBlank { currentUrl }
+		validateRedirectOriginConsistency(
+			initialUrl = initialUrl,
+			targetUrl = actualUrl,
+			statusCode = response.status.value.takeIf { it > 0 } ?: 302,
+			contextLabel = "登录",
+		)
 		val effectiveBaseUrl = extractBaseUrlFromLoginUrl(actualUrl) ?: currentBase
+		validateRedirectOriginConsistency(
+			initialUrl = normalizedBase,
+			targetUrl = effectiveBaseUrl,
+			statusCode = response.status.value.takeIf { it > 0 } ?: 302,
+			contextLabel = "登录",
+		)
 
 		val loginResp: MeloLoginResponse = decodeResponse(response)
 		if (!loginResp.success) {
@@ -1708,8 +1753,136 @@ class MeloKeepApiClient(
 			return head.contains("<!doctype", ignoreCase = true) || head.contains("<html", ignoreCase = true)
 		}
 
+		internal data class ParsedHttpOrigin(
+			val scheme: String,
+			val host: String,
+			val port: Int,
+		)
+
+		internal fun parseHttpOrigin(rawUrl: String): ParsedHttpOrigin? {
+			if (rawUrl.isEmpty() || rawUrl.any { it.isWhitespace() || it.isISOControl() }) {
+				return null
+			}
+			val schemeSep = rawUrl.indexOf("://")
+			if (schemeSep <= 0) return null
+			val scheme = rawUrl.substring(0, schemeSep).lowercase()
+			if (scheme != "http" && scheme != "https") return null
+
+			val afterScheme = rawUrl.substring(schemeSep + 3)
+			val endIdx = afterScheme.indexOfAny(charArrayOf('/', '?', '#'))
+			val authority = if (endIdx >= 0) afterScheme.substring(0, endIdx) else afterScheme
+			if (authority.isEmpty() || '@' in authority || '\\' in authority) {
+				return null
+			}
+
+			val defaultPort = if (scheme == "https") 443 else 80
+			val host: String
+			val port: Int
+			if (authority.startsWith("[")) {
+				val closeBracket = authority.indexOf(']')
+				if (closeBracket <= 1) return null
+				host = authority.substring(0, closeBracket + 1).lowercase()
+				val remainder = authority.substring(closeBracket + 1)
+				port = when {
+					remainder.isEmpty() -> defaultPort
+					remainder.startsWith(":") -> {
+						val portStr = remainder.substring(1)
+						if (portStr.isEmpty() || !portStr.all { it.isDigit() }) return null
+						portStr.toIntOrNull()?.takeIf { it in 1..65535 } ?: return null
+					}
+					else -> return null
+				}
+			} else {
+				if ('[' in authority || ']' in authority) return null
+				val firstColon = authority.indexOf(':')
+				if (firstColon >= 0) {
+					if (authority.indexOf(':', firstColon + 1) >= 0) return null
+					host = authority.substring(0, firstColon).lowercase()
+					val portStr = authority.substring(firstColon + 1)
+					if (portStr.isEmpty() || !portStr.all { it.isDigit() }) return null
+					port = portStr.toIntOrNull()?.takeIf { it in 1..65535 } ?: return null
+				} else {
+					host = authority.lowercase()
+					port = defaultPort
+				}
+			}
+			if (host.isEmpty()) return null
+			return ParsedHttpOrigin(scheme = scheme, host = host, port = port)
+		}
+
+		internal fun isSameOrigin(source: ParsedHttpOrigin, target: ParsedHttpOrigin): Boolean =
+			source.scheme == target.scheme && source.host == target.host && source.port == target.port
+
+		internal fun isSameHostHttpsUpgrade(source: ParsedHttpOrigin, target: ParsedHttpOrigin): Boolean =
+			source.scheme == "http" &&
+				target.scheme == "https" &&
+				source.host == target.host &&
+				((source.port == 80 && target.port == 443) || source.port == target.port)
+
+		internal fun isSafeSameHostRedirect(source: ParsedHttpOrigin, target: ParsedHttpOrigin): Boolean =
+			isSameOrigin(source, target) || isSameHostHttpsUpgrade(source, target)
+
+		internal fun shouldForwardBearerToken(targetUrl: String, storedBaseUrl: String): Boolean {
+			if (storedBaseUrl.isBlank()) return false
+			val storedOrigin = parseHttpOrigin(storedBaseUrl) ?: return false
+			val targetOrigin = parseHttpOrigin(targetUrl) ?: return false
+			return isSafeSameHostRedirect(storedOrigin, targetOrigin)
+		}
+
+		internal fun validateManualRedirectTarget(
+			currentUrl: String,
+			location: String,
+			statusCode: Int,
+			contextLabel: String,
+		): String {
+			val trimmedLocation = location.trim()
+			if (trimmedLocation.isEmpty() || trimmedLocation.any { it.isISOControl() }) {
+				throw MeloApiException(
+					statusCode = statusCode,
+					message = "安全拦截：${contextLabel}重定向目标地址无效，请检查反代配置或服务器地址",
+				)
+			}
+			val resolvedUrl = resolveRedirectUrl(currentUrl, trimmedLocation)
+			validateRedirectOriginConsistency(
+				initialUrl = currentUrl,
+				targetUrl = resolvedUrl,
+				statusCode = statusCode,
+				contextLabel = contextLabel,
+			)
+			return resolvedUrl
+		}
+
+		internal fun validateRedirectOriginConsistency(
+			initialUrl: String,
+			targetUrl: String,
+			statusCode: Int,
+			contextLabel: String,
+		) {
+			val sourceOrigin = parseHttpOrigin(initialUrl)
+			val targetOrigin = parseHttpOrigin(targetUrl)
+			if (sourceOrigin == null || targetOrigin == null) {
+				throw MeloApiException(
+					statusCode = statusCode,
+					message = "安全拦截：${contextLabel}重定向目标地址无效 ($targetUrl)，请检查反代配置或服务器地址",
+				)
+			}
+			if (sourceOrigin.scheme == "https" && targetOrigin.scheme != "https") {
+				throw MeloApiException(
+					statusCode = statusCode,
+					message = "安全拦截：禁止${contextLabel}从 HTTPS 降级重定向到 HTTP ($targetUrl)，请检查反代配置或服务器地址",
+				)
+			}
+			if (!isSafeSameHostRedirect(sourceOrigin, targetOrigin)) {
+				throw MeloApiException(
+					statusCode = statusCode,
+					message = "安全拦截：禁止${contextLabel}跨主机或跨端口重定向 ($targetUrl)，请检查服务器地址或反代配置",
+				)
+			}
+		}
+
 		private fun resolveRedirectUrl(currentUrl: String, location: String): String {
 			val loc = location.trim()
+			if (loc.isEmpty()) return ""
 			if (loc.startsWith("http://", ignoreCase = true) || loc.startsWith("https://", ignoreCase = true)) {
 				return loc
 			}
@@ -1718,6 +1891,11 @@ class MeloKeepApiClient(
 			val scheme = currentUrl.substring(0, schemeSep).lowercase()
 			if (loc.startsWith("//")) {
 				return "$scheme:$loc"
+			}
+			val locColonIdx = loc.indexOf(':')
+			val locSlashIdx = loc.indexOf('/')
+			if (locColonIdx > 0 && (locSlashIdx < 0 || locColonIdx < locSlashIdx)) {
+				return loc
 			}
 			val origin = extractOrigin(currentUrl) ?: return loc
 			return if (loc.startsWith("/")) {
@@ -1731,12 +1909,13 @@ class MeloKeepApiClient(
 		}
 
 		private fun extractOrigin(url: String): String? {
+			if (parseHttpOrigin(url) == null) return null
 			val schemeSep = url.indexOf("://")
 			if (schemeSep < 0) return null
 			val scheme = url.substring(0, schemeSep).lowercase()
 			val afterScheme = url.substring(schemeSep + 3)
-			val slashIdx = afterScheme.indexOf('/')
-			val authority = if (slashIdx >= 0) afterScheme.substring(0, slashIdx) else afterScheme
+			val endIdx = afterScheme.indexOfAny(charArrayOf('/', '?', '#'))
+			val authority = if (endIdx >= 0) afterScheme.substring(0, endIdx) else afterScheme
 			if (authority.isEmpty()) return null
 			return "$scheme://$authority"
 		}

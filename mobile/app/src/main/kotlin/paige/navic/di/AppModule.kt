@@ -7,11 +7,13 @@
 package paige.navic.di
 
 import com.russhwolf.settings.Settings
+import org.koin.android.ext.koin.androidContext
 import org.koin.core.module.dsl.singleOf
 import org.koin.core.qualifier.named
 import org.koin.dsl.module
 import paige.navic.domain.manager.runtime.PreferenceManager
 import paige.navic.ui.navigation.PersistentViewModelStoreOwner
+import paige.navic.util.CredentialEncryptorMeloSecretStorage
 import paige.navic.util.network.buildKtorEngine
 import paige.navic.util.network.createOkHttpClient
 import paige.navic.util.network.getProxyUrlOrNull
@@ -22,13 +24,15 @@ import io.github.agonie0v0.melokeep.shared.MeloKeepApiClient
 import io.github.agonie0v0.melokeep.shared.MeloLocalLibraryController
 import io.github.agonie0v0.melokeep.shared.MeloPlaybackProgressController
 import io.github.agonie0v0.melokeep.shared.MeloSearchController
+import io.github.agonie0v0.melokeep.shared.MeloSecretStorage
 import io.github.agonie0v0.melokeep.shared.MeloSettingsController
 import io.github.agonie0v0.melokeep.shared.MeloSettingsStore
 import io.github.agonie0v0.melokeep.shared.MeloStudioController
 
 val appModule = module {
 	single { Settings() }
-	single { MeloSettingsStore(get()) }
+	single<MeloSecretStorage> { CredentialEncryptorMeloSecretStorage(androidContext(), get()) }
+	single { MeloSettingsStore(get(), get()) }
 	single {
 		val preferenceManager: PreferenceManager = get()
 		MeloKeepApiClient(
@@ -42,6 +46,8 @@ val appModule = module {
 						customHeaders = preferenceManager.customHeadersMap(),
 						connectTimeoutSeconds = 15L,
 						readTimeoutSeconds = 0L,
+						followRedirects = false,
+						followSslRedirects = false,
 					)
 				)
 			}
