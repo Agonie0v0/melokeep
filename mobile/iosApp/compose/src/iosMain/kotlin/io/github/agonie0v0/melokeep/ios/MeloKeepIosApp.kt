@@ -75,6 +75,7 @@ import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.OfflinePin
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PlaylistPlay
 import androidx.compose.material.icons.rounded.QueueMusic
@@ -1066,6 +1067,8 @@ private fun NowPlayingFullScreenSheet(
 	val scope = rememberCoroutineScope()
 	val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 	val prefs by subsonicManager.prefs.collectAsState()
+	val pipActive by IosPipLyricsBridge.isPipActive.collectAsState()
+	val pipSupported by IosPipLyricsBridge.isPipSupported.collectAsState()
 	var showLyricsMode by remember { mutableStateOf(false) }
 	var showQueueSheet by remember { mutableStateOf(false) }
 	var showSleepSheet by remember { mutableStateOf(false) }
@@ -1165,6 +1168,29 @@ private fun NowPlayingFullScreenSheet(
 						verticalAlignment = Alignment.CenterVertically,
 					) {
 						if (showLyricsMode) {
+							IconButton(
+								onClick = {
+									when {
+										pipActive -> IosPipLyricsBridge.stopPictureInPicture()
+										!pipSupported -> onShowNotice("当前设备不支持画中画")
+										else -> {
+											subsonicManager.updatePrefs { it.copy(pipLyricsEnabled = true) }
+											IosPipLyricsBridge.startPictureInPicture()
+										}
+									}
+								},
+								modifier = Modifier.size(36.dp),
+							) {
+								Icon(
+									imageVector = Icons.Rounded.PictureInPictureAlt,
+									contentDescription = if (pipActive) "关闭画中画歌词" else "开启画中画歌词",
+									tint = when {
+										pipActive -> MaterialTheme.colorScheme.primary
+										!pipSupported -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+										else -> MaterialTheme.colorScheme.onSurface
+									},
+								)
+							}
 							IconButton(
 								onClick = { showLyricsSettingsSheet = true },
 								modifier = Modifier.size(36.dp),

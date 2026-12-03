@@ -6,6 +6,9 @@
 
 package paige.navic.domain.manager.runtime
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.setValue
 import com.materialkolor.PaletteStyle
 import com.materialkolor.dynamiccolor.ColorSpec
 import paige.navic.playback.exoplayer.impl.listeners.ExoDiscordIntegration
@@ -38,11 +41,17 @@ import paige.navic.domain.model.settings.NowPlayingSliderStyle
 import paige.navic.domain.model.settings.OfflineMode
 import paige.navic.domain.model.settings.QueueInfoType
 import paige.navic.domain.model.settings.ReplayGainMode
+import paige.navic.domain.model.settings.StatusBarLyricsAnchor
+import paige.navic.domain.model.settings.StatusBarLyricsAnchorDefaults
+import paige.navic.domain.model.settings.StatusBarLyricsMarqueeSpeed
+import paige.navic.domain.model.settings.StatusBarLyricsMode
+import paige.navic.domain.model.settings.StatusBarLyricsTextAlign
 import paige.navic.domain.model.settings.StreamingQuality
 import paige.navic.domain.model.settings.Theme
 import paige.navic.domain.model.settings.ThemeMode
 import paige.navic.domain.model.settings.ToolbarPosition
 import paige.navic.domain.model.settings.UpdateCheckFrequency
+import paige.navic.statusbar.HyperOsEnvironment
 import com.russhwolf.settings.Settings as KmpSettings
 
 class PreferenceManager(
@@ -82,6 +91,76 @@ class PreferenceManager(
 	var lyricsBrightInactive by preference(false)
 	var statusBarLyricsEnabled by preference(true)
 	var statusBarLyricsOffsetMs by preference(0)
+	var statusBarLyricsMode by preference(StatusBarLyricsMode.Overlay)
+	var statusBarLyricsModeMigrated by preference(false)
+	var statusBarLyricsAnchor by preference(StatusBarLyricsAnchor.StatusBarLeft)
+	var statusBarLyricsOffsetXDp by preference(0)
+	var statusBarLyricsOffsetYDp by preference(2)
+	var statusBarLyricsWidthFraction by preference(0.17f)
+	var statusBarLyricsFontSizeSp by preference(12.5f)
+	var statusBarLyricsBold by preference(true)
+	var statusBarLyricsAlign by preference(StatusBarLyricsTextAlign.Start)
+	var statusBarLyricsAutoColor by preference(false)
+	var statusBarLyricsColorHex by preference("#FFFFFF")
+	var statusBarLyricsStrokeEnabled by preference(true)
+	var statusBarLyricsBgAlpha by preference(0f)
+	var statusBarLyricsMarqueeEnabled by preference(true)
+	var statusBarLyricsMarqueeSpeed by preference(StatusBarLyricsMarqueeSpeed.Normal)
+	var statusBarLyricsHideWhenPaused by preference(true)
+	var statusBarLyricsHideInLandscape by preference(true)
+	var statusBarLyricsShowTitleFallback by preference(true)
+	var statusBarLyricsPreviewTick by mutableLongStateOf(0L)
+
+	init {
+		if (!statusBarLyricsModeMigrated) {
+			statusBarLyricsMode = if (HyperOsEnvironment.isMeizuFlyme()) {
+				StatusBarLyricsMode.Flyme
+			} else {
+				StatusBarLyricsMode.Overlay
+			}
+			statusBarLyricsModeMigrated = true
+		}
+	}
+
+	fun triggerStatusBarLyricsPreview() {
+		val now = System.currentTimeMillis()
+		statusBarLyricsPreviewTick = if (now > statusBarLyricsPreviewTick) {
+			now
+		} else {
+			statusBarLyricsPreviewTick + 1L
+		}
+	}
+
+	fun applyStatusBarLyricsAnchorPreset(anchor: StatusBarLyricsAnchor) {
+		val defaults = StatusBarLyricsAnchorDefaults.forAnchor(anchor)
+		statusBarLyricsAnchor = anchor
+		statusBarLyricsOffsetXDp = defaults.offsetXDp
+		statusBarLyricsOffsetYDp = defaults.offsetYDp
+		statusBarLyricsWidthFraction = defaults.widthFraction
+		statusBarLyricsAlign = defaults.align
+		triggerStatusBarLyricsPreview()
+	}
+
+	fun resetStatusBarLyricsStyle() {
+		val defaults = StatusBarLyricsAnchorDefaults.forAnchor(StatusBarLyricsAnchor.StatusBarLeft)
+		statusBarLyricsAnchor = StatusBarLyricsAnchor.StatusBarLeft
+		statusBarLyricsOffsetXDp = defaults.offsetXDp
+		statusBarLyricsOffsetYDp = defaults.offsetYDp
+		statusBarLyricsWidthFraction = defaults.widthFraction
+		statusBarLyricsFontSizeSp = 12.5f
+		statusBarLyricsBold = true
+		statusBarLyricsAlign = defaults.align
+		statusBarLyricsAutoColor = false
+		statusBarLyricsColorHex = "#FFFFFF"
+		statusBarLyricsStrokeEnabled = true
+		statusBarLyricsBgAlpha = 0f
+		statusBarLyricsMarqueeEnabled = true
+		statusBarLyricsMarqueeSpeed = StatusBarLyricsMarqueeSpeed.Normal
+		statusBarLyricsHideWhenPaused = true
+		statusBarLyricsHideInLandscape = true
+		statusBarLyricsShowTitleFallback = true
+		triggerStatusBarLyricsPreview()
+	}
 	var playerLyricsOffsetMs by preference(0)
 	var lyricsFontSizeSp by preference(28f)
 	var lyricsActiveColorHex by preference("")

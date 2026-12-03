@@ -92,6 +92,7 @@ fun IosHubProfileRoute(
 	val libState by subsonicManager.state.collectAsState()
 	val prefs by subsonicManager.prefs.collectAsState()
 	val offlineState by audioPlayer.offlineState.collectAsState()
+	val pipActive by IosPipLyricsBridge.isPipActive.collectAsState()
 
 	val platformContext = LocalPlatformContext.current
 	val imageLoader = remember(platformContext) { SingletonImageLoader.get(platformContext) }
@@ -348,8 +349,12 @@ fun IosHubProfileRoute(
 					ReplayGainMode.OFF -> null
 				}
 				val audioValue = listOfNotNull(brTag, rgTag).joinToString(" · ")
-				val lyricsSummary = "${prefs.lyricsFontSizeSp.toInt()}sp · " +
-					if (prefs.lyricsAlign == "start") "左对齐" else "居中"
+				val lyricsSummary = when {
+					pipActive -> "画中画运行中"
+					prefs.pipLyricsEnabled -> "悬浮已开 · ${prefs.lyricsFontSizeSp.toInt()}sp"
+					else -> "${prefs.lyricsFontSizeSp.toInt()}sp · " +
+						if (prefs.lyricsAlign == "start") "左对齐" else "居中"
+				}
 
 				Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
 					IosSectionLabel(title = "播放与音效")
@@ -367,6 +372,7 @@ fun IosHubProfileRoute(
 							iconTint = MaterialTheme.colorScheme.tertiary,
 							title = "歌词设置",
 							value = lyricsSummary,
+							valueHighlight = pipActive,
 							onClick = { showLyricsSheet = true },
 						)
 					}

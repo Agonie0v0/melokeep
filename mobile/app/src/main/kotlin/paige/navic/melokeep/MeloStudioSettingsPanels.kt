@@ -14,8 +14,10 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.EaseOut
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -119,12 +121,17 @@ import paige.navic.domain.model.settings.NowPlayingBackgroundStyle
 import paige.navic.domain.model.settings.NowPlayingSliderStyle
 import paige.navic.domain.model.settings.OfflineMode
 import paige.navic.domain.model.settings.ReplayGainMode
+import paige.navic.domain.model.settings.StatusBarLyricsAnchor
+import paige.navic.domain.model.settings.StatusBarLyricsMarqueeSpeed
+import paige.navic.domain.model.settings.StatusBarLyricsMode
+import paige.navic.domain.model.settings.StatusBarLyricsTextAlign
 import paige.navic.domain.model.settings.StreamingQuality
 import paige.navic.domain.model.settings.ThemeMode
 import paige.navic.domain.model.settings.UpdateCheckFrequency
 import paige.navic.domain.sync.SyncCoordinator
 import paige.navic.generated.BuildInfo
 import paige.navic.playback.exoplayer.ExoStateHolder
+import paige.navic.statusbar.HyperOsEnvironment
 import paige.navic.ui.component.common.VerticalSlider
 import paige.navic.ui.component.dialog.LinkConfirmationDialog
 import paige.navic.ui.component.sheet.ApkUpdateInstallState
@@ -2102,6 +2109,31 @@ internal fun SettingsSoundAndGainPanel(
 // 5. 歌词与桌面歌词面板（桌面悬浮歌词置顶 → 状态栏歌词 → 播放页样式 → 时间轴偏移 → 显示开关）
 // =============================================================================
 
+private val DesktopLyricsColorPresets = listOf(
+	"#FFFFFF" to Color(0xFFFFFFFF),
+	"#FFE082" to Color(0xFFFFE082),
+	"#80DEEA" to Color(0xFF80DEEA),
+	"#F48FB1" to Color(0xFFF48FB1),
+	"#A5D6A7" to Color(0xFFA5D6A7),
+	"#CE93D8" to Color(0xFFCE93D8)
+)
+
+private val StatusBarLyricsColorPresets = listOf(
+	"#FFFFFF" to Color(0xFFFFFFFF),
+	"#18181B" to Color(0xFF18181B),
+	"#FFE082" to Color(0xFFFFE082),
+	"#80DEEA" to Color(0xFF80DEEA),
+	"#F48FB1" to Color(0xFFF48FB1),
+	"#A5D6A7" to Color(0xFFA5D6A7),
+	"#CE93D8" to Color(0xFFCE93D8)
+)
+
+private fun statusBarAnchorLabel(anchor: StatusBarLyricsAnchor): String = when (anchor) {
+	StatusBarLyricsAnchor.StatusBarLeft -> "状态栏左侧"
+	StatusBarLyricsAnchor.StatusBarRight -> "状态栏右侧"
+	StatusBarLyricsAnchor.BelowStatusBar -> "状态栏下方"
+}
+
 @Composable
 internal fun SettingsLyricsSettingsPanel(
 	modifier: Modifier = Modifier,
@@ -2114,16 +2146,31 @@ internal fun SettingsLyricsSettingsPanel(
 	var hasOverlayPermission by remember {
 		mutableStateOf(Settings.canDrawOverlays(context))
 	}
+	var hasHyperOsConflict by remember {
+		mutableStateOf(HyperOsEnvironment.hasSystemStatusBarLyricsConflict(context))
+	}
 	var pendingEnableDesktopLyrics by remember { mutableStateOf(false) }
+	var pendingEnableStatusBarLyrics by remember { mutableStateOf(false) }
 
 	DisposableEffect(lifecycleOwner) {
 		val observer = LifecycleEventObserver { _, event ->
 			if (event == Lifecycle.Event.ON_RESUME) {
 				val granted = Settings.canDrawOverlays(context)
 				hasOverlayPermission = granted
-				if (granted && pendingEnableDesktopLyrics) {
+				hasHyperOsConflict = HyperOsEnvironment.hasSystemStatusBarLyricsConflict(context)
+				if (granted) {
+					if (pendingEnableDesktopLyrics) {
+						pendingEnableDesktopLyrics = false
+						preferenceManager.desktopLyricsEnabled = true
+					}
+					if (pendingEnableStatusBarLyrics) {
+						pendingEnableStatusBarLyrics = false
+						preferenceManager.statusBarLyricsEnabled = true
+						preferenceManager.triggerStatusBarLyricsPreview()
+					}
+				} else {
 					pendingEnableDesktopLyrics = false
-					preferenceManager.desktopLyricsEnabled = true
+					pendingEnableStatusBarLyrics = false
 				}
 			}
 		}
@@ -2153,180 +2200,70 @@ internal fun SettingsLyricsSettingsPanel(
 	) {
 		// 1. 顶部置顶：桌面悬浮歌词
 		item(key = "lyrics-desktop") {
-			Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-				MeloSectionLabel(title = "桌面悬浮歌词")
-				MeloGroupedCard {
-					SettingsToggleRow(
-						title = if (hasOverlayPermission) {
-							"开启桌面悬浮歌词"
-						} else {
-							"开启桌面悬浮歌词（需授权悬浮窗）"
-						},
-						checked = preferenceManager.desktopLyricsEnabled && hasOverlayPermission,
-						onCheckedChange = { enabled ->
-							if (!enabled) {
-								pendingEnableDesktopLyrics = false
-								preferenceManager.desktopLyricsEnabled = false
-							} else if (Settings.canDrawOverlays(context)) {
-								hasOverlayPermission = true
-								preferenceManager.desktopLyricsEnabled = true
-							} else {
-								pendingEnableDesktopLyrics = true
-								openOverlayPermissionSettings()
-							}
-						}
-					)
-					MeloHairlineDivider(startIndent = 16.dp)
-					SettingsToggleRow(
-						title = "锁定悬浮窗（开启后触摸穿透）",
-						checked = preferenceManager.desktopLyricsLocked,
-						onCheckedChange = { preferenceManager.desktopLyricsLocked = it }
-					)
-					MeloHairlineDivider(startIndent = 16.dp)
-					Column(
-						modifier = Modifier
-							.fillMaxWidth()
-							.padding(horizontal = 16.dp, vertical = 14.dp),
-						verticalArrangement = Arrangement.spacedBy(12.dp)
-					) {
-						val fontSizeSp = preferenceManager.desktopLyricsFontSizeSp.coerceIn(12f, 32f)
-						Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-							Row(
-								modifier = Modifier.fillMaxWidth(),
-								horizontalArrangement = Arrangement.SpaceBetween,
-								verticalAlignment = Alignment.CenterVertically
-							) {
-								Text(
-									text = "悬浮歌词字号",
-									style = MaterialTheme.typography.bodyMedium,
-									fontWeight = FontWeight.Medium
-								)
-								Text(
-									text = "${fontSizeSp.toInt()} sp",
-									style = MaterialTheme.typography.labelMedium.tabularNums(),
-									color = MaterialTheme.colorScheme.primary
-								)
-							}
-							Slider(
-								value = fontSizeSp,
-								onValueChange = {
-									preferenceManager.desktopLyricsFontSizeSp = it.coerceIn(12f, 32f)
-								},
-								valueRange = 12f..32f
-							)
-						}
-
-						val bgAlpha = preferenceManager.desktopLyricsBgAlpha.coerceIn(0f, 0.9f)
-						Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-							Row(
-								modifier = Modifier.fillMaxWidth(),
-								horizontalArrangement = Arrangement.SpaceBetween,
-								verticalAlignment = Alignment.CenterVertically
-							) {
-								Text(
-									text = "悬浮窗背景不透明度",
-									style = MaterialTheme.typography.bodyMedium,
-									fontWeight = FontWeight.Medium
-								)
-								Text(
-									text = "${(bgAlpha * 100f).toInt()}%",
-									style = MaterialTheme.typography.labelMedium.tabularNums(),
-									color = MaterialTheme.colorScheme.primary
-								)
-							}
-							Slider(
-								value = bgAlpha,
-								onValueChange = {
-									preferenceManager.desktopLyricsBgAlpha = it.coerceIn(0f, 0.9f)
-								},
-								valueRange = 0f..0.9f
-							)
-						}
-
-						val colorPresets = listOf(
-							"#FFFFFF" to Color(0xFFFFFFFF),
-							"#FFE082" to Color(0xFFFFE082),
-							"#80DEEA" to Color(0xFF80DEEA),
-							"#F48FB1" to Color(0xFFF48FB1),
-							"#A5D6A7" to Color(0xFFA5D6A7),
-							"#CE93D8" to Color(0xFFCE93D8)
-						)
-						val currentColorHex = preferenceManager.desktopLyricsColorHex
-							.trim()
-							.uppercase()
-							.ifBlank { "#FFFFFF" }
-						Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-							Text(
-								text = "悬浮歌词颜色",
-								style = MaterialTheme.typography.bodyMedium,
-								fontWeight = FontWeight.Medium
-							)
-							Row(
-								modifier = Modifier.fillMaxWidth(),
-								horizontalArrangement = Arrangement.spacedBy(10.dp),
-								verticalAlignment = Alignment.CenterVertically
-							) {
-								colorPresets.forEach { (hex, swatchColor) ->
-									val selected = currentColorHex == hex
-									Surface(
-										onClick = { preferenceManager.desktopLyricsColorHex = hex },
-										shape = CircleShape,
-										color = swatchColor,
-										border = BorderStroke(
-											width = if (selected) 2.5.dp else 1.dp,
-											color = if (selected) {
-												MaterialTheme.colorScheme.primary
-											} else {
-												MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)
-											}
-										),
-										modifier = Modifier.size(28.dp)
-									) {}
-								}
-							}
-						}
-
-						Row(
-							modifier = Modifier.fillMaxWidth(),
-							horizontalArrangement = Arrangement.SpaceBetween,
-							verticalAlignment = Alignment.CenterVertically
-						) {
-							OutlinedButton(
-								onClick = { preferenceManager.desktopLyricsYFraction = 0.15f }
-							) {
-								Text("重置悬浮窗位置")
-							}
-							if (!hasOverlayPermission) {
-								FilledTonalButton(onClick = { openOverlayPermissionSettings() }) {
-									Text("去授权悬浮窗")
-								}
-							}
-						}
+			DesktopLyricsSettingsCard(
+				preferenceManager = preferenceManager,
+				hasOverlayPermission = hasOverlayPermission,
+				onToggleEnabled = { enabled ->
+					if (!enabled) {
+						pendingEnableDesktopLyrics = false
+						preferenceManager.desktopLyricsEnabled = false
+					} else if (Settings.canDrawOverlays(context)) {
+						hasOverlayPermission = true
+						pendingEnableDesktopLyrics = false
+						preferenceManager.desktopLyricsEnabled = true
+					} else {
+						pendingEnableStatusBarLyrics = false
+						pendingEnableDesktopLyrics = true
+						openOverlayPermissionSettings()
 					}
 				}
-			}
+			)
 		}
 
 		// 2. 状态栏歌词
 		item(key = "lyrics-statusbar") {
-			Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-				MeloSectionLabel(title = "状态栏歌词")
-				MeloGroupedCard {
-					SettingsToggleRow(
-						title = "开启状态栏歌词",
-						checked = preferenceManager.statusBarLyricsEnabled,
-						onCheckedChange = { preferenceManager.statusBarLyricsEnabled = it }
-					)
-					MeloHairlineDivider(startIndent = 16.dp)
-					SettingsLyricsOffsetControl(
-						title = "状态栏时间偏移",
-						offsetMs = preferenceManager.statusBarLyricsOffsetMs,
-						onOffsetChange = { preferenceManager.statusBarLyricsOffsetMs = it },
-						showSteppers = true,
-						modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)
-					)
+			StatusBarLyricsSettingsCard(
+				preferenceManager = preferenceManager,
+				hasOverlayPermission = hasOverlayPermission,
+				hasHyperOsConflict = hasHyperOsConflict,
+				onToggleEnabled = { enabled ->
+					if (!enabled) {
+						pendingEnableStatusBarLyrics = false
+						preferenceManager.statusBarLyricsEnabled = false
+					} else if (preferenceManager.statusBarLyricsMode == StatusBarLyricsMode.Overlay) {
+						if (Settings.canDrawOverlays(context)) {
+							hasOverlayPermission = true
+							pendingEnableStatusBarLyrics = false
+							preferenceManager.statusBarLyricsEnabled = true
+							preferenceManager.triggerStatusBarLyricsPreview()
+						} else {
+							pendingEnableDesktopLyrics = false
+							pendingEnableStatusBarLyrics = true
+							openOverlayPermissionSettings()
+						}
+					} else {
+						pendingEnableStatusBarLyrics = false
+						preferenceManager.statusBarLyricsEnabled = true
+					}
+				},
+				onSwitchToOverlay = {
+					preferenceManager.statusBarLyricsMode = StatusBarLyricsMode.Overlay
+					if (Settings.canDrawOverlays(context)) {
+						hasOverlayPermission = true
+						pendingEnableStatusBarLyrics = false
+						preferenceManager.triggerStatusBarLyricsPreview()
+					}
+				},
+				onSwitchToFlyme = {
+					pendingEnableStatusBarLyrics = false
+					preferenceManager.statusBarLyricsMode = StatusBarLyricsMode.Flyme
+				},
+				onRequestOverlayPermission = {
+					pendingEnableDesktopLyrics = false
+					pendingEnableStatusBarLyrics = true
+					openOverlayPermissionSettings()
 				}
-			}
+			)
 		}
 
 		// 3. 播放页歌词样式（含行间距）
@@ -2399,6 +2336,801 @@ internal fun SettingsLyricsSettingsPanel(
 						checked = preferenceManager.lyricsBrightInactive,
 						onCheckedChange = { preferenceManager.lyricsBrightInactive = it }
 					)
+				}
+			}
+		}
+	}
+}
+
+@Composable
+private fun DesktopLyricsSettingsCard(
+	preferenceManager: PreferenceManager,
+	hasOverlayPermission: Boolean,
+	onToggleEnabled: (Boolean) -> Unit
+) {
+	val desktopActive = preferenceManager.desktopLyricsEnabled && hasOverlayPermission
+	val fontSizeSp = preferenceManager.desktopLyricsFontSizeSp.coerceIn(12f, 32f)
+	val subtitle = when {
+		!hasOverlayPermission -> "需先授权悬浮窗权限"
+		desktopActive -> if (preferenceManager.desktopLyricsLocked) {
+			"已开启 · ${fontSizeSp.toInt()} sp · 已锁定"
+		} else {
+			"已开启 · ${fontSizeSp.toInt()} sp"
+		}
+		else -> "悬浮窗独立显示，支持拖拽与锁定"
+	}
+
+	Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+		MeloSectionLabel(title = "桌面悬浮歌词")
+		MeloGroupedCard {
+			SettingsToggleRow(
+				title = "开启桌面悬浮歌词",
+				subtitle = subtitle,
+				checked = desktopActive,
+				onCheckedChange = onToggleEnabled
+			)
+			AnimatedVisibility(
+				visible = desktopActive,
+				enter = fadeIn(tween(180)) + expandVertically(tween(220)),
+				exit = fadeOut(tween(150)) + shrinkVertically(tween(200))
+			) {
+				Column(modifier = Modifier.fillMaxWidth()) {
+					MeloHairlineDivider(startIndent = 16.dp)
+					SettingsToggleRow(
+						title = "锁定悬浮窗（开启后触摸穿透）",
+						checked = preferenceManager.desktopLyricsLocked,
+						onCheckedChange = { preferenceManager.desktopLyricsLocked = it }
+					)
+					MeloHairlineDivider(startIndent = 16.dp)
+					Column(
+						modifier = Modifier
+							.fillMaxWidth()
+							.padding(horizontal = 16.dp, vertical = 14.dp),
+						verticalArrangement = Arrangement.spacedBy(12.dp)
+					) {
+						Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+							SettingsSliderHeader(
+								title = "悬浮歌词字号",
+								valueText = "${fontSizeSp.toInt()} sp"
+							)
+							Slider(
+								value = fontSizeSp,
+								onValueChange = {
+									preferenceManager.desktopLyricsFontSizeSp = it.coerceIn(12f, 32f)
+								},
+								valueRange = 12f..32f
+							)
+						}
+
+						val bgAlpha = preferenceManager.desktopLyricsBgAlpha.coerceIn(0f, 0.9f)
+						Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+							SettingsSliderHeader(
+								title = "悬浮窗背景不透明度",
+								valueText = "${(bgAlpha * 100f).toInt()}%"
+							)
+							Slider(
+								value = bgAlpha,
+								onValueChange = {
+									preferenceManager.desktopLyricsBgAlpha = it.coerceIn(0f, 0.9f)
+								},
+								valueRange = 0f..0.9f
+							)
+						}
+
+						val currentColorHex = preferenceManager.desktopLyricsColorHex
+							.trim()
+							.uppercase()
+							.ifBlank { "#FFFFFF" }
+						Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+							Text(
+								text = "悬浮歌词颜色",
+								style = MaterialTheme.typography.bodyMedium,
+								fontWeight = FontWeight.Medium
+							)
+							LyricsColorSwatchRow(
+								presets = DesktopLyricsColorPresets,
+								selectedHex = currentColorHex,
+								onSelect = { hex -> preferenceManager.desktopLyricsColorHex = hex }
+							)
+						}
+
+						OutlinedButton(
+							onClick = { preferenceManager.desktopLyricsYFraction = 0.15f },
+							shape = RoundedCornerShape(10.dp)
+						) {
+							Text("重置悬浮窗位置")
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+@Composable
+private fun StatusBarLyricsSettingsCard(
+	preferenceManager: PreferenceManager,
+	hasOverlayPermission: Boolean,
+	hasHyperOsConflict: Boolean,
+	onToggleEnabled: (Boolean) -> Unit,
+	onSwitchToOverlay: () -> Unit,
+	onSwitchToFlyme: () -> Unit,
+	onRequestOverlayPermission: () -> Unit
+) {
+	val enabled = preferenceManager.statusBarLyricsEnabled
+	val mode = preferenceManager.statusBarLyricsMode
+	val anchor = preferenceManager.statusBarLyricsAnchor
+	val subtitle = when {
+		!enabled -> "通用悬浮显示，兼容澎湃OS 超级岛"
+		mode == StatusBarLyricsMode.Flyme -> "魅族协议 · 系统状态栏接管"
+		!hasOverlayPermission -> "需先授权悬浮窗权限"
+		else -> "悬浮状态栏 · ${statusBarAnchorLabel(anchor)}"
+	}
+
+	Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+		MeloSectionLabel(title = "状态栏歌词")
+		MeloGroupedCard {
+			SettingsToggleRow(
+				title = "开启状态栏歌词",
+				subtitle = subtitle,
+				checked = enabled,
+				onCheckedChange = onToggleEnabled
+			)
+
+			AnimatedVisibility(
+				visible = enabled,
+				enter = fadeIn(tween(180)) + expandVertically(tween(220)),
+				exit = fadeOut(tween(150)) + shrinkVertically(tween(200))
+			) {
+				Column(modifier = Modifier.fillMaxWidth()) {
+					MeloHairlineDivider(startIndent = 16.dp)
+
+					// 1. 实现方式 + 权限/冲突提示
+					Column(
+						modifier = Modifier
+							.fillMaxWidth()
+							.padding(horizontal = 16.dp, vertical = 14.dp),
+						verticalArrangement = Arrangement.spacedBy(10.dp)
+					) {
+						Text(
+							text = "实现方式",
+							style = MaterialTheme.typography.bodyMedium,
+							fontWeight = FontWeight.Medium
+						)
+						Row(
+							modifier = Modifier.fillMaxWidth(),
+							horizontalArrangement = Arrangement.spacedBy(8.dp)
+						) {
+							SettingsChoicePill(
+								label = "悬浮状态栏（推荐）",
+								selected = mode == StatusBarLyricsMode.Overlay,
+								onClick = onSwitchToOverlay,
+								modifier = Modifier.weight(1f)
+							)
+							SettingsChoicePill(
+								label = "魅族协议",
+								selected = mode == StatusBarLyricsMode.Flyme,
+								onClick = onSwitchToFlyme,
+								modifier = Modifier.weight(1f)
+							)
+						}
+
+						if (mode == StatusBarLyricsMode.Overlay && !hasOverlayPermission) {
+							Surface(
+								shape = RoundedCornerShape(12.dp),
+								color = MaterialTheme.colorScheme.primary.copy(alpha = 0.08f),
+								border = BorderStroke(
+									width = MeloHairlineWidth,
+									color = MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)
+								),
+								modifier = Modifier.fillMaxWidth()
+							) {
+								Column(
+									modifier = Modifier
+										.fillMaxWidth()
+										.padding(12.dp),
+									verticalArrangement = Arrangement.spacedBy(8.dp)
+								) {
+									Text(
+										text = "需先授权悬浮窗权限",
+										style = MaterialTheme.typography.labelMedium,
+										fontWeight = FontWeight.SemiBold,
+										color = MaterialTheme.colorScheme.primary
+									)
+									Text(
+										text = "悬浮状态栏需要「显示在其他应用上层」权限，授权后即可在状态栏空位或下方显示歌词。",
+										style = MaterialTheme.typography.bodySmall,
+										color = MaterialTheme.colorScheme.onSurfaceVariant
+									)
+									FilledTonalButton(
+										onClick = onRequestOverlayPermission,
+										shape = RoundedCornerShape(10.dp)
+									) {
+										Text("去授权悬浮窗")
+									}
+								}
+							}
+						}
+
+						if (mode == StatusBarLyricsMode.Flyme && hasHyperOsConflict) {
+							Surface(
+								shape = RoundedCornerShape(12.dp),
+								color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.42f),
+								border = BorderStroke(
+									width = MeloHairlineWidth,
+									color = MaterialTheme.colorScheme.error.copy(alpha = 0.30f)
+								),
+								modifier = Modifier.fillMaxWidth()
+							) {
+								Column(
+									modifier = Modifier
+										.fillMaxWidth()
+										.padding(12.dp),
+									verticalArrangement = Arrangement.spacedBy(8.dp)
+								) {
+									Text(
+										text = "澎湃OS 超级岛兼容性提示",
+										style = MaterialTheme.typography.labelMedium,
+										fontWeight = FontWeight.SemiBold,
+										color = MaterialTheme.colorScheme.error
+									)
+									Text(
+										text = "澎湃OS 超级岛设备上开启魅族协议可能被系统状态栏歌词关掉超级岛与通知栏播控卡片，建议改用悬浮状态栏。",
+										style = MaterialTheme.typography.bodySmall,
+										color = MaterialTheme.colorScheme.onSurface
+									)
+									FilledTonalButton(
+										onClick = onSwitchToOverlay,
+										shape = RoundedCornerShape(10.dp)
+									) {
+										Text("切换为悬浮状态栏")
+									}
+								}
+							}
+						}
+					}
+
+					// 2. 仅在 Overlay 模式显示的丰富自定义区
+					AnimatedVisibility(
+						visible = mode == StatusBarLyricsMode.Overlay,
+						enter = fadeIn(tween(180)) + expandVertically(tween(220)),
+						exit = fadeOut(tween(150)) + shrinkVertically(tween(200))
+					) {
+						StatusBarLyricsOverlayCustomization(preferenceManager = preferenceManager)
+					}
+
+					// 3. 时间偏移（Overlay 与 Flyme 共用）
+					MeloHairlineDivider(startIndent = 16.dp)
+					SettingsLyricsOffsetControl(
+						title = "状态栏时间偏移",
+						offsetMs = preferenceManager.statusBarLyricsOffsetMs,
+						onOffsetChange = { preferenceManager.statusBarLyricsOffsetMs = it },
+						showSteppers = true,
+						modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)
+					)
+				}
+			}
+		}
+	}
+}
+
+@Composable
+private fun StatusBarLyricsOverlayCustomization(
+	preferenceManager: PreferenceManager
+) {
+	val anchor = preferenceManager.statusBarLyricsAnchor
+	val defaultOffsetYDp = 2
+
+	Column(modifier = Modifier.fillMaxWidth()) {
+		MeloHairlineDivider(startIndent = 16.dp)
+
+		// 位置预设 + 精细坐标与宽度
+		Column(
+			modifier = Modifier
+				.fillMaxWidth()
+				.padding(horizontal = 16.dp, vertical = 14.dp),
+			verticalArrangement = Arrangement.spacedBy(14.dp)
+		) {
+			Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+				Text(
+					text = "位置预设",
+					style = MaterialTheme.typography.bodyMedium,
+					fontWeight = FontWeight.Medium
+				)
+				Row(
+					modifier = Modifier.fillMaxWidth(),
+					horizontalArrangement = Arrangement.spacedBy(6.dp)
+				) {
+					StatusBarLyricsAnchor.entries.forEach { entry ->
+						SettingsChoicePill(
+							label = statusBarAnchorLabel(entry),
+							selected = anchor == entry,
+							onClick = { preferenceManager.applyStatusBarLyricsAnchorPreset(entry) },
+							modifier = Modifier.weight(1f)
+						)
+					}
+				}
+			}
+
+			StatusBarSteppedOffsetControl(
+				title = "水平偏移",
+				value = preferenceManager.statusBarLyricsOffsetXDp.coerceIn(-160, 160),
+				valueRange = -160..160,
+				stepSmall = 10,
+				defaultValue = 0,
+				onValueChange = { updated ->
+					preferenceManager.statusBarLyricsOffsetXDp = updated
+					preferenceManager.triggerStatusBarLyricsPreview()
+				}
+			)
+
+			StatusBarSteppedOffsetControl(
+				title = "垂直偏移",
+				value = preferenceManager.statusBarLyricsOffsetYDp.coerceIn(-24, 64),
+				valueRange = -24..64,
+				stepSmall = 2,
+				defaultValue = defaultOffsetYDp,
+				onValueChange = { updated ->
+					preferenceManager.statusBarLyricsOffsetYDp = updated
+					preferenceManager.triggerStatusBarLyricsPreview()
+				}
+			)
+
+			val widthFraction = preferenceManager.statusBarLyricsWidthFraction.coerceIn(0.14f, 0.95f)
+			Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+				SettingsSliderHeader(
+					title = "显示宽度",
+					valueText = "${(widthFraction * 100f).roundToInt()}%"
+				)
+				Slider(
+					value = widthFraction,
+					onValueChange = { raw ->
+						val stepped = ((raw * 100f).roundToInt() / 100f).coerceIn(0.14f, 0.95f)
+						if (stepped != widthFraction) {
+							preferenceManager.statusBarLyricsWidthFraction = stepped
+							preferenceManager.triggerStatusBarLyricsPreview()
+						}
+					},
+					valueRange = 0.14f..0.95f
+				)
+			}
+		}
+
+		MeloHairlineDivider(startIndent = 16.dp)
+
+		// 文字与外观
+		Column(
+			modifier = Modifier
+				.fillMaxWidth()
+				.padding(horizontal = 16.dp, vertical = 14.dp),
+			verticalArrangement = Arrangement.spacedBy(14.dp)
+		) {
+			val fontSizeSp = preferenceManager.statusBarLyricsFontSizeSp.coerceIn(9.0f, 20.0f)
+			val fontSizeTenths = (fontSizeSp * 10f).roundToInt()
+			Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+				SettingsSliderHeader(
+					title = "歌词字号",
+					valueText = "${fontSizeTenths / 10}.${fontSizeTenths % 10} sp"
+				)
+				Slider(
+					value = fontSizeSp,
+					onValueChange = { raw ->
+						val stepped = ((raw * 2f).roundToInt() / 2f).coerceIn(9.0f, 20.0f)
+						if (stepped != fontSizeSp) {
+							preferenceManager.statusBarLyricsFontSizeSp = stepped
+							preferenceManager.triggerStatusBarLyricsPreview()
+						}
+					},
+					valueRange = 9.0f..20.0f
+				)
+			}
+
+			Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+				Text(
+					text = "文字对齐",
+					style = MaterialTheme.typography.bodyMedium,
+					fontWeight = FontWeight.Medium
+				)
+				Row(
+					modifier = Modifier.fillMaxWidth(),
+					horizontalArrangement = Arrangement.spacedBy(6.dp)
+				) {
+					StatusBarLyricsTextAlign.entries.forEach { align ->
+						SettingsChoicePill(
+							label = when (align) {
+								StatusBarLyricsTextAlign.Start -> "左对齐"
+								StatusBarLyricsTextAlign.Center -> "居中"
+								StatusBarLyricsTextAlign.End -> "右对齐"
+							},
+							selected = preferenceManager.statusBarLyricsAlign == align,
+							onClick = {
+								preferenceManager.statusBarLyricsAlign = align
+								preferenceManager.triggerStatusBarLyricsPreview()
+							},
+							modifier = Modifier.weight(1f)
+						)
+					}
+				}
+			}
+
+			Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+				Text(
+					text = "字体样式",
+					style = MaterialTheme.typography.bodyMedium,
+					fontWeight = FontWeight.Medium
+				)
+				Row(
+					modifier = Modifier.fillMaxWidth(),
+					horizontalArrangement = Arrangement.spacedBy(8.dp)
+				) {
+					StatusBarToggleChip(
+						label = "字体加粗",
+						checked = preferenceManager.statusBarLyricsBold,
+						onClick = {
+							preferenceManager.statusBarLyricsBold = !preferenceManager.statusBarLyricsBold
+							preferenceManager.triggerStatusBarLyricsPreview()
+						},
+						modifier = Modifier.weight(1f)
+					)
+					StatusBarToggleChip(
+						label = "文字描边阴影",
+						checked = preferenceManager.statusBarLyricsStrokeEnabled,
+						onClick = {
+							preferenceManager.statusBarLyricsStrokeEnabled =
+								!preferenceManager.statusBarLyricsStrokeEnabled
+							preferenceManager.triggerStatusBarLyricsPreview()
+						},
+						modifier = Modifier.weight(1f)
+					)
+				}
+			}
+
+			val bgAlpha = preferenceManager.statusBarLyricsBgAlpha.coerceIn(0f, 0.85f)
+			val bgPercent = (bgAlpha * 100f).roundToInt()
+			Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+				SettingsSliderHeader(
+					title = "胶囊背景不透明度",
+					valueText = if (bgPercent == 0) "透明" else "$bgPercent%",
+					highlightValue = bgPercent > 0
+				)
+				Slider(
+					value = bgAlpha,
+					onValueChange = { raw ->
+						val stepped = ((raw * 100f).roundToInt() / 100f).coerceIn(0f, 0.85f)
+						if (stepped != bgAlpha) {
+							preferenceManager.statusBarLyricsBgAlpha = stepped
+							preferenceManager.triggerStatusBarLyricsPreview()
+						}
+					},
+					valueRange = 0f..0.85f
+				)
+			}
+		}
+
+		MeloHairlineDivider(startIndent = 16.dp)
+
+		// 颜色配置
+		SettingsToggleRow(
+			title = "自动适配深浅色",
+			subtitle = "随系统日夜间模式自动切换黑/白字",
+			checked = preferenceManager.statusBarLyricsAutoColor,
+			onCheckedChange = {
+				preferenceManager.statusBarLyricsAutoColor = it
+				preferenceManager.triggerStatusBarLyricsPreview()
+			}
+		)
+		val currentColorHex = preferenceManager.statusBarLyricsColorHex
+			.trim()
+			.uppercase()
+			.ifBlank { "#FFFFFF" }
+		Column(
+			modifier = Modifier
+				.fillMaxWidth()
+				.padding(start = 16.dp, end = 16.dp, bottom = 14.dp),
+			verticalArrangement = Arrangement.spacedBy(8.dp)
+		) {
+			SettingsSliderHeader(
+				title = "文字颜色",
+				valueText = if (preferenceManager.statusBarLyricsAutoColor) "自动适配" else currentColorHex,
+				highlightValue = !preferenceManager.statusBarLyricsAutoColor
+			)
+			LyricsColorSwatchRow(
+				presets = StatusBarLyricsColorPresets,
+				selectedHex = if (preferenceManager.statusBarLyricsAutoColor) null else currentColorHex,
+				onSelect = { hex ->
+					preferenceManager.statusBarLyricsAutoColor = false
+					preferenceManager.statusBarLyricsColorHex = hex
+					preferenceManager.triggerStatusBarLyricsPreview()
+				}
+			)
+		}
+
+		MeloHairlineDivider(startIndent = 16.dp)
+
+		// 滚动与显示行为
+		SettingsToggleRow(
+			title = "超长歌词自动滚动",
+			subtitle = "歌词超出显示宽度时平滑横向滚动",
+			checked = preferenceManager.statusBarLyricsMarqueeEnabled,
+			onCheckedChange = {
+				preferenceManager.statusBarLyricsMarqueeEnabled = it
+				preferenceManager.triggerStatusBarLyricsPreview()
+			}
+		)
+		AnimatedVisibility(
+			visible = preferenceManager.statusBarLyricsMarqueeEnabled,
+			enter = fadeIn(tween(160)) + expandVertically(tween(180)),
+			exit = fadeOut(tween(140)) + shrinkVertically(tween(160))
+		) {
+			Column(
+				modifier = Modifier
+					.fillMaxWidth()
+					.padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+				verticalArrangement = Arrangement.spacedBy(8.dp)
+			) {
+				Text(
+					text = "滚动速度",
+					style = MaterialTheme.typography.bodySmall,
+					color = MaterialTheme.colorScheme.onSurfaceVariant
+				)
+				Row(
+					modifier = Modifier.fillMaxWidth(),
+					horizontalArrangement = Arrangement.spacedBy(6.dp)
+				) {
+					StatusBarLyricsMarqueeSpeed.entries.forEach { speed ->
+						SettingsChoicePill(
+							label = when (speed) {
+								StatusBarLyricsMarqueeSpeed.Slow -> "慢"
+								StatusBarLyricsMarqueeSpeed.Normal -> "中"
+								StatusBarLyricsMarqueeSpeed.Fast -> "快"
+							},
+							selected = preferenceManager.statusBarLyricsMarqueeSpeed == speed,
+							onClick = {
+								preferenceManager.statusBarLyricsMarqueeSpeed = speed
+								preferenceManager.triggerStatusBarLyricsPreview()
+							},
+							modifier = Modifier.weight(1f)
+						)
+					}
+				}
+			}
+		}
+
+		MeloHairlineDivider(startIndent = 16.dp)
+		SettingsToggleRow(
+			title = "暂停时自动隐藏",
+			checked = preferenceManager.statusBarLyricsHideWhenPaused,
+			onCheckedChange = {
+				preferenceManager.statusBarLyricsHideWhenPaused = it
+				preferenceManager.triggerStatusBarLyricsPreview()
+			}
+		)
+		MeloHairlineDivider(startIndent = 16.dp)
+		SettingsToggleRow(
+			title = "横屏时自动隐藏",
+			checked = preferenceManager.statusBarLyricsHideInLandscape,
+			onCheckedChange = {
+				preferenceManager.statusBarLyricsHideInLandscape = it
+				preferenceManager.triggerStatusBarLyricsPreview()
+			}
+		)
+		MeloHairlineDivider(startIndent = 16.dp)
+		SettingsToggleRow(
+			title = "无歌词时显示歌名",
+			checked = preferenceManager.statusBarLyricsShowTitleFallback,
+			onCheckedChange = {
+				preferenceManager.statusBarLyricsShowTitleFallback = it
+				preferenceManager.triggerStatusBarLyricsPreview()
+			}
+		)
+
+		MeloHairlineDivider(startIndent = 16.dp)
+
+		// 底部操作行
+		Row(
+			modifier = Modifier
+				.fillMaxWidth()
+				.padding(horizontal = 16.dp, vertical = 12.dp),
+			horizontalArrangement = Arrangement.spacedBy(10.dp)
+		) {
+			FilledTonalButton(
+				onClick = { preferenceManager.triggerStatusBarLyricsPreview() },
+				shape = RoundedCornerShape(10.dp),
+				modifier = Modifier.weight(1f)
+			) {
+				Text("预览效果")
+			}
+			OutlinedButton(
+				onClick = { preferenceManager.resetStatusBarLyricsStyle() },
+				shape = RoundedCornerShape(10.dp),
+				modifier = Modifier.weight(1f)
+			) {
+				Text("恢复默认样式")
+			}
+		}
+	}
+}
+
+@Composable
+private fun SettingsSliderHeader(
+	title: String,
+	valueText: String,
+	highlightValue: Boolean = true
+) {
+	Row(
+		modifier = Modifier.fillMaxWidth(),
+		horizontalArrangement = Arrangement.SpaceBetween,
+		verticalAlignment = Alignment.CenterVertically
+	) {
+		Text(
+			text = title,
+			style = MaterialTheme.typography.bodyMedium,
+			fontWeight = FontWeight.Medium,
+			color = MaterialTheme.colorScheme.onSurface
+		)
+		Text(
+			text = valueText,
+			style = MaterialTheme.typography.labelMedium.tabularNums(),
+			fontWeight = FontWeight.SemiBold,
+			color = if (highlightValue) {
+				MaterialTheme.colorScheme.primary
+			} else {
+				MaterialTheme.colorScheme.onSurfaceVariant
+			}
+		)
+	}
+}
+
+@Composable
+private fun StatusBarSteppedOffsetControl(
+	title: String,
+	value: Int,
+	valueRange: IntRange,
+	stepSmall: Int,
+	defaultValue: Int,
+	onValueChange: (Int) -> Unit
+) {
+	val valueLabel = when {
+		value > 0 -> "+$value dp"
+		value < 0 -> "$value dp"
+		else -> "0 dp"
+	}
+	Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+		SettingsSliderHeader(
+			title = title,
+			valueText = valueLabel,
+			highlightValue = value != defaultValue
+		)
+		Slider(
+			value = value.toFloat(),
+			onValueChange = { raw ->
+				val rounded = raw.roundToInt().coerceIn(valueRange.first, valueRange.last)
+				if (rounded != value) {
+					onValueChange(rounded)
+				}
+			},
+			valueRange = valueRange.first.toFloat()..valueRange.last.toFloat()
+		)
+		Row(
+			modifier = Modifier.fillMaxWidth(),
+			horizontalArrangement = Arrangement.spacedBy(6.dp)
+		) {
+			SettingsStepPill(
+				label = "-$stepSmall",
+				onClick = { onValueChange((value - stepSmall).coerceIn(valueRange.first, valueRange.last)) },
+				modifier = Modifier.weight(1f)
+			)
+			SettingsStepPill(
+				label = "重置",
+				highlighted = value != defaultValue,
+				onClick = { onValueChange(defaultValue) },
+				modifier = Modifier.weight(1f)
+			)
+			SettingsStepPill(
+				label = "+$stepSmall",
+				onClick = { onValueChange((value + stepSmall).coerceIn(valueRange.first, valueRange.last)) },
+				modifier = Modifier.weight(1f)
+			)
+		}
+	}
+}
+
+@Composable
+private fun StatusBarToggleChip(
+	label: String,
+	checked: Boolean,
+	onClick: () -> Unit,
+	modifier: Modifier = Modifier
+) {
+	Surface(
+		onClick = onClick,
+		shape = RoundedCornerShape(10.dp),
+		color = if (checked) {
+			MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+		} else {
+			MaterialTheme.colorScheme.surfaceContainerHigh
+		},
+		border = BorderStroke(
+			width = MeloHairlineWidth,
+			color = if (checked) {
+				MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+			} else {
+				MaterialTheme.colorScheme.outline.copy(alpha = 0.30f)
+			}
+		),
+		modifier = modifier
+	) {
+		Row(
+			modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+			horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+			verticalAlignment = Alignment.CenterVertically
+		) {
+			if (checked) {
+				Icon(
+					imageVector = Icons.Outlined.Check,
+					contentDescription = null,
+					tint = MaterialTheme.colorScheme.primary,
+					modifier = Modifier.size(14.dp)
+				)
+			}
+			Text(
+				text = label,
+				style = MaterialTheme.typography.labelSmall,
+				fontWeight = if (checked) FontWeight.SemiBold else FontWeight.Normal,
+				color = if (checked) {
+					MaterialTheme.colorScheme.primary
+				} else {
+					MaterialTheme.colorScheme.onSurfaceVariant
+				},
+				maxLines = 1,
+				softWrap = false,
+				overflow = TextOverflow.Ellipsis
+			)
+		}
+	}
+}
+
+@Composable
+private fun LyricsColorSwatchRow(
+	presets: List<Pair<String, Color>>,
+	selectedHex: String?,
+	onSelect: (String) -> Unit,
+	modifier: Modifier = Modifier
+) {
+	Row(
+		modifier = modifier.fillMaxWidth(),
+		horizontalArrangement = Arrangement.spacedBy(10.dp),
+		verticalAlignment = Alignment.CenterVertically
+	) {
+		presets.forEach { (hex, swatchColor) ->
+			val selected = selectedHex != null && selectedHex == hex
+			Surface(
+				onClick = { onSelect(hex) },
+				shape = CircleShape,
+				color = swatchColor,
+				border = BorderStroke(
+					width = if (selected) 2.5.dp else 1.dp,
+					color = if (selected) {
+						MaterialTheme.colorScheme.primary
+					} else {
+						MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
+					}
+				),
+				modifier = Modifier.size(28.dp)
+			) {
+				if (selected) {
+					Box(contentAlignment = Alignment.Center) {
+						Icon(
+							imageVector = Icons.Outlined.Check,
+							contentDescription = "已选中",
+							tint = if (swatchColor.luminance() > 0.5f) {
+								Color(0xFF18181B)
+							} else {
+								Color.White
+							},
+							modifier = Modifier.size(14.dp)
+						)
+					}
 				}
 			}
 		}
