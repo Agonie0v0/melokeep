@@ -89,6 +89,7 @@ import paige.navic.domain.model.settings.CoverArtShape
 import paige.navic.domain.model.settings.EqualizerMode
 import paige.navic.domain.model.settings.OfflineMode
 import paige.navic.domain.model.settings.ReplayGainMode
+import paige.navic.domain.model.settings.StatusBarLyricsMode
 import paige.navic.domain.model.settings.StreamingQuality
 import paige.navic.domain.model.settings.ThemeMode
 import paige.navic.domain.model.settings.UpdateCheckFrequency
@@ -391,16 +392,25 @@ internal fun MeloProfileHubBody(
 
 			val fontSizeLabel = "${preferenceManager.lyricsFontSizeSp.coerceIn(18f, 40f).roundToInt()}sp"
 			val desktopLyricsActive = preferenceManager.desktopLyricsEnabled && hasOverlayPermission
-			val offsetMs = preferenceManager.playerLyricsOffsetMs
-			val offsetLabel = when {
-				offsetMs > 0 -> "+${offsetMs}ms"
-				offsetMs < 0 -> "${offsetMs}ms"
-				else -> "0ms"
-			}
-			val lyricsSummary = if (desktopLyricsActive) {
-				"桌面歌词已开 · $fontSizeLabel"
-			} else {
-				"$fontSizeLabel · 偏移 $offsetLabel"
+			val statusBarLyricsActive = preferenceManager.statusBarLyricsEnabled && (
+				preferenceManager.statusBarLyricsMode == StatusBarLyricsMode.Flyme || hasOverlayPermission
+			)
+			val statusBarNeedsPermission = preferenceManager.statusBarLyricsEnabled &&
+				preferenceManager.statusBarLyricsMode == StatusBarLyricsMode.Overlay &&
+				!hasOverlayPermission
+			val lyricsSummary = when {
+				statusBarLyricsActive && desktopLyricsActive -> "状态栏 + 桌面已开"
+				statusBarLyricsActive -> when (preferenceManager.statusBarLyricsMode) {
+					StatusBarLyricsMode.Overlay -> "状态栏已开 · 悬浮"
+					StatusBarLyricsMode.Flyme -> "状态栏已开 · 魅族"
+				}
+				desktopLyricsActive -> if (statusBarNeedsPermission) {
+					"桌面已开 · 状态栏待授权"
+				} else {
+					"桌面歌词已开"
+				}
+				statusBarNeedsPermission -> "状态栏待授权 · 桌面关"
+				else -> "均未开启 · $fontSizeLabel"
 			}
 
 			Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

@@ -194,6 +194,10 @@ android {
 		includeInApk = false
 		includeInBundle = false
 	}
+
+	testOptions {
+		unitTests.isReturnDefaultValues = true
+	}
 }
 
 androidComponents {
@@ -290,4 +294,7 @@ dependencies {
 	implementation(libs.cryptohash)
 	implementation(libs.mimetypes)
 	coreLibraryDesugaring(libs.desugar.jdk.libs)
+
+	testImplementation("org.jetbrains.kotlin:kotlin-test-junit:${libs.versions.kotlin.get()}")
+	testImplementation("junit:junit:4.13.2")
 }

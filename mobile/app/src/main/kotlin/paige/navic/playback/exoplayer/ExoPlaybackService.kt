@@ -43,6 +43,7 @@ import paige.navic.domain.repository.LyricsRepository
 import paige.navic.statusbar.DesktopLyricsController
 import paige.navic.statusbar.StatusBarLyricsController
 import paige.navic.statusbar.StatusBarLyricsNotificationProvider
+import paige.navic.statusbar.StatusBarLyricsOverlayController
 
 @OptIn(UnstableApi::class)
 class ExoPlaybackService : MediaSessionService(), KoinComponent {
@@ -65,6 +66,7 @@ class ExoPlaybackService : MediaSessionService(), KoinComponent {
 	private val progressController: MeloPlaybackProgressController by inject()
 	private val snackBarManager: SnackBarManager by inject()
 	private var statusBarLyricsController: StatusBarLyricsController? = null
+	private var statusBarLyricsOverlayController: StatusBarLyricsOverlayController? = null
 	private var desktopLyricsController: DesktopLyricsController? = null
 	private var statusBarLyricsProvider: StatusBarLyricsNotificationProvider? = null
 
@@ -96,8 +98,20 @@ class ExoPlaybackService : MediaSessionService(), KoinComponent {
 
 		stateHolder.playerInstance.let { exoPlayer ->
 			val player: Player = exoPlayer
+			val overlayController = StatusBarLyricsOverlayController(
+				context = this,
+				scope = serviceScope,
+				preferenceManager = preferenceManager
+			)
+			statusBarLyricsOverlayController = overlayController
+
 			statusBarLyricsController = StatusBarLyricsController(
-				serviceScope, lyricsRepository, preferenceManager, notificationProvider
+				context = this,
+				scope = serviceScope,
+				lyricsRepository = lyricsRepository,
+				preferenceManager = preferenceManager,
+				notificationProvider = notificationProvider,
+				overlayController = overlayController
 			).also { it.attach(player) }
 
 			desktopLyricsController = DesktopLyricsController(
@@ -155,7 +169,11 @@ class ExoPlaybackService : MediaSessionService(), KoinComponent {
 		desktopLyricsController?.release()
 		desktopLyricsController = null
 		statusBarLyricsController?.release()
+		statusBarLyricsController = null
+		statusBarLyricsOverlayController?.release()
+		statusBarLyricsOverlayController = null
 		statusBarLyricsProvider?.release()
+		statusBarLyricsProvider = null
 		serviceScope.cancel()
 		scope.cancel()
 		stopForeground(STOP_FOREGROUND_REMOVE)

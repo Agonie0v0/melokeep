@@ -3,7 +3,9 @@ import ComposeApp
 
 struct ComposeView: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> UIViewController {
-        MainViewControllerKt.MainViewController()
+        let vc = MainViewControllerKt.MainViewController()
+        PipLyricsManager.shared.attach(to: vc)
+        return vc
     }
 
     func updateUIViewController(_ uiViewController: UIViewController, context: Context) {}

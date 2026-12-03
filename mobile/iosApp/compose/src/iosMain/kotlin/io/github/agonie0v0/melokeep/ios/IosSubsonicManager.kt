@@ -12,6 +12,7 @@ import dev.zt64.subsonic.client.SubsonicAuth
 import dev.zt64.subsonic.client.SubsonicClient
 import io.github.agonie0v0.melokeep.shared.MeloKeepApiClient
 import io.github.agonie0v0.melokeep.shared.MeloListeningHistoryRequest
+import io.github.agonie0v0.melokeep.shared.MeloPipLyricsResolver
 import io.github.agonie0v0.melokeep.shared.MeloTrack
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.darwin.Darwin
@@ -153,6 +154,19 @@ data class IosPlaybackPrefs(
 	val amoledBlack: Boolean = false,
 	val hideBottomBarOnScroll: Boolean = true,
 	val hidePlayerIfIdle: Boolean = true,
+	val pipLyricsEnabled: Boolean = false,
+	val pipLyricsAutoStartOnBackground: Boolean = true,
+	val pipLyricsDoubleLine: Boolean = false,
+	val pipLyricsFontSizePt: Float = 18f,
+	val pipLyricsBold: Boolean = true,
+	val pipLyricsAlign: String = "center",
+	val pipLyricsColorHex: String = "#FFFFFF",
+	val pipLyricsStrokeEnabled: Boolean = true,
+	val pipLyricsBgStyle: String = "dark",
+	val pipLyricsBgAlpha: Float = 0.88f,
+	val pipLyricsMarqueeEnabled: Boolean = true,
+	val pipLyricsMarqueeSpeed: String = "normal",
+	val pipLyricsShowTitleFallback: Boolean = true,
 )
 
 internal fun normalizeIosLyricsHexOrEmpty(raw: String): String {
@@ -179,6 +193,12 @@ internal fun sanitizeIosPlaybackPrefs(prefs: IosPlaybackPrefs): IosPlaybackPrefs
 		lyricsActiveColorHex = normalizeIosLyricsHexOrEmpty(prefs.lyricsActiveColorHex),
 		lyricsInactiveAlpha = safeAlpha,
 		lyricsAlign = safeAlign,
+		pipLyricsFontSizePt = MeloPipLyricsResolver.sanitizeFontSizePt(prefs.pipLyricsFontSizePt),
+		pipLyricsAlign = MeloPipLyricsResolver.sanitizeAlign(prefs.pipLyricsAlign),
+		pipLyricsColorHex = MeloPipLyricsResolver.sanitizeHexColor(prefs.pipLyricsColorHex),
+		pipLyricsBgStyle = MeloPipLyricsResolver.sanitizeBgStyle(prefs.pipLyricsBgStyle),
+		pipLyricsBgAlpha = MeloPipLyricsResolver.sanitizeBgAlpha(prefs.pipLyricsBgAlpha),
+		pipLyricsMarqueeSpeed = MeloPipLyricsResolver.sanitizeMarqueeSpeed(prefs.pipLyricsMarqueeSpeed),
 	)
 }
 

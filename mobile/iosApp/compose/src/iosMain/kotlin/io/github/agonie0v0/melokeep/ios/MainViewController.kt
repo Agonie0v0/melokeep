@@ -37,10 +37,12 @@ private object IosAppContainer {
 	val aiController = MeloAiController(meloApiClient, appScope)
 	val settingsController = MeloSettingsController(meloApiClient, appScope)
 	val dailyRecommendController = MeloDailyRecommendController(meloApiClient, appScope)
+	val pipLyricsController = IosPipLyricsController(subsonicManager, audioPlayer, appScope)
 }
 
 @OptIn(ExperimentalCoilApi::class)
 fun MainViewController(): UIViewController {
+	IosAppContainer.pipLyricsController.let { /* ensure PiP lyrics controller stays active from launch */ }
 	val vc = ComposeUIViewController {
 		setSingletonImageLoaderFactory { context ->
 			ImageLoader.Builder(context)
