@@ -22,10 +22,12 @@ import {
   getSelfUpdateActionMode,
 } from "../src/update-utils.ts";
 import {
+  ApiError,
   applySystemUpdate,
   checkSystemHealth,
   fetchSystemHealth,
   fetchSystemUpdateStatus,
+  isDowntimeStatusError,
   isServerRestartRecovered,
   saveSystemUpdateSettings,
 } from "../src/api.ts";
@@ -734,6 +736,7 @@ test("isServerRestartRecovered supports legacy servers without boot_id via downt
     bootId: "",
     version: "v1.3.0",
     commit: "1111111",
+    hasHealthBaseline: true,
   };
 
   // Same version/commit without observed downtime -> must NOT reload early.
@@ -816,4 +819,92 @@ test("isServerRestartRecovered supports legacy servers without boot_id via downt
     ),
     true,
   );
+});
+
+test("isServerRestartRecovered does not reload prematurely when pre-update health baseline was missing", () => {
+  const missingBaseline = {
+    bootId: "",
+    version: "v1.4.0",
+    commit: "aaaa111",
+    hasHealthBaseline: false,
+  };
+
+  // Webhook mode where pre-update /api/health failed: first poll sees still-running old container's boot_id.
+  // Must record observedBootId and return false rather than treating it as a new server.
+  const state = { sawDowntime: false };
+  assert.equal(
+    isServerRestartRecovered(
+      missingBaseline,
+      { ok: true, boot_id: "boot-old-1", version: "v1.4.0", commit: "aaaa111" },
+      state,
+    ),
+    false,
+  );
+  assert.equal(state.observedBootId, "boot-old-1");
+
+  // Repeated response from the same old boot_id (even after a transient failure) must remain false.
+  assert.equal(isServerRestartRecovered(missingBaseline, null, state), false);
+  assert.equal(state.sawDowntime, true);
+  assert.equal(
+    isServerRestartRecovered(
+      missingBaseline,
+      { ok: true, boot_id: "boot-old-1", version: "v1.4.0", commit: "aaaa111" },
+      state,
+    ),
+    false,
+  );
+
+  // Once boot_id changes to a new instance -> recovered!
+  assert.equal(
+    isServerRestartRecovered(
+      missingBaseline,
+      { ok: true, boot_id: "boot-new-2", version: "v1.4.0", commit: "aaaa111" },
+      state,
+    ),
+    true,
+  );
+
+  // If downtime was ALREADY observed before entering waiting_restart (e.g., 502/disconnect during status poll),
+  // the first healthy response with boot_id indicates the restarted server is back up.
+  assert.equal(
+    isServerRestartRecovered(
+      missingBaseline,
+      { ok: true, boot_id: "boot-new-3", version: "v1.4.0", commit: "aaaa111" },
+      { sawDowntime: true },
+    ),
+    true,
+  );
+
+  // If version/commit changed even without pre-update health baseline -> recovered!
+  assert.equal(
+    isServerRestartRecovered(
+      missingBaseline,
+      { ok: true, boot_id: "boot-new-4", version: "v1.5.0", commit: "bbbb222" },
+      { sawDowntime: false },
+    ),
+    true,
+  );
+});
+
+test("isDowntimeStatusError treats network errors and 5xx proxy errors as downtime, not 4xx", () => {
+  assert.equal(isDowntimeStatusError(new TypeError("Failed to fetch")), true);
+  assert.equal(isDowntimeStatusError(new Error("socket hang up")), true);
+  assert.equal(isDowntimeStatusError(new ApiError("Bad Gateway", 502)), true);
+  assert.equal(
+    isDowntimeStatusError(new ApiError("Service Unavailable", 503)),
+    true,
+  );
+  assert.equal(
+    isDowntimeStatusError(new ApiError("Gateway Timeout", 504)),
+    true,
+  );
+  assert.equal(
+    isDowntimeStatusError(new ApiError("Internal Server Error", 500)),
+    true,
+  );
+
+  assert.equal(isDowntimeStatusError(new ApiError("Unauthorized", 401)), false);
+  assert.equal(isDowntimeStatusError(new ApiError("Forbidden", 403)), false);
+  assert.equal(isDowntimeStatusError(new ApiError("Not Found", 404)), false);
+  assert.equal(isDowntimeStatusError(new ApiError("Conflict", 409)), false);
 });
