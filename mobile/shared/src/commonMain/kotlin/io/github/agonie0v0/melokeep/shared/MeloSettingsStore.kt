@@ -596,9 +596,7 @@ class MeloSettingsStore(
 	private fun snapshotStoredSecret(key: String, inMemoryFallback: String?): String? =
 		runCatching {
 			secretStorage.getSecret(key)?.trim()?.takeIf { it.isNotEmpty() }
-		}.getOrElse {
-			inMemoryFallback?.trim()?.takeIf { it.isNotEmpty() }
-		}
+		}.getOrNull() ?: inMemoryFallback?.trim()?.takeIf { it.isNotEmpty() }
 
 	private fun restoreSecretBestEffort(key: String, previousValue: String?) {
 		runCatching {

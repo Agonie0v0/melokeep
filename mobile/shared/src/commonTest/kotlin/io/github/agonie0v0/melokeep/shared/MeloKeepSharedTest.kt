@@ -5253,8 +5253,11 @@ class MeloKeepSharedTest {
 		val backing = InMemorySettings()
 		val delegate = InMemoryMeloSecretStorage()
 		var failOnPutPredicate: (key: String, value: String) -> Throwable? = { _, _ -> null }
+		var returnNullOnGetPredicate: (key: String) -> Boolean = { false }
 		val faultySecrets = object : MeloSecretStorage {
-			override fun getSecret(key: String): String? = delegate.getSecret(key)
+			override fun getSecret(key: String): String? =
+				if (returnNullOnGetPredicate(key)) null else delegate.getSecret(key)
+
 			override fun putSecret(key: String, value: String) {
 				failOnPutPredicate(key, value)?.let { throw it }
 				delegate.putSecret(key, value)
@@ -5382,6 +5385,43 @@ class MeloKeepSharedTest {
 			),
 			delegate.keys(),
 		)
+		assertEquals(expectedConfig, store.currentConfig())
+		assertEquals(expectedProfiles, store.profiles.value)
+		assertEquals(expectedActiveId, store.activeProfileId.value)
+
+		// 4. Platform getSecret() transiently returns null (without throwing) before bearer succeeds & media fails ->
+		// must fall back to in-memory previous bearerToken and restore it instead of deleting!
+		returnNullOnGetPredicate = { it == MeloSettingsStore.bearerSecretKey("default") }
+		var transientNullBearerWritten = false
+		failOnPutPredicate = { key, value ->
+			if (key == MeloSettingsStore.bearerSecretKey("default") && value == "transient-new-bearer") {
+				transientNullBearerWritten = true
+			}
+			if (key == MeloSettingsStore.mediaSecretKey("default")) {
+				IllegalStateException("Media secret write failed after null getSecret")
+			} else {
+				null
+			}
+		}
+		assertFailsWith<MeloSecretStorageException> {
+			store.saveSession(
+				baseUrl = "https://nas.example.com",
+				username = "admin",
+				bearerToken = "transient-new-bearer",
+				tokenId = "tid-transient",
+				mediaToken = "1960000000.transient-media",
+				mediaTokenExpiresAt = 1960000000L,
+				authEnabled = true,
+			)
+		}
+		returnNullOnGetPredicate = { false }
+		assertTrue(transientNullBearerWritten)
+		assertEquals(
+			"old-bearer-token",
+			delegate.getSecret(MeloSettingsStore.bearerSecretKey("default")),
+			"When getSecret transiently returns null, rollback must restore in-memory old bearerToken instead of removing it",
+		)
+		assertEquals("1800000000.old-media", delegate.getSecret(MeloSettingsStore.mediaSecretKey("default")))
 		assertEquals(expectedConfig, store.currentConfig())
 		assertEquals(expectedProfiles, store.profiles.value)
 		assertEquals(expectedActiveId, store.activeProfileId.value)
