@@ -181,16 +181,6 @@ func (s *Service) connectionSettings(ctx context.Context, override *Settings) (S
 	}
 	effective := existing
 	if override != nil {
-		if strings.TrimSpace(override.BaseURL) != "" && strings.TrimSpace(existing.BaseURL) != "" {
-			newOrigin, errNew := internalOriginForURL(override.BaseURL)
-			oldOrigin, errOld := internalOriginForURL(existing.BaseURL)
-			if errNew != nil {
-				return Settings{}, "", errNew
-			}
-			if errOld == nil && newOrigin != oldOrigin && (strings.TrimSpace(override.APIKey) == "" || override.APIKey == config.HiddenPlaceholder) && strings.TrimSpace(existing.APIKey) != "" {
-				return Settings{}, "", model.NewError(model.ErrInvalidInput, http.StatusBadRequest, "更换 API 地址后请重新填写 API Key 再测试，不能复用原地址的已隐藏密钥")
-			}
-		}
 		effective, err = MergeSettings(existing, *override)
 		if err != nil {
 			return Settings{}, "", err

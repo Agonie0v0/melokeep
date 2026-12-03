@@ -2,6 +2,7 @@ package navidrome
 
 import (
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -50,13 +51,51 @@ func ValidateSettings(s Settings) (Settings, error) {
 		return Settings{}, model.NewError(model.ErrInvalidInput, http.StatusBadRequest, "Navidrome 配置字段超出最大长度限制")
 	}
 	if s.URL != "" {
+		if strings.Contains(s.URL, "\\") {
+			return Settings{}, model.NewError(model.ErrInvalidInput, http.StatusBadRequest, "Navidrome 地址应为不含账号、参数的 HTTP / HTTPS 地址")
+		}
 		u, err := url.Parse(s.URL)
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" ||
-			u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+			u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Port() == "0" {
 			return Settings{}, model.NewError(model.ErrInvalidInput, http.StatusBadRequest, "Navidrome 地址应为不含账号、参数的 HTTP / HTTPS 地址")
 		}
 	}
 	return s, nil
+}
+
+func canonicalOriginForURL(rawURL string) (string, error) {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
+		return "", nil
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u.Scheme == "" || u.Hostname() == "" {
+		return "", model.NewError(model.ErrInvalidInput, http.StatusBadRequest, "Navidrome 地址应为不含账号、参数的 HTTP / HTTPS 地址")
+	}
+	scheme := strings.ToLower(u.Scheme)
+	host := strings.ToLower(u.Hostname())
+	port := u.Port()
+	if (scheme == "http" && port == "80") || (scheme == "https" && port == "443") {
+		port = ""
+	}
+	if port != "" {
+		return scheme + "://" + net.JoinHostPort(host, port), nil
+	}
+	if strings.Contains(host, ":") {
+		return scheme + "://[" + host + "]", nil
+	}
+	return scheme + "://" + host, nil
+}
+
+func isEmptyOrPlaceholderSecret(existing, incoming string) bool {
+	trimmed := strings.TrimSpace(incoming)
+	if trimmed == "" || trimmed == config.HiddenPlaceholder {
+		return true
+	}
+	if existing != "" && config.RedactURL(existing) == incoming {
+		return true
+	}
+	return false
 }
 
 // NormalizeSettingsUpdate treats omitted or null secret fields in a raw JSON
@@ -77,7 +116,8 @@ func NormalizeSettingsUpdate(body map[string]any, upd *SettingsUpdate) {
 	}
 }
 
-// MergeSettings applies incoming changes while preserving secrets for HiddenPlaceholder.
+// MergeSettings applies incoming changes while preserving secrets for HiddenPlaceholder
+// and rejecting hidden-secret reuse when the Navidrome URL origin changes.
 func MergeSettings(existing Settings, incoming SettingsUpdate) (Settings, error) {
 	out := Settings{
 		Enabled:         incoming.Enabled,
@@ -90,13 +130,43 @@ func MergeSettings(existing Settings, incoming SettingsUpdate) (Settings, error)
 		MusicRoot:       incoming.MusicRoot,
 		ServerMusicRoot: incoming.ServerMusicRoot,
 	}
-	if incoming.ClearPassword && (incoming.Password == "" || incoming.Password == config.HiddenPlaceholder) {
+	if incoming.ClearPassword && (strings.TrimSpace(incoming.Password) == "" || strings.TrimSpace(incoming.Password) == config.HiddenPlaceholder) {
 		out.Password = ""
 	}
-	if incoming.ClearAPIKey && (incoming.APIKey == "" || incoming.APIKey == config.HiddenPlaceholder) {
+	if incoming.ClearAPIKey && (strings.TrimSpace(incoming.APIKey) == "" || strings.TrimSpace(incoming.APIKey) == config.HiddenPlaceholder) {
 		out.APIKey = ""
 	}
-	return ValidateSettings(out)
+	if strings.TrimSpace(out.Password) == config.HiddenPlaceholder {
+		out.Password = ""
+	}
+	if strings.TrimSpace(out.APIKey) == config.HiddenPlaceholder {
+		out.APIKey = ""
+	}
+	validated, err := ValidateSettings(out)
+	if err != nil {
+		return Settings{}, err
+	}
+	existingPass := strings.TrimSpace(existing.Password)
+	if existingPass == config.HiddenPlaceholder {
+		existingPass = ""
+	}
+	existingAPIKey := strings.TrimSpace(existing.APIKey)
+	if existingAPIKey == config.HiddenPlaceholder {
+		existingAPIKey = ""
+	}
+	reusingPass := existingPass != "" && !incoming.ClearPassword && isEmptyOrPlaceholderSecret(existing.Password, incoming.Password)
+	reusingKey := existingAPIKey != "" && !incoming.ClearAPIKey && isEmptyOrPlaceholderSecret(existing.APIKey, incoming.APIKey)
+	if reusingPass || reusingKey {
+		newOrigin, errNew := canonicalOriginForURL(validated.URL)
+		if errNew != nil {
+			return Settings{}, errNew
+		}
+		oldOrigin, errOld := canonicalOriginForURL(existing.URL)
+		if errOld != nil || newOrigin != oldOrigin {
+			return Settings{}, model.NewError(model.ErrInvalidInput, http.StatusBadRequest, "更换 Navidrome 地址后请重新填写密码 / API Key 或清空原密钥，不能复用原地址的已隐藏密钥")
+		}
+	}
+	return validated, nil
 }
 
 // PublicDTO projects Settings into NavidromeConfigDTO without exposing credentials.

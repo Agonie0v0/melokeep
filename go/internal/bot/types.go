@@ -3,6 +3,7 @@ package bot
 import (
 	"context"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -70,7 +71,7 @@ type Config struct {
 	FeishuVerificationToken string `json:"feishu_verification_token,omitempty"`
 	FeishuEncryptKey        string `json:"feishu_encrypt_key,omitempty"`
 	FeishuRegion            string `json:"feishu_region"`
-	FeishuAPIURL            string `json:"feishu_api_url,omitempty"` // optional test override
+	FeishuAPIURL            string `json:"-"` // optional test override
 
 	DingTalkEnabled      bool   `json:"dingtalk_enabled"`
 	DingTalkWebhook      string `json:"dingtalk_webhook,omitempty"`
@@ -81,7 +82,7 @@ type Config struct {
 	DingTalkClientID     string `json:"dingtalk_client_id"`
 	DingTalkClientSecret string `json:"dingtalk_client_secret,omitempty"`
 	DingTalkRobotCode    string `json:"dingtalk_robot_code"`
-	DingTalkAPIURL       string `json:"dingtalk_api_url,omitempty"` // optional test override
+	DingTalkAPIURL       string `json:"-"` // optional test override
 
 	DiscordEnabled       bool   `json:"discord_enabled"`
 	DiscordWebhook       string `json:"discord_webhook,omitempty"`
@@ -91,7 +92,7 @@ type Config struct {
 	DiscordApplicationID string `json:"discord_application_id"`
 	DiscordPublicKey     string `json:"discord_public_key"`
 	DiscordBotToken      string `json:"discord_bot_token,omitempty"`
-	DiscordAPIURL        string `json:"discord_api_url,omitempty"` // optional test override
+	DiscordAPIURL        string `json:"-"` // optional test override
 
 	// AllowTestLoopback disables strict public-URL scheme/host checks in unit tests only.
 	AllowTestLoopback bool `json:"-"`
@@ -219,9 +220,109 @@ func mergeBotSecret(existing, incoming string) string {
 	return inc
 }
 
-// MergeConfig applies incoming updates while preserving blank or HiddenPlaceholder secrets and honoring clearSecrets.
-func MergeConfig(existing, incoming Config, clearSecrets []string) Config {
+func canonicalBotOrigin(raw, fallback string) (string, error) {
+	v := strings.TrimSpace(raw)
+	if v == "" {
+		v = fallback
+	}
+	if v == "" {
+		return "", nil
+	}
+	norm, err := ValidateOriginURL(v, false)
+	if err != nil {
+		return "", err
+	}
+	u, err := url.Parse(norm)
+	if err != nil || u.Scheme == "" || u.Hostname() == "" {
+		return "", model.NewError(model.ErrInvalidInput, http.StatusBadRequest, "访问地址格式无效")
+	}
+	scheme := strings.ToLower(u.Scheme)
+	host := strings.ToLower(u.Hostname())
+	port := u.Port()
+	if (scheme == "http" && port == "80") || (scheme == "https" && port == "443") {
+		port = ""
+	}
+	if port != "" {
+		return scheme + "://" + net.JoinHostPort(host, port), nil
+	}
+	if strings.Contains(host, ":") {
+		return scheme + "://[" + host + "]", nil
+	}
+	return scheme + "://" + host, nil
+}
+
+func feishuEffectiveURL(c Config) string {
+	if v := strings.TrimSpace(c.FeishuAPIURL); v != "" {
+		return v
+	}
+	if strings.TrimSpace(c.FeishuRegion) == "lark" {
+		return "https://open.larksuite.com"
+	}
+	return "https://open.feishu.cn"
+}
+
+// MergeConfig applies incoming updates while preserving blank or HiddenPlaceholder secrets,
+// honoring clearSecrets, and rejecting hidden-secret reuse when a channel API URL origin changes.
+func MergeConfig(existing, incoming Config, clearSecrets []string) (Config, error) {
 	existing = SanitizeSecrets(existing)
+	clearSet := make(map[string]bool, len(clearSecrets))
+	for _, field := range clearSecrets {
+		if field != "" {
+			clearSet[field] = true
+		}
+	}
+
+	checkOriginSecretReuse := func(existingSecret, incomingSecret, clearKey, oldRaw, newRaw, fallback, errMsg string) error {
+		if existingSecret == "" || sanitizeBotSecret(incomingSecret) != "" || clearSet[clearKey] {
+			return nil
+		}
+		newOrigin, errNew := canonicalBotOrigin(newRaw, fallback)
+		if errNew != nil {
+			return errNew
+		}
+		oldOrigin, errOld := canonicalBotOrigin(oldRaw, fallback)
+		if errOld != nil || newOrigin != oldOrigin {
+			return model.NewError(model.ErrInvalidInput, http.StatusBadRequest, errMsg)
+		}
+		return nil
+	}
+
+	if err := checkOriginSecretReuse(
+		existing.TGToken, incoming.TGToken, "tg_token",
+		existing.TGAPIURL, incoming.TGAPIURL, "https://api.telegram.org",
+		"更换 Telegram API 地址后请重新填写 Bot Token 或清空密钥，不能复用原地址的已隐藏密钥",
+	); err != nil {
+		return Config{}, err
+	}
+	if err := checkOriginSecretReuse(
+		existing.WeComSecret, incoming.WeComSecret, "wecom_secret",
+		existing.WeComAPIURL, incoming.WeComAPIURL, "https://qyapi.weixin.qq.com",
+		"更换企业微信 API 地址后请重新填写 Secret 或清空密钥，不能复用原地址的已隐藏密钥",
+	); err != nil {
+		return Config{}, err
+	}
+	if err := checkOriginSecretReuse(
+		existing.FeishuAppSecret, incoming.FeishuAppSecret, "feishu_app_secret",
+		feishuEffectiveURL(existing), feishuEffectiveURL(incoming), "https://open.feishu.cn",
+		"更换飞书 API 地址或区域后请重新填写 App Secret 或清空密钥，不能复用原地址的已隐藏密钥",
+	); err != nil {
+		return Config{}, err
+	}
+	if err := checkOriginSecretReuse(
+		existing.DingTalkClientSecret, incoming.DingTalkClientSecret, "dingtalk_client_secret",
+		existing.DingTalkAPIURL, incoming.DingTalkAPIURL, "https://api.dingtalk.com",
+		"更换钉钉 API 地址后请重新填写 Client Secret 或清空密钥，不能复用原地址的已隐藏密钥",
+	); err != nil {
+		return Config{}, err
+	}
+	if err := checkOriginSecretReuse(
+		existing.DiscordBotToken, incoming.DiscordBotToken, "discord_bot_token",
+		existing.DiscordAPIURL, incoming.DiscordAPIURL, "https://discord.com",
+		"更换 Discord API 地址后请重新填写 Bot Token 或清空密钥，不能复用原地址的已隐藏密钥",
+	); err != nil {
+		return Config{}, err
+	}
+
 	out := incoming
 	out.TGToken = mergeBotSecret(existing.TGToken, incoming.TGToken)
 	out.TGProxy = mergeBotSecret(existing.TGProxy, incoming.TGProxy)
@@ -276,7 +377,7 @@ func MergeConfig(existing, incoming Config, clearSecrets []string) Config {
 			out.DiscordBotToken = ""
 		}
 	}
-	return out
+	return out, nil
 }
 
 func ValidateOriginURL(raw string, requireHTTPS bool) (string, error) {
@@ -291,7 +392,7 @@ func ValidateOriginURL(raw string, requireHTTPS bool) (string, error) {
 	u, err := url.Parse(v)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" ||
 		u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") ||
-		strings.ContainsAny(v, " \t\r\n\\") {
+		u.Port() == "0" || strings.ContainsAny(v, " \t\r\n\\") {
 		return "", model.NewError(model.ErrInvalidInput, http.StatusBadRequest, "访问地址必须是 HTTP / HTTPS 域名或 IP，可带端口，不能包含路径、账号或查询参数")
 	}
 	if requireHTTPS && u.Scheme != "https" {

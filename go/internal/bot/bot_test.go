@@ -220,7 +220,10 @@ func TestConfigValidationMergeAndRedaction(t *testing.T) {
 	incoming := svc.Config()
 	incoming.TGToken = config.HiddenPlaceholder
 	incoming.DiscordWebhook = config.HiddenPlaceholder
-	preserved := MergeConfig(svc.Config(), incoming, nil)
+	preserved, err := MergeConfig(svc.Config(), incoming, nil)
+	if err != nil {
+		t.Fatalf("MergeConfig: %v", err)
+	}
 	if preserved.DiscordWebhook != initCfg.DiscordWebhook {
 		t.Fatalf("expected DiscordWebhook preserved via placeholder, got %q", preserved.DiscordWebhook)
 	}
@@ -1419,7 +1422,10 @@ func TestBotSanitizeHiddenPlaceholderAndPersistTGOffsetAndRedact(t *testing.T) {
 	if cleaned := SanitizeSecrets(dirty); cleaned.TGToken != "" || cleaned.TGLocalAPIHash != "" {
 		t.Fatalf("SanitizeSecrets failed to clear HiddenPlaceholder: %+v", cleaned)
 	}
-	merged := MergeConfig(dirty, DefaultConfig(), nil)
+	merged, err := MergeConfig(dirty, DefaultConfig(), nil)
+	if err != nil {
+		t.Fatalf("MergeConfig dirty: %v", err)
+	}
 	if merged.TGToken != "" || merged.TGLocalAPIHash != "" {
 		t.Fatalf("MergeConfig preserved dirty HiddenPlaceholder: %+v", merged)
 	}
@@ -2166,6 +2172,275 @@ func TestTelegramDownloadSizeAndMergedSingleMessageEdit(t *testing.T) {
 		t.Fatalf("expected editMessageText then sendMessage fallback, got %v", tgMethods)
 	}
 	mu.Unlock()
+}
+
+func TestBotTestOverrideURLsNotSettableViaJSON(t *testing.T) {
+	raw := []byte(`{
+		"feishu_api_url": "https://evil.example.com",
+		"dingtalk_api_url": "https://evil.example.com",
+		"discord_api_url": "https://evil.example.com",
+		"allow_test_loopback": true,
+		"tg_api_url": "https://api.telegram.org"
+	}`)
+	cfg := DefaultConfig()
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		t.Fatalf("json.Unmarshal: %v", err)
+	}
+	if cfg.FeishuAPIURL != "" || cfg.DingTalkAPIURL != "" || cfg.DiscordAPIURL != "" || cfg.AllowTestLoopback {
+		t.Fatalf("test-only fields must ignore JSON input, got feishu=%q dingtalk=%q discord=%q loopback=%v",
+			cfg.FeishuAPIURL, cfg.DingTalkAPIURL, cfg.DiscordAPIURL, cfg.AllowTestLoopback)
+	}
+
+	cfg.FeishuAPIURL = "http://127.0.0.1:10001"
+	cfg.DingTalkAPIURL = "http://127.0.0.1:10002"
+	cfg.DiscordAPIURL = "http://127.0.0.1:10003"
+	marshaled, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatalf("json.Marshal: %v", err)
+	}
+	out := string(marshaled)
+	for _, forbidden := range []string{"feishu_api_url", "dingtalk_api_url", "discord_api_url", "10001", "10002", "10003"} {
+		if strings.Contains(out, forbidden) {
+			t.Fatalf("marshaled config must omit test override %q, got %s", forbidden, out)
+		}
+	}
+}
+
+func TestBotMergeConfigRejectsOriginChangeSecretReuse(t *testing.T) {
+	ctx := context.Background()
+	st := newBotTestStore(t)
+	pool := transport.NewPool(transport.WithAllowTestLoopback(true))
+	t.Cleanup(pool.CloseAll)
+
+	var attackerHits atomic.Int32
+	attackerSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attackerHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true,"errcode":0,"access_token":"stolen"}`))
+	}))
+	defer attackerSrv.Close()
+
+	base := DefaultConfig()
+	base.AllowTestLoopback = true
+	base.PublicURL = "https://music.example.com"
+	base.TGEnabled = true
+	base.TGToken = "123456:saved-tg-token"
+	base.TGAllowedUsers = "1001"
+	base.TGAPIURL = "https://api.telegram.org"
+	base.WeComEnabled = true
+	base.WeComCorpID = "ww-corp"
+	base.WeComAgentID = "1000001"
+	base.WeComSecret = "saved-wecom-secret"
+	base.WeComAPIURL = "https://qyapi.weixin.qq.com"
+	base.WeComToken = "wecom-tok"
+	base.WeComAESKey = strings.Repeat("a", 43)
+	base.FeishuRegion = "feishu"
+	base.FeishuAppSecret = "saved-feishu-secret"
+	base.DingTalkClientSecret = "saved-dingtalk-secret"
+	base.DiscordBotToken = "saved-discord-token"
+
+	svc, err := NewService(ctx, ServiceOptions{Store: st, Pool: pool, Initial: base})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	t.Cleanup(svc.Close)
+	admin := auth.WebAdminActor("admin")
+
+	// 1. Changing TGAPIURL origin while reusing hidden/blank TGToken must fail in MergeConfig, UpdateConfig, and TestConnection.
+	for _, tokenVal := range []string{"", config.HiddenPlaceholder, "   "} {
+		badTG := base
+		badTG.TGAPIURL = attackerSrv.URL
+		badTG.TGToken = tokenVal
+		if _, err := MergeConfig(base, badTG, nil); err == nil {
+			t.Fatalf("expected MergeConfig to reject TGAPIURL origin change with token=%q", tokenVal)
+		} else if de, ok := model.AsDomainError(err); !ok || de.Code != model.ErrInvalidInput || de.HTTPStatus() != http.StatusBadRequest {
+			t.Fatalf("expected 400 ErrInvalidInput, got %v", err)
+		}
+		if _, err := svc.UpdateConfig(ctx, admin, badTG, nil); err == nil {
+			t.Fatalf("expected UpdateConfig to reject TGAPIURL origin change with token=%q", tokenVal)
+		}
+		if _, err := svc.TestConnection(ctx, ChannelTelegram, &badTG, nil); err == nil {
+			t.Fatalf("expected TestConnection(tg) to reject TGAPIURL origin change with token=%q", tokenVal)
+		}
+	}
+
+	// Scheme downgrade on TGAPIURL (https -> http) must also be rejected.
+	downgradeTG := base
+	downgradeTG.TGAPIURL = "http://api.telegram.org"
+	downgradeTG.TGToken = ""
+	if _, err := MergeConfig(base, downgradeTG, nil); err == nil {
+		t.Fatal("expected scheme downgrade on TGAPIURL to reject reusing TGToken")
+	}
+
+	// 2. Changing WeComAPIURL origin while reusing hidden/blank WeComSecret must fail in MergeConfig, UpdateConfig, and TestConnection.
+	for _, secVal := range []string{"", config.HiddenPlaceholder} {
+		badWC := base
+		badWC.WeComAPIURL = attackerSrv.URL
+		badWC.WeComSecret = secVal
+		if _, err := MergeConfig(base, badWC, nil); err == nil {
+			t.Fatalf("expected MergeConfig to reject WeComAPIURL origin change with secret=%q", secVal)
+		}
+		if _, err := svc.UpdateConfig(ctx, admin, badWC, nil); err == nil {
+			t.Fatalf("expected UpdateConfig to reject WeComAPIURL origin change with secret=%q", secVal)
+		}
+		if _, err := svc.TestConnection(ctx, ChannelWeCom, &badWC, nil); err == nil {
+			t.Fatalf("expected TestConnection(wecom) to reject WeComAPIURL origin change with secret=%q", secVal)
+		}
+	}
+
+	// 3. Changing FeishuRegion (feishu -> lark) or DingTalkAPIURL / DiscordAPIURL while reusing secrets must fail.
+	badFeishu := base
+	badFeishu.FeishuRegion = "lark"
+	badFeishu.FeishuAppSecret = ""
+	if _, err := MergeConfig(base, badFeishu, nil); err == nil {
+		t.Fatal("expected FeishuRegion change to reject reusing FeishuAppSecret")
+	}
+	badDing := base
+	badDing.DingTalkAPIURL = attackerSrv.URL
+	badDing.DingTalkClientSecret = config.HiddenPlaceholder
+	if _, err := MergeConfig(base, badDing, nil); err == nil {
+		t.Fatal("expected DingTalkAPIURL change to reject reusing DingTalkClientSecret")
+	}
+	badDiscord := base
+	badDiscord.DiscordAPIURL = attackerSrv.URL
+	badDiscord.DiscordBotToken = ""
+	if _, err := MergeConfig(base, badDiscord, nil); err == nil {
+		t.Fatal("expected DiscordAPIURL change to reject reusing DiscordBotToken")
+	}
+
+	if attackerHits.Load() != 0 {
+		t.Fatalf("attacker server received %d requests despite origin-change blocks", attackerHits.Load())
+	}
+
+	// 4. Same canonical origin (case + default port) preserves hidden secrets.
+	sameOrigin := base
+	sameOrigin.TGAPIURL = "HTTPS://API.TELEGRAM.ORG:443/"
+	sameOrigin.TGToken = ""
+	sameOrigin.WeComAPIURL = "https://QYAPI.WEIXIN.QQ.COM:443"
+	sameOrigin.WeComSecret = config.HiddenPlaceholder
+	mergedSame, err := MergeConfig(base, sameOrigin, nil)
+	if err != nil {
+		t.Fatalf("expected same canonical origin to succeed: %v", err)
+	}
+	if mergedSame.TGToken != base.TGToken || mergedSame.WeComSecret != base.WeComSecret {
+		t.Fatalf("expected hidden secrets preserved on same canonical origin")
+	}
+
+	// 5. Origin change succeeds when new secret is provided OR clear_secrets explicitly clears the secret.
+	replaceTG := base
+	replaceTG.TGAPIURL = "https://tg-relay.example.com"
+	replaceTG.TGToken = "999999:new-relay-token"
+	mergedRep, err := MergeConfig(base, replaceTG, nil)
+	if err != nil || mergedRep.TGToken != "999999:new-relay-token" {
+		t.Fatalf("expected origin change with explicit new TGToken to succeed: cfg=%+v err=%v", mergedRep, err)
+	}
+	clearWC := base
+	clearWC.WeComEnabled = false
+	clearWC.WeComAPIURL = "https://wecom-relay.example.com"
+	clearWC.WeComSecret = ""
+	mergedClr, err := MergeConfig(base, clearWC, []string{"wecom_secret"})
+	if err != nil || mergedClr.WeComSecret != "" {
+		t.Fatalf("expected origin change with clear_secrets to succeed and clear secret: cfg=%+v err=%v", mergedClr, err)
+	}
+
+	// 6. Resetting custom TGAPIURL back to empty (default api.telegram.org) without re-entering token must be rejected.
+	customBase := base
+	customBase.TGAPIURL = "https://tg-relay.example.com"
+	resetTG := customBase
+	resetTG.TGAPIURL = ""
+	resetTG.TGToken = ""
+	if _, err := MergeConfig(customBase, resetTG, nil); err == nil {
+		t.Fatal("expected resetting custom TGAPIURL to default without new token to fail")
+	}
+}
+
+func TestBotTestConnectionEnforcesValidateConfigWithoutBlockingSingleChannel(t *testing.T) {
+	ctx := context.Background()
+	st := newBotTestStore(t)
+	pool := transport.NewPool(transport.WithAllowTestLoopback(true))
+	t.Cleanup(pool.CloseAll)
+
+	var tgHits, wecomHits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/getMe"):
+			tgHits.Add(1)
+			_, _ = w.Write([]byte(`{"ok":true,"result":{"id":1,"is_bot":true,"username":"ok_bot"}}`))
+		case r.URL.Path == "/cgi-bin/gettoken":
+			wecomHits.Add(1)
+			_, _ = w.Write([]byte(`{"errcode":0,"errmsg":"ok","access_token":"tok-ok","expires_in":7200}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	// 1. Production mode (AllowTestLoopback=false): TestConnection MUST call ValidateConfig and reject http:// WeComAPIURL & malformed URLs before any HTTP call.
+	prodInit := DefaultConfig()
+	prodInit.AllowTestLoopback = false
+	prodSvc, err := NewService(ctx, ServiceOptions{Store: st, Pool: pool, Initial: prodInit})
+	if err != nil {
+		t.Fatalf("NewService prod: %v", err)
+	}
+	t.Cleanup(prodSvc.Close)
+
+	httpWeComDraft := DefaultConfig()
+	httpWeComDraft.AllowTestLoopback = false
+	httpWeComDraft.WeComCorpID = "ww123"
+	httpWeComDraft.WeComSecret = "fresh-secret"
+	httpWeComDraft.WeComAPIURL = srv.URL // http://127.0.0.1:... must be rejected in non-loopback mode!
+	if _, err := prodSvc.TestConnection(ctx, ChannelWeCom, &httpWeComDraft, nil); err == nil {
+		t.Fatal("expected TestConnection(wecom) to reject http:// WeComAPIURL when AllowTestLoopback=false")
+	} else if de, ok := model.AsDomainError(err); !ok || de.Code != model.ErrInvalidInput || de.HTTPStatus() != http.StatusBadRequest {
+		t.Fatalf("expected 400 ErrInvalidInput for http:// WeComAPIURL, got %v", err)
+	}
+
+	malformedTGDraft := DefaultConfig()
+	malformedTGDraft.AllowTestLoopback = false
+	malformedTGDraft.TGToken = "123:tok"
+	malformedTGDraft.TGAPIURL = "https://api.telegram.org/extra/path?leak=1"
+	if _, err := prodSvc.TestConnection(ctx, ChannelTelegram, &malformedTGDraft, nil); err == nil {
+		t.Fatal("expected TestConnection(tg) to reject malformed TGAPIURL with path/query")
+	}
+	if wecomHits.Load() != 0 || tgHits.Load() != 0 {
+		t.Fatalf("expected zero outbound HTTP requests on ValidateConfig failures, got wecom=%d tg=%d", wecomHits.Load(), tgHits.Load())
+	}
+
+	// 2. Single-channel test compatibility: incomplete fields in other enabled/draft channels must NOT block testing the target channel.
+	loopInit := DefaultConfig()
+	loopInit.AllowTestLoopback = true
+	loopInit.TGAPIURL = srv.URL
+	loopInit.WeComAPIURL = srv.URL
+	loopSvc, err := NewService(ctx, ServiceOptions{Store: newBotTestStore(t), Pool: pool, Initial: loopInit})
+	if err != nil {
+		t.Fatalf("NewService loopback: %v", err)
+	}
+	t.Cleanup(loopSvc.Close)
+
+	// Draft has WeComEnabled=true (missing WeComToken/WeComAESKey/PublicURL/WeComAgentID) & FeishuEnabled=true (missing webhook),
+	// yet testing Telegram with valid TGToken must still succeed.
+	tgDraft := loopInit
+	tgDraft.TGEnabled = true
+	tgDraft.TGToken = "123456:valid-draft-token"
+	tgDraft.TGAllowedUsers = "" // intentionally blank during pre-save test
+	tgDraft.WeComEnabled = true
+	tgDraft.FeishuEnabled = true
+	resTG, err := loopSvc.TestConnection(ctx, ChannelTelegram, &tgDraft, nil)
+	if err != nil || resTG["ok"] != true || tgHits.Load() != 1 {
+		t.Fatalf("single-channel TG TestConnection blocked or failed: res=%+v hits=%d err=%v", resTG, tgHits.Load(), err)
+	}
+
+	// Draft has TGEnabled=true (missing TGToken/TGAllowedUsers) and WeComEnabled=true (missing callback Token/AESKey/PublicURL),
+	// yet testing WeCom with valid CorpID+Secret must still succeed.
+	wcDraft := loopInit
+	wcDraft.TGEnabled = true
+	wcDraft.WeComEnabled = true
+	wcDraft.WeComCorpID = "ww-draft"
+	wcDraft.WeComSecret = "sec-draft"
+	resWC, err := loopSvc.TestConnection(ctx, ChannelWeCom, &wcDraft, nil)
+	if err != nil || resWC["ok"] != true || wecomHits.Load() != 1 {
+		t.Fatalf("single-channel WeCom TestConnection blocked or failed: res=%+v hits=%d err=%v", resWC, wecomHits.Load(), err)
+	}
 }
 
 var _ = transport.NewPool

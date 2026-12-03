@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/agonie0v0/melokeep/internal/app"
+	"github.com/agonie0v0/melokeep/internal/auth"
 	"github.com/agonie0v0/melokeep/internal/bot"
 	"github.com/agonie0v0/melokeep/internal/legacyimport"
 	"github.com/agonie0v0/melokeep/internal/model"
@@ -574,8 +575,16 @@ func TestE2EClosedLoop(t *testing.T) {
 		"feishu_verification_token": "verify_tok",
 		"feishu_encrypt_key":        "enc_key_test",
 		"feishu_region":             "feishu",
-		"feishu_api_url":            extSrv.URL,
+		"feishu_api_url":            extSrv.URL, // Must be ignored by JSON unmarshaling (json:"-")
 	}, true, http.StatusOK, nil)
+	if got := a.Bot.Config().FeishuAPIURL; got != "" {
+		t.Fatalf("expected feishu_api_url ignored by JSON API, got %q", got)
+	}
+	botCfg := a.Bot.Config()
+	botCfg.FeishuAPIURL = extSrv.URL
+	if _, err := a.Bot.UpdateConfig(ctx, auth.WebAdminActor("admin"), botCfg, nil); err != nil {
+		t.Fatalf("set test FeishuAPIURL via struct field: %v", err)
+	}
 
 	ts := fmt.Sprintf("%d", time.Now().Unix())
 	nonce := "nonce123"
