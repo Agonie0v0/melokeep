@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/agonie0v0/melokeep/internal/auth"
 	"github.com/agonie0v0/melokeep/internal/model"
@@ -615,5 +616,72 @@ func TestPlaybackProgressCoverSanitization(t *testing.T) {
 	}
 	if item := out2["item"].(map[string]any); item["cover"] != "/api/files/cover?path=asset%3Acov-1&v=99" {
 		t.Fatalf("expected existing sanitized cover preserved, got %v", item["cover"])
+	}
+}
+
+func TestPlaybackProgressHTTPFastClockClampAndZeroTimestampProtection(t *testing.T) {
+	srv, _, _ := newTestServer(t, nil)
+
+	nowMS := time.Now().UTC().UnixMilli()
+	farFutureMS := nowMS + 24*time.Hour.Milliseconds()
+
+	// 1. Fast-clock client (+24h) is clamped to server time and does not permanently block normal clients.
+	code, fastOut, _ := putProgressRaw(t, srv, map[string]any{
+		"track_id":          "navidrome-clock-1",
+		"title":             "Clock Test",
+		"position_ms":       30000,
+		"duration_ms":       300000,
+		"client_updated_at": farFutureMS,
+	})
+	if code != http.StatusOK || fastOut["ignored"] != false {
+		t.Fatalf("fast-clock PUT failed: code=%d body=%v", code, fastOut)
+	}
+	fastItem := fastOut["item"].(map[string]any)
+	clampedTS := int64(fastItem["client_updated_at"].(float64))
+	serverUpdatedTS := int64(fastItem["updated_at"].(float64))
+	if clampedTS != serverUpdatedTS {
+		t.Fatalf("expected far-future client_updated_at clamped to server updated_at (%d), got %d", serverUpdatedTS, clampedTS)
+	}
+
+	// 2. Normal-clock client writing immediately afterwards succeeds.
+	normalTS := time.Now().UTC().UnixMilli() + 1000
+	code, normalOut, _ := putProgressRaw(t, srv, map[string]any{
+		"track_id":          "navidrome-clock-1",
+		"position_ms":       55000,
+		"duration_ms":       300000,
+		"client_updated_at": normalTS,
+	})
+	if code != http.StatusOK || normalOut["ignored"] != false {
+		t.Fatalf("normal-clock PUT after fast-clock PUT should succeed: code=%d body=%v", code, normalOut)
+	}
+	if normalOut["item"].(map[string]any)["position_ms"] != float64(55000) {
+		t.Fatalf("expected position_ms=55000, got %v", normalOut["item"])
+	}
+
+	// 3. Explicit client_updated_at=0 MUST NOT bypass stale protection.
+	code, zeroOut, _ := putProgressRaw(t, srv, map[string]any{
+		"track_id":          "navidrome-clock-1",
+		"position_ms":       5000,
+		"duration_ms":       300000,
+		"client_updated_at": 0,
+	})
+	if code != http.StatusOK || zeroOut["ignored"] != true {
+		t.Fatalf("expected client_updated_at=0 ignored, got code=%d body=%v", code, zeroOut)
+	}
+	if zeroOut["item"].(map[string]any)["position_ms"] != float64(55000) {
+		t.Fatalf("client_updated_at=0 mutated position_ms: %v", zeroOut["item"])
+	}
+
+	// 4. Omitting client_updated_at MUST also NOT bypass stale protection.
+	code, omittedOut, _ := putProgressRaw(t, srv, map[string]any{
+		"track_id":    "navidrome-clock-1",
+		"position_ms": 8000,
+		"duration_ms": 300000,
+	})
+	if code != http.StatusOK || omittedOut["ignored"] != true {
+		t.Fatalf("expected omitted client_updated_at ignored, got code=%d body=%v", code, omittedOut)
+	}
+	if omittedOut["item"].(map[string]any)["position_ms"] != float64(55000) {
+		t.Fatalf("omitted client_updated_at mutated position_ms: %v", omittedOut["item"])
 	}
 }

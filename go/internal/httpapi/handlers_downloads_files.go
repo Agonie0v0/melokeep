@@ -799,6 +799,8 @@ func (s *Server) handleLocalCover(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		w.Header().Set("Content-Type", mime)
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Content-Security-Policy", "default-src 'none'")
 		w.Header().Set("Content-Length", strconv.Itoa(len(data)))
 		w.WriteHeader(http.StatusOK)
 		if r.Method != http.MethodHead {
@@ -807,7 +809,13 @@ func (s *Server) handleLocalCover(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if raw, mime, ok := media.FindSidecarCover(vp.AbsPath); ok {
+		if mime != "image/jpeg" && mime != "image/png" && mime != "image/webp" {
+			writeError(w, http.StatusUnsupportedMediaType, "不支持该封面格式")
+			return
+		}
 		w.Header().Set("Content-Type", mime)
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Content-Security-Policy", "default-src 'none'")
 		w.Header().Set("Content-Length", strconv.Itoa(len(raw)))
 		w.WriteHeader(http.StatusOK)
 		if r.Method != http.MethodHead {
@@ -964,7 +972,8 @@ func (s *Server) resolveLegacyDirRel(rawDir, rawRel string) (files.ValidatedPath
 	}
 	var matched *files.Root
 	for _, root := range s.deps.Files.Roots() {
-		if filepath.Clean(root.CanonicalPath) == filepath.Clean(cleanDir) {
+		if filepath.Clean(root.CanonicalPath) == filepath.Clean(cleanDir) ||
+			(root.CaseMode == "insensitive" && strings.EqualFold(filepath.Clean(root.CanonicalPath), filepath.Clean(cleanDir))) {
 			rCopy := root
 			matched = &rCopy
 			break
@@ -992,13 +1001,28 @@ func (s *Server) handleLegacyDeleteFile(w http.ResponseWriter, r *http.Request) 
 		writeDomainError(w, err)
 		return
 	}
+	assetID := ""
+	var expectedRev int64
+	if s.deps.Store != nil {
+		caseMode := s.effectiveRootCaseMode(r.Context(), vp.Root)
+		pathKey := files.ComputePathKey(caseMode, vp.RelPath)
+		if asset, ok, aErr := s.deps.Store.GetAssetByRootAndPathKey(r.Context(), vp.Root.ID, pathKey); aErr == nil && ok && asset.Status != "deleted" {
+			assetID = asset.ID
+			expectedRev = asset.Revision
+		}
+	}
 	if _, opErr := s.deps.Files.Execute(r.Context(), files.OperationRequest{
-		Kind:       "delete",
-		SourcePath: vp.AbsPath,
+		Kind:             "delete",
+		AssetID:          assetID,
+		ExpectedRevision: expectedRev,
+		SourcePath:       vp.AbsPath,
 	}); opErr != nil {
 		writeDomainError(w, opErr)
 		return
 	}
-	s.deps.Logs.Push("info", "已删除文件: "+vp.Name, "system", "")
+	if assetID != "" {
+		s.cleanupDeletedAssetRefs(r.Context(), []string{assetID})
+	}
+	s.pushLog("info", "已删除文件: "+vp.Name, "system", "")
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }

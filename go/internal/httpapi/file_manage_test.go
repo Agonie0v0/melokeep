@@ -41,10 +41,15 @@ func TestFolderManagementMkdirRenameMoveAndBatchDelete(t *testing.T) {
 	}
 
 	rootID := "root-1"
-	_, caseMode, err := files.ProbeCapabilities(musicRoot)
+	regRoot, rootRec, err := files.RegisterRoot(musicRoot, rootID)
 	if err != nil {
-		t.Fatalf("probe capabilities: %v", err)
+		t.Fatalf("register root: %v", err)
 	}
+	if err := st.UpsertRoot(ctx, rootRec); err != nil {
+		t.Fatalf("upsert root: %v", err)
+	}
+	srv.deps.Files.UpdateRoots([]files.Root{regRoot})
+	caseMode := regRoot.CaseMode
 	a1, err := st.UpsertAsset(ctx, store.AssetRecord{
 		RootID: rootID, RelPath: "Singer/Album/song1.wav",
 		PathKey: files.ComputePathKey(caseMode, "Singer/Album/song1.wav"),
@@ -505,5 +510,214 @@ func TestStoreCountActiveAssetsAndDisableEmptyRemovedRootPolicy(t *testing.T) {
 	}
 	if out.RootsScanned != 2 || len(out.UnhealthyRoots) != 1 || !strings.Contains(out.UnhealthyRoots[0], offlineWithTrackPath) {
 		t.Fatalf("expected disabled empty root skipped and only offlineWithTrackPath flagged, got %+v", out)
+	}
+}
+
+func TestCaseInsensitiveMoveBlocksNestedCaseVariantAndBatchDeleteDeduplicates(t *testing.T) {
+	srv, st, musicRoot := newTestServer(t, nil)
+	ctx := context.Background()
+
+	// Explicitly configure root-1 as case-insensitive in both store and coordinator.
+	if err := st.UpsertRoot(ctx, store.RootRecord{
+		ID:            "root-1",
+		CanonicalPath: musicRoot,
+		PathCaseMode:  "insensitive",
+		Enabled:       true,
+		Healthy:       true,
+	}); err != nil {
+		t.Fatalf("UpsertRoot: %v", err)
+	}
+	srv.deps.Files.UpdateRoots([]files.Root{{
+		ID:            "root-1",
+		CanonicalPath: musicRoot,
+		CaseMode:      "insensitive",
+	}})
+
+	jazzSubDir := filepath.Join(musicRoot, "Jazz", "sub")
+	if err := os.MkdirAll(jazzSubDir, 0o755); err != nil {
+		t.Fatalf("mkdir Jazz/sub: %v", err)
+	}
+	songPath := filepath.Join(jazzSubDir, "blue.wav")
+	if err := os.WriteFile(songPath, []byte("RIFF-jazz"), 0o644); err != nil {
+		t.Fatalf("write blue.wav: %v", err)
+	}
+	aJazz, err := st.UpsertAsset(ctx, store.AssetRecord{
+		RootID:   "root-1",
+		RelPath:  "Jazz/sub/blue.wav",
+		PathKey:  files.ComputePathKey("insensitive", "Jazz/sub/blue.wav"),
+		Folder:   "Jazz/sub",
+		Name:     "blue.wav",
+		Status:   "active",
+		Editable: true,
+		Size:     9,
+		Title:    "Blue Note",
+	}, 0, true)
+	if err != nil {
+		t.Fatalf("UpsertAsset: %v", err)
+	}
+	if _, _, err := st.UpsertPlaybackProgress(ctx, store.PlaybackProgressRecord{
+		TrackKey:        "asset:" + aJazz.ID,
+		RawTrackID:      "asset:" + aJazz.ID,
+		Source:          "local",
+		SourceID:        aJazz.ID,
+		Title:           "Blue Note",
+		PositionMS:      30000,
+		DurationMS:      180000,
+		ClientUpdatedAt: 1000,
+		UpdatedAt:       1000,
+	}); err != nil {
+		t.Fatalf("UpsertPlaybackProgress: %v", err)
+	}
+
+	postJSON := func(path string, body any) *httptest.ResponseRecorder {
+		raw, _ := json.Marshal(body)
+		req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(raw))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-MeloKeep-Request", "1")
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. Moving "Jazz" into "jazz/sub" must be blocked on a case-insensitive root.
+	recSub := postJSON("/api/files/move", map[string]any{
+		"folders":       []map[string]string{{"root": musicRoot, "folder": "Jazz"}},
+		"target_root":   musicRoot,
+		"target_folder": "jazz/sub",
+	})
+	if recSub.Code != http.StatusConflict || !strings.Contains(recSub.Body.String(), "不能移动到自身或子目录中") {
+		t.Fatalf("expected 409 self/descendant rejection for Jazz -> jazz/sub, got %d %s", recSub.Code, recSub.Body.String())
+	}
+
+	// 2. Moving "Jazz" into "jazz" (self with different casing) must also be blocked.
+	recSelf := postJSON("/api/files/move", map[string]any{
+		"folders":       []map[string]string{{"root": musicRoot, "folder": "Jazz"}},
+		"target_root":   musicRoot,
+		"target_folder": "jazz",
+	})
+	if recSelf.Code != http.StatusConflict || !strings.Contains(recSelf.Body.String(), "不能移动到自身或子目录中") {
+		t.Fatalf("expected 409 self rejection for Jazz -> jazz, got %d %s", recSelf.Code, recSelf.Body.String())
+	}
+
+	// 3. Batch delete with child ("jazz/sub") listed before parent ("Jazz") must deduplicate and clean playback_progress.
+	recDel := postJSON("/api/files/batch-delete", map[string]any{
+		"folders": []map[string]string{
+			{"root": musicRoot, "folder": "jazz/sub"},
+			{"root": musicRoot, "folder": "Jazz"},
+		},
+	})
+	if recDel.Code != http.StatusOK {
+		t.Fatalf("expected 200 batch delete deduplicated folders, got %d %s", recDel.Code, recDel.Body.String())
+	}
+	var delOut struct {
+		DeletedFolders int      `json:"deleted_folders"`
+		Failed         []string `json:"failed"`
+	}
+	if err := json.Unmarshal(recDel.Body.Bytes(), &delOut); err != nil {
+		t.Fatalf("decode batch-delete response: %v", err)
+	}
+	if delOut.DeletedFolders != 1 || len(delOut.Failed) != 0 {
+		t.Fatalf("expected deduplicated deleted_folders=1 failed=[], got %+v", delOut)
+	}
+	if gotA, ok, _ := st.GetAsset(ctx, aJazz.ID); !ok || gotA.Status != "deleted" {
+		t.Fatalf("expected aJazz soft-deleted, got ok=%v status=%q", ok, gotA.Status)
+	}
+	if _, found, err := st.GetPlaybackProgress(ctx, "asset:"+aJazz.ID); err != nil || found {
+		t.Fatalf("expected playback_progress cleaned after folder delete, found=%v err=%v", found, err)
+	}
+}
+
+func TestCaseSensitiveFolderDeletePreservesSiblingCaseAndAvoidsOverLocking(t *testing.T) {
+	srv, st, musicRoot := newTestServer(t, nil)
+	ctx := context.Background()
+
+	if err := st.UpsertRoot(ctx, store.RootRecord{
+		ID:            "root-1",
+		CanonicalPath: musicRoot,
+		PathCaseMode:  "sensitive",
+		Enabled:       true,
+		Healthy:       true,
+	}); err != nil {
+		t.Fatalf("UpsertRoot: %v", err)
+	}
+	srv.deps.Files.UpdateRoots([]files.Root{{
+		ID:            "root-1",
+		CanonicalPath: musicRoot,
+		CaseMode:      "sensitive",
+	}})
+
+	// Seed ghost assets under "Rock" and "rock" (no disk dirs required, deterministic on Windows & Linux).
+	aRock, err := st.UpsertAsset(ctx, store.AssetRecord{
+		ID:       "asset-rock-upper",
+		RootID:   "root-1",
+		RelPath:  "Rock/track1.wav",
+		PathKey:  "Rock/track1.wav",
+		Folder:   "Rock",
+		Name:     "track1.wav",
+		Status:   "active",
+		Editable: true,
+	}, 0, true)
+	if err != nil {
+		t.Fatalf("UpsertAsset Rock: %v", err)
+	}
+	aLowerRock, err := st.UpsertAsset(ctx, store.AssetRecord{
+		ID:       "asset-rock-lower",
+		RootID:   "root-1",
+		RelPath:  "rock/track2.wav",
+		PathKey:  "rock/track2.wav",
+		Folder:   "rock",
+		Name:     "track2.wav",
+		Status:   "active",
+		Editable: true,
+	}, 0, true)
+	if err != nil {
+		t.Fatalf("UpsertAsset rock: %v", err)
+	}
+	for _, id := range []string{aRock.ID, aLowerRock.ID} {
+		if _, _, err := st.UpsertPlaybackProgress(ctx, store.PlaybackProgressRecord{
+			TrackKey:        "asset:" + id,
+			RawTrackID:      "asset:" + id,
+			Source:          "local",
+			SourceID:        id,
+			PositionMS:      45000,
+			DurationMS:      180000,
+			ClientUpdatedAt: 2000,
+			UpdatedAt:       2000,
+		}); err != nil {
+			t.Fatalf("UpsertPlaybackProgress(%s): %v", id, err)
+		}
+	}
+
+	// Hold a read lock on sibling "rock" asset; deleting "Rock" must NOT attempt to lock or block on "rock".
+	releaseSiblingLock, err := srv.deps.Files.Locks().AcquireRead(aLowerRock.ID)
+	if err != nil {
+		t.Fatalf("AcquireRead sibling: %v", err)
+	}
+	defer releaseSiblingLock()
+
+	raw, _ := json.Marshal(map[string]any{
+		"folders": []map[string]string{{"root": musicRoot, "folder": "Rock"}},
+	})
+	req := httptest.NewRequest(http.MethodPost, "/api/files/batch-delete", bytes.NewReader(raw))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-MeloKeep-Request", "1")
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 deleting Rock on sensitive root, got %d %s", rec.Code, rec.Body.String())
+	}
+
+	if got, ok, _ := st.GetAsset(ctx, aRock.ID); !ok || got.Status != "deleted" {
+		t.Fatalf("expected Rock asset deleted, got ok=%v status=%q", ok, got.Status)
+	}
+	if _, found, err := st.GetPlaybackProgress(ctx, "asset:"+aRock.ID); err != nil || found {
+		t.Fatalf("expected Rock playback_progress deleted, found=%v err=%v", found, err)
+	}
+
+	if got, ok, _ := st.GetAsset(ctx, aLowerRock.ID); !ok || got.Status != "active" {
+		t.Fatalf("expected sibling rock asset preserved active, got ok=%v status=%q", ok, got.Status)
+	}
+	if _, found, err := st.GetPlaybackProgress(ctx, "asset:"+aLowerRock.ID); err != nil || !found {
+		t.Fatalf("expected sibling rock playback_progress preserved, found=%v err=%v", found, err)
 	}
 }

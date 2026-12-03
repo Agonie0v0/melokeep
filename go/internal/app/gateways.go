@@ -865,7 +865,11 @@ func (n *navidromeGatewayAdapter) DeleteSong(ctx context.Context, ident, revisio
 	var assetID string
 	var expectedRev int64
 	if n.app != nil && n.app.Store != nil {
-		pathKey := files.ComputePathKey(plan.target.Root.CaseMode, plan.target.RelPath)
+		caseMode := plan.target.Root.CaseMode
+		if rootRec, rOK, rErr := n.app.Store.GetRoot(ctx, plan.target.Root.ID); rErr == nil && rOK && rootRec.PathCaseMode != "" {
+			caseMode = rootRec.PathCaseMode
+		}
+		pathKey := files.ComputePathKey(caseMode, plan.target.RelPath)
 		if asset, ok, aErr := n.app.Store.GetAssetByRootAndPathKey(ctx, plan.target.Root.ID, pathKey); aErr == nil && ok {
 			assetID = asset.ID
 			expectedRev = asset.Revision
@@ -879,17 +883,51 @@ func (n *navidromeGatewayAdapter) DeleteSong(ctx context.Context, ident, revisio
 	}); err != nil {
 		return nil, err
 	}
-	trackIDs := []string{"navidrome-" + ident}
+	navID := strings.TrimSpace(plan.song.ID)
+	if navID == "" {
+		navID = strings.TrimSpace(ident)
+		navID = strings.TrimPrefix(navID, "navidrome:")
+		navID = strings.TrimPrefix(navID, "navidrome-")
+	}
+	trackIDs := []string{"navidrome-" + navID}
 	if assetID != "" {
 		trackIDs = append(trackIDs, "asset:"+assetID, "local-"+assetID)
-		if n.app != nil && n.app.Store != nil {
-			_ = n.app.Store.DeleteDurableRecord(ctx, "favorite", "local-"+assetID)
-			_ = n.app.Store.DeleteDurableRecord(ctx, "track_dto", "local-"+assetID)
-		}
 	}
 	if n.app != nil && n.app.Store != nil {
-		_ = n.app.Store.DeleteDurableRecord(ctx, "favorite", "navidrome-"+ident)
-		_ = n.app.Store.DeleteDurableRecord(ctx, "track_dto", "navidrome-"+ident)
+		refIDs := append(append([]string(nil), trackIDs...), "navidrome:"+navID)
+		idSet := make(map[string]bool, len(refIDs))
+		for _, tid := range refIDs {
+			if tid == "" || idSet[tid] {
+				continue
+			}
+			idSet[tid] = true
+			_ = n.app.Store.DeleteDurableRecord(ctx, "favorite", tid)
+			_ = n.app.Store.DeleteDurableRecord(ctx, "track_dto", tid)
+		}
+		_, _ = n.app.Store.DeletePlaybackProgress(ctx, "navidrome:"+navID)
+		if assetID != "" {
+			_, _ = n.app.Store.DeletePlaybackProgress(ctx, "asset:"+assetID)
+		}
+		if rec, ok, gErr := n.app.Store.GetDurableRecord(ctx, "playlist", "main"); gErr == nil && ok {
+			var list []model.TrackDTO
+			if json.Unmarshal([]byte(rec.BodyJSON), &list) == nil {
+				filtered := make([]model.TrackDTO, 0, len(list))
+				changed := false
+				for _, item := range list {
+					if idSet[item.ID] {
+						changed = true
+						continue
+					}
+					filtered = append(filtered, item)
+				}
+				if changed {
+					if raw, mErr := json.Marshal(filtered); mErr == nil {
+						_, _ = n.app.Store.PutDurableRecord(ctx, "playlist", "main", string(raw), rec.Revision)
+					}
+				}
+			}
+		}
+		_ = n.app.Store.RemoveCollectionRefs(ctx, refIDs)
 	}
 	res := map[string]any{
 		"deleted":   true,

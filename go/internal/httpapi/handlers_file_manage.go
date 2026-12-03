@@ -83,16 +83,63 @@ func mergeLibraryFolders(indexed, disk []model.LibraryFolderDTO) []model.Library
 	return out
 }
 
+func (s *Server) effectiveRootCaseMode(ctx context.Context, root files.Root) string {
+	if root.CaseMode == "sensitive" || root.CaseMode == "insensitive" {
+		return root.CaseMode
+	}
+	if s.deps.Store != nil && strings.TrimSpace(root.ID) != "" {
+		if rec, ok, err := s.deps.Store.GetRoot(ctx, root.ID); err == nil && ok {
+			if rec.PathCaseMode == "sensitive" || rec.PathCaseMode == "insensitive" {
+				return rec.PathCaseMode
+			}
+		}
+	}
+	return "sensitive"
+}
+
+func folderRelKey(caseMode, relPath string) string {
+	clean := strings.Trim(strings.TrimSpace(filepath.ToSlash(relPath)), "/")
+	if clean == "." {
+		return ""
+	}
+	if caseMode == "insensitive" {
+		return strings.ToLower(clean)
+	}
+	return clean
+}
+
+func isSameOrDescendantFolder(caseMode, candidateRel, ancestorRel string) bool {
+	candKey := folderRelKey(caseMode, candidateRel)
+	ancKey := folderRelKey(caseMode, ancestorRel)
+	if ancKey == "" {
+		return candKey == ""
+	}
+	return candKey == ancKey || strings.HasPrefix(candKey, ancKey+"/")
+}
+
+func isSameAbsPath(caseMode, a, b string) bool {
+	ca, cb := filepath.Clean(a), filepath.Clean(b)
+	if ca == cb {
+		return true
+	}
+	return caseMode == "insensitive" && strings.EqualFold(ca, cb)
+}
+
 func (s *Server) cleanupDeletedAssetRefs(ctx context.Context, assetIDs []string) []string {
 	if len(assetIDs) == 0 {
 		return []string{}
 	}
+	seenAssets := make(map[string]bool, len(assetIDs))
 	idSet := make(map[string]bool, len(assetIDs)*2)
 	trackIDs := make([]string, 0, len(assetIDs)*2)
 	for _, assetID := range assetIDs {
 		assetID = strings.TrimSpace(assetID)
-		if assetID == "" {
+		if assetID == "" || seenAssets[assetID] {
 			continue
+		}
+		seenAssets[assetID] = true
+		if s.deps.Store != nil {
+			_, _ = s.deps.Store.DeletePlaybackProgress(ctx, "asset:"+assetID)
 		}
 		for _, tid := range []string{"local-" + assetID, "asset:" + assetID} {
 			if !idSet[tid] {
@@ -345,7 +392,7 @@ func (s *Server) handleMoveLibraryItems(w http.ResponseWriter, r *http.Request) 
 			continue
 		}
 		dstPath := filepath.Join(targetAbs, vp.Name)
-		if filepath.Clean(dstPath) == filepath.Clean(vp.AbsPath) {
+		if vp.Root.ID == targetRoot.ID && isSameAbsPath(s.effectiveRootCaseMode(r.Context(), vp.Root), dstPath, vp.AbsPath) {
 			continue
 		}
 		ext := strings.ToLower(filepath.Ext(vp.Name))
@@ -394,7 +441,8 @@ func (s *Server) handleMoveLibraryItems(w http.ResponseWriter, r *http.Request) 
 			failures = append(failures, err.Error())
 			continue
 		}
-		if src.Root.ID == targetRoot.ID && (cleanTargetFolder == src.RelPath || strings.HasPrefix(cleanTargetFolder, src.RelPath+"/")) {
+		srcCaseMode := s.effectiveRootCaseMode(r.Context(), src.Root)
+		if src.Root.ID == targetRoot.ID && isSameOrDescendantFolder(srcCaseMode, cleanTargetFolder, src.RelPath) {
 			failures = append(failures, src.RelPath+"：不能移动到自身或子目录中")
 			continue
 		}
@@ -402,7 +450,7 @@ func (s *Server) handleMoveLibraryItems(w http.ResponseWriter, r *http.Request) 
 		if cleanTargetFolder != "" {
 			nextFolder = cleanTargetFolder + "/" + src.Name
 		}
-		if src.Root.ID == targetRoot.ID && nextFolder == src.RelPath {
+		if src.Root.ID == targetRoot.ID && folderRelKey(srcCaseMode, nextFolder) == folderRelKey(srcCaseMode, src.RelPath) {
 			continue
 		}
 		dst, err := files.ValidateFolderPath(roots, targetRoot.CanonicalPath, nextFolder, false)
@@ -490,13 +538,18 @@ func (s *Server) handleBatchDeleteLibraryItems(w http.ResponseWriter, r *http.Re
 		folderTargets = append(folderTargets, resolvedFolder{vp: vp})
 	}
 	sort.Slice(folderTargets, func(i, j int) bool {
+		di := strings.Count(folderTargets[i].vp.RelPath, "/")
+		dj := strings.Count(folderTargets[j].vp.RelPath, "/")
+		if di != dj {
+			return di < dj
+		}
 		return len(folderTargets[i].vp.AbsPath) < len(folderTargets[j].vp.AbsPath)
 	})
 	var prunedFolders []resolvedFolder
 	for _, cand := range folderTargets {
 		covered := false
 		for _, kept := range prunedFolders {
-			if cand.vp.Root.ID == kept.vp.Root.ID && (cand.vp.RelPath == kept.vp.RelPath || strings.HasPrefix(cand.vp.RelPath, kept.vp.RelPath+"/")) {
+			if cand.vp.Root.ID == kept.vp.Root.ID && isSameOrDescendantFolder(s.effectiveRootCaseMode(r.Context(), kept.vp.Root), cand.vp.RelPath, kept.vp.RelPath) {
 				covered = true
 				break
 			}

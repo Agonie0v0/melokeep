@@ -15,7 +15,24 @@ import (
 const (
 	defaultPlaybackProgressListLimit = 50
 	maxPlaybackProgressListLimit     = 200
+	// MaxPlaybackProgressClockSkewMS is the maximum forward clock skew allowed
+	// for client_updated_at relative to the server clock before clamping.
+	MaxPlaybackProgressClockSkewMS = int64(60_000)
 )
+
+// ClampPlaybackProgressClientUpdatedAt bounds a client-reported timestamp against
+// the server clock so a fast-clock device cannot permanently block other devices.
+// Negative values are normalized to 0; values more than MaxPlaybackProgressClockSkewMS
+// ahead of serverNowMS are clamped to serverNowMS.
+func ClampPlaybackProgressClientUpdatedAt(clientUpdatedAt, serverNowMS int64) int64 {
+	if clientUpdatedAt <= 0 {
+		return 0
+	}
+	if serverNowMS > 0 && clientUpdatedAt > serverNowMS && clientUpdatedAt-serverNowMS > MaxPlaybackProgressClockSkewMS {
+		return serverNowMS
+	}
+	return clientUpdatedAt
+}
 
 // PlaybackProgressRecord represents a persisted playback progress row in SQLite.
 type PlaybackProgressRecord struct {
@@ -121,14 +138,12 @@ func (s *Store) UpsertPlaybackProgress(ctx context.Context, rec PlaybackProgress
 	rec.Artist = strings.TrimSpace(rec.Artist)
 	rec.Album = strings.TrimSpace(rec.Album)
 	rec.Cover = strings.TrimSpace(rec.Cover)
-	if rec.ClientUpdatedAt < 0 {
-		rec.ClientUpdatedAt = 0
-	}
 	now := rec.UpdatedAt
 	if now <= 0 {
 		now = time.Now().UTC().UnixMilli()
 	}
 	rec.UpdatedAt = now
+	rec.ClientUpdatedAt = ClampPlaybackProgressClientUpdatedAt(rec.ClientUpdatedAt, now)
 
 	var out PlaybackProgressRecord
 	var ignored bool
@@ -144,10 +159,24 @@ func (s *Store) UpsertPlaybackProgress(ctx context.Context, rec PlaybackProgress
 			return err
 		}
 
-		if hasExisting && existing.ClientUpdatedAt > 0 && rec.ClientUpdatedAt > 0 && rec.ClientUpdatedAt < existing.ClientUpdatedAt {
-			out = existing
-			ignored = true
-			return nil
+		if hasExisting {
+			effectiveExisting := existing.ClientUpdatedAt
+			if effectiveExisting <= 0 {
+				effectiveExisting = existing.UpdatedAt
+			}
+			if effectiveExisting > now && effectiveExisting-now > MaxPlaybackProgressClockSkewMS {
+				effectiveExisting = existing.UpdatedAt
+				if effectiveExisting > now {
+					effectiveExisting = now
+				}
+			}
+			if effectiveExisting > 0 && rec.ClientUpdatedAt < effectiveExisting {
+				out = existing
+				ignored = true
+				return nil
+			}
+		} else if rec.ClientUpdatedAt <= 0 {
+			rec.ClientUpdatedAt = now
 		}
 
 		if hasExisting {

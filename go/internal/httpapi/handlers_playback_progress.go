@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/agonie0v0/melokeep/internal/model"
@@ -447,11 +448,9 @@ func (s *Server) handlePlaybackProgressUpsert(w http.ResponseWriter, r *http.Req
 		return
 	}
 
+	serverNow := time.Now().UTC().UnixMilli()
 	posMS, durMS, completed := store.NormalizePlaybackProgressState(req.PositionMS, req.DurationMS, req.Completed)
-	clientUpdatedAt := req.ClientUpdatedAt
-	if clientUpdatedAt < 0 {
-		clientUpdatedAt = 0
-	}
+	clientUpdatedAt := store.ClampPlaybackProgressClientUpdatedAt(req.ClientUpdatedAt, serverNow)
 
 	saved, ignored, err := s.deps.Store.UpsertPlaybackProgress(r.Context(), store.PlaybackProgressRecord{
 		TrackKey:        norm.TrackKey,
@@ -466,6 +465,7 @@ func (s *Server) handlePlaybackProgressUpsert(w http.ResponseWriter, r *http.Req
 		DurationMS:      durMS,
 		Completed:       completed,
 		ClientUpdatedAt: clientUpdatedAt,
+		UpdatedAt:       serverNow,
 	})
 	if err != nil {
 		writeDomainError(w, err)
