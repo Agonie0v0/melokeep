@@ -57,6 +57,8 @@ import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import io.github.agonie0v0.melokeep.shared.MeloApiException
+import io.github.agonie0v0.melokeep.shared.MeloAppUpdateOkHttpGuard
+import io.github.agonie0v0.melokeep.shared.MeloAppUpdateUrlValidator
 import io.github.agonie0v0.melokeep.shared.MeloGitHubAsset
 import io.github.agonie0v0.melokeep.shared.MeloGitHubRelease
 import io.github.agonie0v0.melokeep.shared.MeloKeepApiClient
@@ -69,6 +71,7 @@ import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.serialization.kotlinx.json.json
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -131,6 +134,15 @@ internal fun formatReleaseTag(tag: String): String? {
 	return if (cleaned.isNotEmpty()) "v$cleaned" else null
 }
 
+internal fun createSecureApkHttpClient(
+	baseBuilder: OkHttpClient.Builder = OkHttpClient.Builder(),
+): OkHttpClient = baseBuilder
+	.followRedirects(true)
+	.followSslRedirects(false)
+	.addInterceptor(MeloAppUpdateOkHttpGuard.requestInterceptor)
+	.addNetworkInterceptor(MeloAppUpdateOkHttpGuard.redirectGuardNetworkInterceptor)
+	.build()
+
 class ChangelogViewModel(
 	private val appContext: Context,
 	private val preferenceManager: PreferenceManager,
@@ -176,10 +188,7 @@ class ChangelogViewModel(
 		}
 	}
 
-	private val apkHttpClient = OkHttpClient.Builder()
-		.followRedirects(true)
-		.followSslRedirects(true)
-		.build()
+	private val apkHttpClient = createSecureApkHttpClient()
 
 	init {
 		if (shouldAutoCheck(System.currentTimeMillis())) {
@@ -402,6 +411,12 @@ class ChangelogViewModel(
 			installState.value = ApkUpdateInstallState.Error("该版本暂无 APK 安装包，请前往 GitHub 页面下载")
 			return
 		}
+		val downloadUrlError = MeloAppUpdateUrlValidator.validateDownloadUrl(asset.downloadUrl)
+		if (downloadUrlError != null) {
+			installState.value = ApkUpdateInstallState.Error(downloadUrlError)
+			return
+		}
+		val safeDownloadUrl = asset.downloadUrl.trim()
 		val cached = resolveCachedApkFile(targetRelease)
 		if (cached != null) {
 			proceedWithInstall(cached, targetRelease.tagName)
@@ -428,13 +443,18 @@ class ChangelogViewModel(
 					if (partFile.exists()) {
 						partFile.delete()
 					}
+					val validatedDownloadUrl = MeloAppUpdateUrlValidator.requireAllowedDownloadUrl(safeDownloadUrl)
 					val request = Request.Builder()
-						.url(asset.downloadUrl)
+						.url(validatedDownloadUrl)
 						.header("Accept", "application/octet-stream")
 						.header("User-Agent", "MeloKeep-Android")
 						.build()
 
 					apkHttpClient.newCall(request).execute().use { response ->
+						val finalUrlError = MeloAppUpdateUrlValidator.validateDownloadUrl(response.request.url.toString())
+						if (finalUrlError != null) {
+							throw IOException(finalUrlError)
+						}
 						if (!response.isSuccessful) {
 							throw IllegalStateException("下载失败 (HTTP ${response.code})")
 						}

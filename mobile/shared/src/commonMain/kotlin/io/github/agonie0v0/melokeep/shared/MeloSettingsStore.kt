@@ -4,13 +4,37 @@ import com.russhwolf.settings.Settings
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlin.time.Clock
 
 class MeloSettingsStore(
 	private val settings: Settings = Settings(),
+	private val secretStorage: MeloSecretStorage = createPlatformSecretStorage(settings),
 ) {
+	@Serializable
+	private data class PersistedServerConfig(
+		@SerialName("base_url")
+		val baseUrl: String = "",
+		val username: String = "",
+		@SerialName("token_id")
+		val tokenId: String = "",
+		@SerialName("media_token_expires_at")
+		val mediaTokenExpiresAt: Long = 0L,
+		val enabled: Boolean = false,
+		@SerialName("auth_enabled")
+		val authEnabled: Boolean = false,
+		@SerialName("display_name")
+		val displayName: String = "",
+	)
+
+	@Serializable
+	private data class PersistedServerProfile(
+		val id: String,
+		val config: PersistedServerConfig = PersistedServerConfig(),
+	)
 	private val json = Json {
 		ignoreUnknownKeys = true
 		encodeDefaults = true
@@ -55,10 +79,14 @@ class MeloSettingsStore(
 				val updatedProfiles = currentProfiles.map { profile ->
 					if (profile.id == activeId) profile.copy(config = normalized) else profile
 				}
+				saveProfileSecrets(activeId, normalized)
+				removeActiveOrphanSecrets()
 				_profiles.value = updatedProfiles
 				persistProfiles(updatedProfiles)
 			} else {
 				val remaining = currentProfiles.filterNot { it.id == activeId }
+				removeProfileSecrets(activeId)
+				saveActiveOrphanSecrets(normalized)
 				_profiles.value = remaining
 				persistProfiles(remaining)
 				_activeProfileId.value = null
@@ -71,12 +99,16 @@ class MeloSettingsStore(
 				generateUniqueProfileId(currentProfiles)
 			}
 			val updatedProfiles = currentProfiles + MeloServerProfile(id = newId, config = normalized)
+			saveProfileSecrets(newId, normalized)
+			removeActiveOrphanSecrets()
 			_profiles.value = updatedProfiles
 			_activeProfileId.value = newId
 			persistProfiles(updatedProfiles)
 			settings.putString(KEY_ACTIVE_PROFILE_ID, newId)
+		} else {
+			saveActiveOrphanSecrets(normalized)
 		}
-		persistFlatConfig(normalized)
+		persistFlatMetadata(normalized)
 		_config.value = normalized
 		return normalized
 	}
@@ -169,11 +201,13 @@ class MeloSettingsStore(
 			}
 		}
 
+		saveProfileSecrets(targetId, normalized)
+		removeActiveOrphanSecrets()
 		_profiles.value = updatedProfiles
 		_activeProfileId.value = targetId
 		persistProfiles(updatedProfiles)
 		settings.putString(KEY_ACTIVE_PROFILE_ID, targetId)
-		persistFlatConfig(normalized)
+		persistFlatMetadata(normalized)
 		_config.value = normalized
 		return normalized
 	}
@@ -182,7 +216,7 @@ class MeloSettingsStore(
 		val target = _profiles.value.firstOrNull { it.id == profileId } ?: return null
 		_activeProfileId.value = target.id
 		settings.putString(KEY_ACTIVE_PROFILE_ID, target.id)
-		persistFlatConfig(target.config)
+		persistFlatMetadata(target.config)
 		_config.value = target.config
 		return target.config
 	}
@@ -193,6 +227,7 @@ class MeloSettingsStore(
 		if (remaining.size == currentProfiles.size) {
 			return _config.value
 		}
+		removeProfileSecrets(profileId)
 		_profiles.value = remaining
 		persistProfiles(remaining)
 
@@ -202,14 +237,15 @@ class MeloSettingsStore(
 				val nextActive = remaining.first()
 				_activeProfileId.value = nextActive.id
 				settings.putString(KEY_ACTIVE_PROFILE_ID, nextActive.id)
-				persistFlatConfig(nextActive.config)
+				persistFlatMetadata(nextActive.config)
 				_config.value = nextActive.config
 				return nextActive.config
 			} else {
 				_activeProfileId.value = null
 				settings.remove(KEY_ACTIVE_PROFILE_ID)
+				removeActiveOrphanSecrets()
 				val empty = MeloServerConfig()
-				persistFlatConfig(empty)
+				persistFlatMetadata(empty)
 				_config.value = empty
 				return empty
 			}
@@ -239,12 +275,15 @@ class MeloSettingsStore(
 	}
 
 	fun reset() {
+		_profiles.value.forEach { removeProfileSecrets(it.id) }
+		removeProfileSecrets(DEFAULT_PROFILE_ID)
+		removeActiveOrphanSecrets()
 		_profiles.value = emptyList()
 		_activeProfileId.value = null
 		settings.remove(KEY_SERVER_PROFILES)
 		settings.remove(KEY_ACTIVE_PROFILE_ID)
 		val empty = MeloServerConfig()
-		persistFlatConfig(empty)
+		persistFlatMetadata(empty)
 		_config.value = empty
 	}
 
@@ -307,7 +346,12 @@ class MeloSettingsStore(
 	}
 
 	private fun loadAndMigrateProfiles() {
-		val legacyConfig = readPersistedFlatConfig()
+		val legacyFlatBearer = settings.getString(KEY_BEARER_TOKEN, "").trim()
+		val legacyFlatMedia = settings.getString(KEY_MEDIA_TOKEN, "").trim()
+		val hasLegacyFlatPlaintext = settings.hasKey(KEY_BEARER_TOKEN) || settings.hasKey(KEY_MEDIA_TOKEN)
+		val storedActiveBearer = readSecretSafely(SECRET_KEY_ACTIVE_BEARER_TOKEN)
+		val storedActiveMedia = readSecretSafely(SECRET_KEY_ACTIVE_MEDIA_TOKEN)
+
 		val rawProfiles = settings.getString(KEY_SERVER_PROFILES, "")
 		val parsedProfiles = if (rawProfiles.isNotBlank()) {
 			runCatching { json.decodeFromString<List<MeloServerProfile>>(rawProfiles) }
@@ -328,26 +372,126 @@ class MeloSettingsStore(
 
 		if (parsedProfiles.isNotEmpty()) {
 			val savedActiveId = settings.getString(KEY_ACTIVE_PROFILE_ID, "").trim().takeIf { it.isNotEmpty() }
-			val activeProfile = parsedProfiles.firstOrNull { it.id == savedActiveId } ?: parsedProfiles.first()
-			_profiles.value = parsedProfiles
+			val activeId = parsedProfiles.firstOrNull { it.id == savedActiveId }?.id ?: parsedProfiles.first().id
+
+			var allSecretMigrationsSucceeded = true
+			var hadLegacyInlineTokens = rawProfiles.contains("\"bearer_token\"") || rawProfiles.contains("\"media_token\"")
+
+			val hydratedProfiles = parsedProfiles.map { profile ->
+				val legacyInlineBearer = profile.config.bearerToken.trim()
+				val legacyInlineMedia = profile.config.mediaToken.trim()
+				if (legacyInlineBearer.isNotEmpty() || legacyInlineMedia.isNotEmpty()) {
+					hadLegacyInlineTokens = true
+				}
+
+				val storedBearer = readSecretSafely(bearerSecretKey(profile.id))
+				val storedMedia = readSecretSafely(mediaSecretKey(profile.id))
+
+				val fallbackFlatBearer = if (profile.id == activeId) {
+					legacyFlatBearer.ifEmpty { storedActiveBearer }
+				} else {
+					""
+				}
+				val fallbackFlatMedia = if (profile.id == activeId) {
+					legacyFlatMedia.ifEmpty { storedActiveMedia }
+				} else {
+					""
+				}
+
+				val resolvedBearer = when {
+					storedBearer.isNotEmpty() -> storedBearer
+					legacyInlineBearer.isNotEmpty() -> {
+						if (!saveSecretSafely(bearerSecretKey(profile.id), legacyInlineBearer)) {
+							allSecretMigrationsSucceeded = false
+						}
+						legacyInlineBearer
+					}
+					fallbackFlatBearer.isNotEmpty() -> {
+						if (!saveSecretSafely(bearerSecretKey(profile.id), fallbackFlatBearer)) {
+							allSecretMigrationsSucceeded = false
+						}
+						fallbackFlatBearer
+					}
+					else -> ""
+				}
+
+				val resolvedMedia = when {
+					storedMedia.isNotEmpty() -> storedMedia
+					legacyInlineMedia.isNotEmpty() -> {
+						if (!saveSecretSafely(mediaSecretKey(profile.id), legacyInlineMedia)) {
+							allSecretMigrationsSucceeded = false
+						}
+						legacyInlineMedia
+					}
+					fallbackFlatMedia.isNotEmpty() -> {
+						if (!saveSecretSafely(mediaSecretKey(profile.id), fallbackFlatMedia)) {
+							allSecretMigrationsSucceeded = false
+						}
+						fallbackFlatMedia
+					}
+					else -> ""
+				}
+
+				profile.copy(
+					config = profile.config.copy(
+						bearerToken = resolvedBearer,
+						mediaToken = resolvedMedia,
+					)
+				)
+			}
+
+			val activeProfile = hydratedProfiles.firstOrNull { it.id == activeId } ?: hydratedProfiles.first()
+			_profiles.value = hydratedProfiles
 			_activeProfileId.value = activeProfile.id
 			_config.value = activeProfile.config
 			if (savedActiveId != activeProfile.id) {
 				settings.putString(KEY_ACTIVE_PROFILE_ID, activeProfile.id)
 			}
+			if (allSecretMigrationsSucceeded) {
+				if (hadLegacyInlineTokens) {
+					persistProfiles(hydratedProfiles)
+				}
+				if (hasLegacyFlatPlaintext) {
+					scrubLegacyPlaintextFlatTokens()
+				}
+				if (storedActiveBearer.isNotEmpty() || storedActiveMedia.isNotEmpty()) {
+					removeActiveOrphanSecrets()
+				}
+			}
 			return
 		}
+
+		val effectiveFlatBearer = storedActiveBearer.ifEmpty { legacyFlatBearer }
+		val effectiveFlatMedia = storedActiveMedia.ifEmpty { legacyFlatMedia }
+		val legacyConfig = readPersistedFlatMetadata(
+			bearerToken = effectiveFlatBearer,
+			mediaToken = effectiveFlatMedia,
+		)
 
 		if (legacyConfig.baseUrl.isNotBlank()) {
 			val migrated = MeloServerProfile(id = DEFAULT_PROFILE_ID, config = legacyConfig)
 			val initialProfiles = listOf(migrated)
+			val secretsSaved = saveProfileSecrets(DEFAULT_PROFILE_ID, legacyConfig)
 			_profiles.value = initialProfiles
 			_activeProfileId.value = DEFAULT_PROFILE_ID
 			_config.value = legacyConfig
-			persistProfiles(initialProfiles)
-			settings.putString(KEY_ACTIVE_PROFILE_ID, DEFAULT_PROFILE_ID)
-			persistFlatConfig(legacyConfig)
+			if (secretsSaved) {
+				persistProfiles(initialProfiles)
+				settings.putString(KEY_ACTIVE_PROFILE_ID, DEFAULT_PROFILE_ID)
+				persistFlatMetadata(legacyConfig)
+				removeActiveOrphanSecrets()
+			}
 		} else {
+			var orphanMigrated = true
+			if (storedActiveBearer.isEmpty() && legacyFlatBearer.isNotEmpty()) {
+				orphanMigrated = saveSecretSafely(SECRET_KEY_ACTIVE_BEARER_TOKEN, legacyFlatBearer) && orphanMigrated
+			}
+			if (storedActiveMedia.isEmpty() && legacyFlatMedia.isNotEmpty()) {
+				orphanMigrated = saveSecretSafely(SECRET_KEY_ACTIVE_MEDIA_TOKEN, legacyFlatMedia) && orphanMigrated
+			}
+			if (orphanMigrated && hasLegacyFlatPlaintext) {
+				scrubLegacyPlaintextFlatTokens()
+			}
 			_profiles.value = emptyList()
 			_activeProfileId.value = null
 			_config.value = legacyConfig
@@ -356,6 +500,8 @@ class MeloSettingsStore(
 
 	private fun normalizeServerConfig(cfg: MeloServerConfig): MeloServerConfig = cfg.copy(
 		baseUrl = normalizeBaseUrl(cfg.baseUrl),
+		bearerToken = cfg.bearerToken.trim(),
+		mediaToken = cfg.mediaToken.trim(),
 		displayName = cfg.displayName.trim(),
 	)
 
@@ -371,12 +517,13 @@ class MeloSettingsStore(
 		return candidate
 	}
 
-	private fun readPersistedFlatConfig(): MeloServerConfig {
+	private fun readPersistedFlatMetadata(
+		bearerToken: String,
+		mediaToken: String,
+	): MeloServerConfig {
 		val baseUrl = normalizeBaseUrl(settings.getString(KEY_BASE_URL, ""))
 		val username = settings.getString(KEY_USERNAME, "")
-		val bearerToken = settings.getString(KEY_BEARER_TOKEN, "")
 		val tokenId = settings.getString(KEY_TOKEN_ID, "")
-		val mediaToken = settings.getString(KEY_MEDIA_TOKEN, "")
 		val mediaTokenExpiresAt = settings.getLong(KEY_MEDIA_TOKEN_EXPIRES_AT, 0L)
 		val enabled = settings.getBoolean(KEY_ENABLED, false)
 		val authEnabled = settings.getBoolean(KEY_AUTH_ENABLED, bearerToken.isNotBlank())
@@ -394,16 +541,20 @@ class MeloSettingsStore(
 		)
 	}
 
-	private fun persistFlatConfig(cfg: MeloServerConfig) {
+	private fun persistFlatMetadata(cfg: MeloServerConfig) {
 		settings.putString(KEY_BASE_URL, cfg.baseUrl)
 		settings.putString(KEY_USERNAME, cfg.username)
-		settings.putString(KEY_BEARER_TOKEN, cfg.bearerToken)
 		settings.putString(KEY_TOKEN_ID, cfg.tokenId)
-		settings.putString(KEY_MEDIA_TOKEN, cfg.mediaToken)
 		settings.putLong(KEY_MEDIA_TOKEN_EXPIRES_AT, cfg.mediaTokenExpiresAt)
 		settings.putBoolean(KEY_ENABLED, cfg.enabled)
 		settings.putBoolean(KEY_AUTH_ENABLED, cfg.authEnabled)
 		settings.putString(KEY_DISPLAY_NAME, cfg.displayName.trim())
+		scrubLegacyPlaintextFlatTokens()
+	}
+
+	private fun scrubLegacyPlaintextFlatTokens() {
+		settings.remove(KEY_BEARER_TOKEN)
+		settings.remove(KEY_MEDIA_TOKEN)
 	}
 
 	private fun persistProfiles(profiles: List<MeloServerProfile>) {
@@ -411,9 +562,61 @@ class MeloSettingsStore(
 			settings.remove(KEY_SERVER_PROFILES)
 			return
 		}
-		runCatching {
-			settings.putString(KEY_SERVER_PROFILES, json.encodeToString(profiles))
+		val sanitized = profiles.map { profile ->
+			PersistedServerProfile(
+				id = profile.id,
+				config = PersistedServerConfig(
+					baseUrl = profile.config.baseUrl,
+					username = profile.config.username,
+					tokenId = profile.config.tokenId,
+					mediaTokenExpiresAt = profile.config.mediaTokenExpiresAt,
+					enabled = profile.config.enabled,
+					authEnabled = profile.config.authEnabled,
+					displayName = profile.config.displayName.trim(),
+				),
+			)
 		}
+		runCatching {
+			settings.putString(KEY_SERVER_PROFILES, json.encodeToString(sanitized))
+		}
+	}
+
+	private fun readSecretSafely(key: String): String =
+		runCatching { secretStorage.getSecret(key)?.trim().orEmpty() }.getOrDefault("")
+
+	private fun saveSecretSafely(key: String, value: String): Boolean = runCatching {
+		val clean = value.trim()
+		if (clean.isEmpty()) {
+			secretStorage.removeSecret(key)
+		} else {
+			secretStorage.putSecret(key, clean)
+		}
+	}.isSuccess
+
+	private fun removeSecretSafely(key: String) {
+		runCatching { secretStorage.removeSecret(key) }
+	}
+
+	private fun saveProfileSecrets(profileId: String, cfg: MeloServerConfig): Boolean {
+		val bearerOk = saveSecretSafely(bearerSecretKey(profileId), cfg.bearerToken)
+		val mediaOk = saveSecretSafely(mediaSecretKey(profileId), cfg.mediaToken)
+		return bearerOk && mediaOk
+	}
+
+	private fun removeProfileSecrets(profileId: String) {
+		removeSecretSafely(bearerSecretKey(profileId))
+		removeSecretSafely(mediaSecretKey(profileId))
+	}
+
+	private fun saveActiveOrphanSecrets(cfg: MeloServerConfig): Boolean {
+		val bearerOk = saveSecretSafely(SECRET_KEY_ACTIVE_BEARER_TOKEN, cfg.bearerToken)
+		val mediaOk = saveSecretSafely(SECRET_KEY_ACTIVE_MEDIA_TOKEN, cfg.mediaToken)
+		return bearerOk && mediaOk
+	}
+
+	private fun removeActiveOrphanSecrets() {
+		removeSecretSafely(SECRET_KEY_ACTIVE_BEARER_TOKEN)
+		removeSecretSafely(SECRET_KEY_ACTIVE_MEDIA_TOKEN)
 	}
 
 	private fun recordHistory(
@@ -496,13 +699,21 @@ class MeloSettingsStore(
 		private const val DEFAULT_PROFILE_ID = "default"
 		private const val KEY_BASE_URL = "melokeep.base_url"
 		private const val KEY_USERNAME = "melokeep.username"
-		private const val KEY_BEARER_TOKEN = "melokeep.bearer_token"
+		internal const val KEY_BEARER_TOKEN = "melokeep.bearer_token"
 		private const val KEY_TOKEN_ID = "melokeep.token_id"
-		private const val KEY_MEDIA_TOKEN = "melokeep.media_token"
+		internal const val KEY_MEDIA_TOKEN = "melokeep.media_token"
 		private const val KEY_MEDIA_TOKEN_EXPIRES_AT = "melokeep.media_token_expires_at"
 		private const val KEY_ENABLED = "melokeep.enabled"
 		private const val KEY_AUTH_ENABLED = "melokeep.auth_enabled"
 		private const val KEY_DISPLAY_NAME = "melokeep.display_name"
+		internal const val SECRET_KEY_ACTIVE_BEARER_TOKEN = "melokeep.secret.active.bearer_token"
+		internal const val SECRET_KEY_ACTIVE_MEDIA_TOKEN = "melokeep.secret.active.media_token"
+
+		internal fun bearerSecretKey(profileId: String): String =
+			"melokeep.secret.profile.$profileId.bearer_token"
+
+		internal fun mediaSecretKey(profileId: String): String =
+			"melokeep.secret.profile.$profileId.media_token"
 		private const val KEY_SEARCH_HISTORY = "melokeep.search_history"
 		private const val KEY_LIBRARY_SEARCH_HISTORY = "melo_library_search_history"
 		private const val KEY_STUDIO_THEME_PRESET = "melo_studio_theme_preset"

@@ -66,6 +66,142 @@ fun MeloGitHubRelease.hasAndroidUpdateFor(currentVersion: String): Boolean =
 fun MeloGitHubRelease.hasIosUpdateFor(currentVersion: String): Boolean =
 	!draft && !prerelease && findIosIpaAsset() != null && MeloSemVer.isNewer(tagName, currentVersion)
 
+object MeloAppUpdateUrlValidator {
+	val ALLOWED_DOWNLOAD_HOSTS: Set<String> = setOf(
+		"github.com",
+		"objects.githubusercontent.com",
+		"release-assets.githubusercontent.com",
+		"github-releases.githubusercontent.com",
+	)
+
+	/**
+	 * Validates an app update package download URL (APK/IPA).
+	 * Enforces `https://`, forbids userinfo/malformed URLs/non-443 ports, and restricts host
+	 * strictly to official GitHub Release download domains.
+	 *
+	 * @return `null` when valid, or a descriptive error message when rejected.
+	 */
+	fun validateDownloadUrl(rawUrl: String): String? {
+		val url = rawUrl.trim()
+		if (url.isEmpty()) {
+			return "更新包下载地址为空"
+		}
+		if (url.any { it.isWhitespace() || it.isISOControl() }) {
+			return "安全拦截：更新包下载地址格式非法"
+		}
+		val schemeSep = url.indexOf("://")
+		if (schemeSep <= 0) {
+			return "安全拦截：更新包下载地址格式非法"
+		}
+		val scheme = url.substring(0, schemeSep).lowercase()
+		if (scheme != "https") {
+			return "安全拦截：更新包下载地址仅允许 HTTPS 协议"
+		}
+
+		val afterScheme = url.substring(schemeSep + 3)
+		val endIdx = afterScheme.indexOfAny(charArrayOf('/', '?', '#'))
+		val authority = if (endIdx >= 0) afterScheme.substring(0, endIdx) else afterScheme
+		val remainder = if (endIdx >= 0) afterScheme.substring(endIdx) else ""
+		if (authority.isEmpty()) {
+			return "安全拦截：更新包下载地址缺少主机名"
+		}
+		if ('@' in authority) {
+			return "安全拦截：更新包下载地址禁止包含用户信息"
+		}
+		if ('\\' in authority || '[' in authority || ']' in authority) {
+			return "安全拦截：更新包下载地址格式非法"
+		}
+
+		val host: String
+		val colonIdx = authority.indexOf(':')
+		if (colonIdx >= 0) {
+			if (authority.indexOf(':', colonIdx + 1) >= 0) {
+				return "安全拦截：更新包下载地址端口格式非法"
+			}
+			host = authority.substring(0, colonIdx).lowercase()
+			val portStr = authority.substring(colonIdx + 1)
+			val port = if (portStr.isNotEmpty() && portStr.all { it.isDigit() }) {
+				portStr.toIntOrNull()
+			} else {
+				null
+			}
+			if (port != 443) {
+				return "安全拦截：更新包下载地址仅允许标准 HTTPS 端口 (443)"
+			}
+		} else {
+			host = authority.lowercase()
+		}
+
+		if (host !in ALLOWED_DOWNLOAD_HOSTS) {
+			return "安全拦截：更新包下载地址不在官方 GitHub 白名单域名内 ($host)"
+		}
+
+		val pathOnly = remainder.substringBefore('?').substringBefore('#')
+		if (!pathOnly.startsWith("/") || pathOnly.length <= 1) {
+			return "安全拦截：更新包下载地址路径无效"
+		}
+		return null
+	}
+
+	fun isAllowedDownloadUrl(rawUrl: String): Boolean = validateDownloadUrl(rawUrl) == null
+
+	fun requireAllowedDownloadUrl(rawUrl: String): String {
+		val error = validateDownloadUrl(rawUrl)
+		if (error != null) {
+			throw IllegalArgumentException(error)
+		}
+		return rawUrl.trim()
+	}
+
+	/**
+	 * Resolves and validates a 3xx redirect `Location` target against the HTTPS + official
+	 * GitHub Release domain whitelist.
+	 *
+	 * @return `null` when allowed, or an error message when blocked.
+	 */
+	fun validateRedirectTarget(currentUrl: String, location: String): String? {
+		val loc = location.trim()
+		if (loc.isEmpty() || loc.any { it.isWhitespace() || it.isISOControl() }) {
+			return "安全拦截：更新包重定向目标地址无效"
+		}
+		val resolved = resolveUpdateRedirectUrl(currentUrl, loc)
+			?: return "安全拦截：更新包重定向目标地址无效"
+		return validateDownloadUrl(resolved)
+	}
+
+	internal fun resolveUpdateRedirectUrl(currentUrl: String, location: String): String? {
+		val loc = location.trim()
+		if (loc.isEmpty() || loc.any { it.isWhitespace() || it.isISOControl() }) return null
+		if (loc.startsWith("https://", ignoreCase = true) || loc.startsWith("http://", ignoreCase = true)) {
+			return loc
+		}
+		val schemeSep = currentUrl.indexOf("://")
+		if (schemeSep <= 0) return null
+		val scheme = currentUrl.substring(0, schemeSep).lowercase()
+		if (loc.startsWith("//")) {
+			return "$scheme:$loc"
+		}
+		val locColonIdx = loc.indexOf(':')
+		val locSlashIdx = loc.indexOf('/')
+		if (locColonIdx > 0 && (locSlashIdx < 0 || locColonIdx < locSlashIdx)) {
+			return loc
+		}
+		val afterScheme = currentUrl.substring(schemeSep + 3)
+		val endIdx = afterScheme.indexOfAny(charArrayOf('/', '?', '#'))
+		val authority = if (endIdx >= 0) afterScheme.substring(0, endIdx) else afterScheme
+		if (authority.isEmpty()) return null
+		val origin = "$scheme://$authority"
+		return if (loc.startsWith("/")) {
+			"$origin$loc"
+		} else {
+			val pathPart = currentUrl.substringBefore('#').substringBefore('?')
+			val lastSlash = pathPart.lastIndexOf('/')
+			val parentDir = if (lastSlash > schemeSep + 2) pathPart.substring(0, lastSlash) else origin
+			"$parentDir/$loc"
+		}
+	}
+}
+
 object MeloSemVer {
 	private data class ParsedVersion(
 		val core: List<Int>,

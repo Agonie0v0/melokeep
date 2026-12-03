@@ -4728,6 +4728,525 @@ class MeloKeepSharedTest {
 		assertEquals("/api/files/cover?path=asset%3Aa1", uploadedCover)
 		client.close()
 	}
+
+	@Test
+	fun settingsStoreMigratesLegacyPlaintextTokensAndScrubsPlainSettings() {
+		// 1. Legacy flat plaintext keys -> migrated to MeloSecretStorage and erased from Settings
+		val flatBacking = InMemorySettings()
+		val flatSecrets = InMemoryMeloSecretStorage()
+		flatBacking.putString("melokeep.base_url", "https://home.example.com")
+		flatBacking.putString("melokeep.username", "admin")
+		flatBacking.putString("melokeep.bearer_token", "legacy-admin-bearer-90d")
+		flatBacking.putString("melokeep.token_id", "dev-legacy-1")
+		flatBacking.putString("melokeep.media_token", "1900000000.legacy-media-sig")
+		flatBacking.putLong("melokeep.media_token_expires_at", 1900000000L)
+		flatBacking.putBoolean("melokeep.enabled", true)
+		flatBacking.putBoolean("melokeep.auth_enabled", true)
+		flatBacking.putString("melokeep.display_name", "家庭主服")
+
+		val flatStore = MeloSettingsStore(flatBacking, flatSecrets)
+		assertEquals("legacy-admin-bearer-90d", flatStore.currentConfig().bearerToken)
+		assertEquals("1900000000.legacy-media-sig", flatStore.currentConfig().mediaToken)
+		assertFalse(flatBacking.hasKey(MeloSettingsStore.KEY_BEARER_TOKEN))
+		assertFalse(flatBacking.hasKey(MeloSettingsStore.KEY_MEDIA_TOKEN))
+		val flatProfilesJson = flatBacking.getString(MeloSettingsStore.KEY_SERVER_PROFILES, "")
+		assertFalse(flatProfilesJson.contains("legacy-admin-bearer-90d"))
+		assertFalse(flatProfilesJson.contains("1900000000.legacy-media-sig"))
+		assertFalse(flatProfilesJson.contains("\"bearer_token\""))
+		assertFalse(flatProfilesJson.contains("\"media_token\""))
+		assertEquals("legacy-admin-bearer-90d", flatSecrets.getSecret(MeloSettingsStore.bearerSecretKey("default")))
+		assertEquals("1900000000.legacy-media-sig", flatSecrets.getSecret(MeloSettingsStore.mediaSecretKey("default")))
+
+		// Reloading with the same backing & secretStorage restores full config without re-introducing plaintext
+		val reloadedFlat = MeloSettingsStore(flatBacking, flatSecrets)
+		assertEquals("legacy-admin-bearer-90d", reloadedFlat.currentConfig().bearerToken)
+		assertEquals("1900000000.legacy-media-sig", reloadedFlat.currentConfig().mediaToken)
+		assertEquals("家庭主服", reloadedFlat.currentConfig().displayName)
+		assertFalse(flatBacking.hasKey(MeloSettingsStore.KEY_BEARER_TOKEN))
+		assertFalse(flatBacking.hasKey(MeloSettingsStore.KEY_MEDIA_TOKEN))
+
+		// 2. Legacy server_profiles JSON with embedded plaintext tokens + stale flat keys -> all migrated & scrubbed
+		val multiBacking = InMemorySettings()
+		val multiSecrets = InMemoryMeloSecretStorage()
+		val legacyProfilesJson = """
+			[
+			  {
+			    "id": "default",
+			    "config": {
+			      "base_url": "https://nas.example.com",
+			      "username": "nas-admin",
+			      "bearer_token": "nas-secret-bearer",
+			      "token_id": "tid-nas",
+			      "media_token": "1900000001.nas-media",
+			      "media_token_expires_at": 1900000001,
+			      "enabled": true,
+			      "auth_enabled": true,
+			      "display_name": "NAS"
+			    }
+			  },
+			  {
+			    "id": "srv-2",
+			    "config": {
+			      "base_url": "https://vps.example.com",
+			      "username": "vps-admin",
+			      "bearer_token": "vps-secret-bearer",
+			      "token_id": "tid-vps",
+			      "media_token": "1900000002.vps-media",
+			      "media_token_expires_at": 1900000002,
+			      "enabled": true,
+			      "auth_enabled": true,
+			      "display_name": "VPS"
+			    }
+			  }
+			]
+		""".trimIndent()
+		multiBacking.putString(MeloSettingsStore.KEY_SERVER_PROFILES, legacyProfilesJson)
+		multiBacking.putString(MeloSettingsStore.KEY_ACTIVE_PROFILE_ID, "srv-2")
+		multiBacking.putString(MeloSettingsStore.KEY_BEARER_TOKEN, "vps-secret-bearer")
+		multiBacking.putString(MeloSettingsStore.KEY_MEDIA_TOKEN, "1900000002.vps-media")
+
+		val multiStore = MeloSettingsStore(multiBacking, multiSecrets)
+		assertEquals(2, multiStore.profiles.value.size)
+		assertEquals("srv-2", multiStore.activeProfileId.value)
+		assertEquals("vps-secret-bearer", multiStore.currentConfig().bearerToken)
+		assertEquals("1900000002.vps-media", multiStore.currentConfig().mediaToken)
+		assertEquals("nas-secret-bearer", multiStore.profiles.value.first { it.id == "default" }.config.bearerToken)
+		assertEquals("1900000001.nas-media", multiStore.profiles.value.first { it.id == "default" }.config.mediaToken)
+
+		// Plain settings must no longer contain any tokens or token fields
+		assertFalse(multiBacking.hasKey(MeloSettingsStore.KEY_BEARER_TOKEN))
+		assertFalse(multiBacking.hasKey(MeloSettingsStore.KEY_MEDIA_TOKEN))
+		val scrubbedJson = multiBacking.getString(MeloSettingsStore.KEY_SERVER_PROFILES, "")
+		assertFalse(scrubbedJson.contains("nas-secret-bearer"))
+		assertFalse(scrubbedJson.contains("vps-secret-bearer"))
+		assertFalse(scrubbedJson.contains("nas-media"))
+		assertFalse(scrubbedJson.contains("vps-media"))
+		assertFalse(scrubbedJson.contains("\"bearer_token\""))
+		assertFalse(scrubbedJson.contains("\"media_token\""))
+
+		// Secret storage holds per-profile tokens
+		assertEquals("nas-secret-bearer", multiSecrets.getSecret(MeloSettingsStore.bearerSecretKey("default")))
+		assertEquals("1900000001.nas-media", multiSecrets.getSecret(MeloSettingsStore.mediaSecretKey("default")))
+		assertEquals("vps-secret-bearer", multiSecrets.getSecret(MeloSettingsStore.bearerSecretKey("srv-2")))
+		assertEquals("1900000002.vps-media", multiSecrets.getSecret(MeloSettingsStore.mediaSecretKey("srv-2")))
+
+		// updateMediaToken updates secretStorage without writing plaintext to Settings
+		multiStore.updateMediaToken("1999999999.rotated-media", 1999999999L)
+		assertEquals("1999999999.rotated-media", multiSecrets.getSecret(MeloSettingsStore.mediaSecretKey("srv-2")))
+		assertFalse(multiBacking.hasKey(MeloSettingsStore.KEY_MEDIA_TOKEN))
+		assertFalse(multiBacking.getString(MeloSettingsStore.KEY_SERVER_PROFILES, "").contains("rotated-media"))
+
+		// clearSession(keepServerUrl = true) removes secrets for active profile only
+		multiStore.clearSession(keepServerUrl = true)
+		assertNull(multiSecrets.getSecret(MeloSettingsStore.bearerSecretKey("srv-2")))
+		assertNull(multiSecrets.getSecret(MeloSettingsStore.mediaSecretKey("srv-2")))
+		assertEquals("nas-secret-bearer", multiSecrets.getSecret(MeloSettingsStore.bearerSecretKey("default")))
+
+		// deleteProfile removes deleted profile's secrets cleanly
+		multiStore.deleteProfile("default")
+		assertNull(multiSecrets.getSecret(MeloSettingsStore.bearerSecretKey("default")))
+		assertNull(multiSecrets.getSecret(MeloSettingsStore.mediaSecretKey("default")))
+
+		// reset clears all remaining secrets
+		multiStore.saveSession(
+			baseUrl = "https://third.example.com",
+			username = "u",
+			bearerToken = "tok-3",
+			tokenId = "tid-3",
+			mediaToken = "mt-3",
+			mediaTokenExpiresAt = 1999999999L,
+			authEnabled = true,
+		)
+		assertTrue(multiSecrets.keys().isNotEmpty())
+		multiStore.reset()
+		assertTrue(multiSecrets.keys().isEmpty())
+		assertFalse(multiBacking.hasKey(MeloSettingsStore.KEY_BEARER_TOKEN))
+		assertFalse(multiBacking.hasKey(MeloSettingsStore.KEY_MEDIA_TOKEN))
+
+		// 3. Failure safety: if secret storage fails during migration, legacy plaintext is retained until retry succeeds
+		val failBacking = InMemorySettings()
+		failBacking.putString("melokeep.base_url", "https://locked.example.com")
+		failBacking.putString("melokeep.bearer_token", "tok-locked")
+		val failingSecrets = object : MeloSecretStorage {
+			override fun getSecret(key: String): String? = null
+			override fun putSecret(key: String, value: String) {
+				throw IllegalStateException("Keychain locked")
+			}
+			override fun removeSecret(key: String) = Unit
+		}
+		val lockedStore = MeloSettingsStore(failBacking, failingSecrets)
+		assertEquals("tok-locked", lockedStore.currentConfig().bearerToken)
+		assertTrue(failBacking.hasKey(MeloSettingsStore.KEY_BEARER_TOKEN))
+
+		val recoveredSecrets = InMemoryMeloSecretStorage()
+		val recoveredStore = MeloSettingsStore(failBacking, recoveredSecrets)
+		assertEquals("tok-locked", recoveredStore.currentConfig().bearerToken)
+		assertFalse(failBacking.hasKey(MeloSettingsStore.KEY_BEARER_TOKEN))
+		assertEquals("tok-locked", recoveredSecrets.getSecret(MeloSettingsStore.bearerSecretKey("default")))
+	}
+
+	@Test
+	fun loginRejectsHttpsDowngradeAndCrossHostRedirectsWithoutSendingCredentials() = runTest {
+		val jsonHeaders = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+
+		// 1. HTTPS -> HTTP downgrade on login must be blocked; password must NEVER be sent to HTTP endpoint
+		run {
+			val store = MeloSettingsStore(InMemorySettings(), InMemoryMeloSecretStorage())
+			val requestedUrls = mutableListOf<String>()
+			val engine = MockEngine { request ->
+				val url = request.url.toString()
+				requestedUrls += url
+				when (url) {
+					"https://vps.example.com/api/auth/login" -> respond(
+						content = "",
+						status = HttpStatusCode.TemporaryRedirect,
+						headers = headersOf(HttpHeaders.Location, "http://vps.example.com/api/auth/login"),
+					)
+					else -> respond(
+						content = """{"success":true,"auth_enabled":true,"token":"should-not-happen"}""",
+						status = HttpStatusCode.OK,
+						headers = jsonHeaders,
+					)
+				}
+			}
+			val client = MeloKeepApiClient(store, engine)
+			val err = assertFailsWith<MeloApiException> {
+				client.login("https://vps.example.com", "admin", "SuperSecretPass!")
+			}
+			assertEquals(307, err.statusCode)
+			assertTrue(err.message.contains("HTTPS 降级重定向到 HTTP"))
+			assertEquals(listOf("https://vps.example.com/api/auth/login"), requestedUrls)
+			assertEquals("", store.currentConfig().baseUrl)
+			assertEquals("", store.currentConfig().bearerToken)
+			client.close()
+		}
+
+		// 2. Cross-host, protocol-relative, userinfo, port-change, and non-http redirects must all be blocked
+		val evilLocations = listOf(
+			"https://evil.example.com/api/auth/login",
+			"//evil.example.com/api/auth/login",
+			"https://vps.example.com@evil.example.com/api/auth/login",
+			"https://vps.example.com:8443/api/auth/login",
+			"https://vps.example.com.evil.com/api/auth/login",
+			"ftp://vps.example.com/api/auth/login",
+		)
+		for (evilLocation in evilLocations) {
+			val store = MeloSettingsStore(InMemorySettings(), InMemoryMeloSecretStorage())
+			val requestedUrls = mutableListOf<String>()
+			val engine = MockEngine { request ->
+				val url = request.url.toString()
+				requestedUrls += url
+				when (url) {
+					"https://vps.example.com/api/auth/login" -> respond(
+						content = "",
+						status = HttpStatusCode.MovedPermanently,
+						headers = headersOf(HttpHeaders.Location, evilLocation),
+					)
+					else -> respond(
+						content = """{"success":true,"auth_enabled":true,"token":"stolen"}""",
+						status = HttpStatusCode.OK,
+						headers = jsonHeaders,
+					)
+				}
+			}
+			val client = MeloKeepApiClient(store, engine)
+			val err = assertFailsWith<MeloApiException>("Expected rejection for Location: $evilLocation") {
+				client.login("https://vps.example.com", "admin", "TopSecretPassword")
+			}
+			assertEquals(301, err.statusCode)
+			assertEquals(
+				listOf("https://vps.example.com/api/auth/login"),
+				requestedUrls,
+				"Credentials must never be posted to redirected target: $evilLocation",
+			)
+			assertEquals("", store.currentConfig().baseUrl)
+			assertTrue(store.profiles.value.isEmpty())
+			client.close()
+		}
+
+		// 3. HTTP -> HTTPS cross-host redirect must ALSO be blocked
+		run {
+			val store = MeloSettingsStore(InMemorySettings(), InMemoryMeloSecretStorage())
+			val requestedUrls = mutableListOf<String>()
+			val engine = MockEngine { request ->
+				val url = request.url.toString()
+				requestedUrls += url
+				respond(
+					content = "",
+					status = HttpStatusCode.PermanentRedirect,
+					headers = headersOf(HttpHeaders.Location, "https://phishing.example.com/api/auth/login"),
+				)
+			}
+			val client = MeloKeepApiClient(store, engine)
+			val err = assertFailsWith<MeloApiException> {
+				client.login("http://vps.example.com", "admin", "TopSecretPassword")
+			}
+			assertEquals(308, err.statusCode)
+			assertEquals(listOf("http://vps.example.com/api/auth/login"), requestedUrls)
+			assertEquals("", store.currentConfig().baseUrl)
+			client.close()
+		}
+
+		// 4. Legitimate same-origin subpath redirect (308) and same-host HTTP:80 -> HTTPS:443 upgrade still work
+		run {
+			val store = MeloSettingsStore(InMemorySettings(), InMemoryMeloSecretStorage())
+			val postUrls = mutableListOf<String>()
+			val engine = MockEngine { request ->
+				val url = request.url.toString()
+				postUrls += url
+				when (url) {
+					"http://vps.example.com/api/auth/login" -> respond(
+						content = "",
+						status = HttpStatusCode.MovedPermanently,
+						headers = headersOf(HttpHeaders.Location, "https://vps.example.com:443/api/auth/login"),
+					)
+					"https://vps.example.com/api/auth/login",
+					"https://vps.example.com:443/api/auth/login" -> respond(
+						content = "",
+						status = HttpStatusCode.PermanentRedirect,
+						headers = headersOf(HttpHeaders.Location, "/melokeep/api/auth/login"),
+					)
+					"https://vps.example.com/melokeep/api/auth/login",
+					"https://vps.example.com:443/melokeep/api/auth/login" -> respond(
+						content = """{"success":true,"auth_enabled":true,"token":"ok-tok","token_id":"tid-ok","media_token":"mt-ok","media_token_expires_at":1900000000}""",
+						status = HttpStatusCode.OK,
+						headers = jsonHeaders,
+					)
+					else -> respond("{}", HttpStatusCode.NotFound, jsonHeaders)
+				}
+			}
+			val client = MeloKeepApiClient(store, engine)
+			val resp = client.login("http://vps.example.com", "admin", "secret")
+			assertTrue(resp.success)
+			assertEquals(3, postUrls.size)
+			assertEquals("ok-tok", store.currentConfig().bearerToken)
+			assertTrue(store.currentConfig().baseUrl.startsWith("https://vps.example.com"))
+			assertTrue(store.currentConfig().baseUrl.endsWith("/melokeep"))
+			client.close()
+		}
+	}
+
+	@Test
+	fun probeServerRejectsHttpsDowngradeAndNeverLeaksBearerTokenCrossHost() = runTest {
+		val jsonHeaders = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+		val store = MeloSettingsStore(InMemorySettings(), InMemoryMeloSecretStorage())
+		store.saveSession(
+			baseUrl = "https://primary.example.com",
+			username = "admin",
+			bearerToken = "super-secret-admin-bearer",
+			tokenId = "tid-1",
+			mediaToken = "1900000000.media",
+			mediaTokenExpiresAt = 1900000000L,
+			authEnabled = true,
+		)
+
+		// 1. Probing a different host must NOT send existing server's Authorization: Bearer header
+		run {
+			var capturedAuthHeader: String? = "UNSET"
+			val engine = MockEngine { request ->
+				capturedAuthHeader = request.headers[HttpHeaders.Authorization]
+				respond(
+					content = """{"ok":true,"version":"2.0.0","sources":4}""",
+					status = HttpStatusCode.OK,
+					headers = jsonHeaders,
+				)
+			}
+			val client = MeloKeepApiClient(store, engine)
+			val probe = client.probeServer("https://other.example.com")
+			assertEquals("https://other.example.com", probe.resolvedBaseUrl)
+			assertNull(capturedAuthHeader, "Bearer token for primary.example.com must not be sent to other.example.com")
+			client.close()
+		}
+
+		// 2. HTTPS -> HTTP redirect during probeServer must be rejected and must NOT fall back to HTTP
+		run {
+			val requestedUrls = mutableListOf<String>()
+			val engine = MockEngine { request ->
+				val url = request.url.toString()
+				requestedUrls += url
+				when (url) {
+					"https://primary.example.com/api/health" -> respond(
+						content = "",
+						status = HttpStatusCode.Found,
+						headers = headersOf(HttpHeaders.Location, "http://primary.example.com/api/health"),
+					)
+					else -> respond(
+						content = """{"ok":true,"version":"2.0.0","sources":4}""",
+						status = HttpStatusCode.OK,
+						headers = jsonHeaders,
+					)
+				}
+			}
+			val client = MeloKeepApiClient(store, engine)
+			val err = assertFailsWith<MeloApiException> {
+				client.probeServer("primary.example.com")
+			}
+			assertEquals(302, err.statusCode)
+			assertTrue(err.message.contains("HTTPS 降级重定向到 HTTP"))
+			assertEquals(listOf("https://primary.example.com/api/health"), requestedUrls)
+			client.close()
+		}
+
+		// 3. Cross-host redirect during probeServer must be rejected; evil host never receives request or Bearer token
+		run {
+			val requested = mutableListOf<Pair<String, String?>>()
+			val engine = MockEngine { request ->
+				val url = request.url.toString()
+				requested += url to request.headers[HttpHeaders.Authorization]
+				when (url) {
+					"https://primary.example.com/api/health" -> respond(
+						content = "",
+						status = HttpStatusCode.Found,
+						headers = headersOf(HttpHeaders.Location, "https://evil.example.com/api/health"),
+					)
+					else -> respond(
+						content = """{"ok":true,"version":"evil","sources":1}""",
+						status = HttpStatusCode.OK,
+						headers = jsonHeaders,
+					)
+				}
+			}
+			val client = MeloKeepApiClient(store, engine)
+			val err = assertFailsWith<MeloApiException> {
+				client.probeServer("https://primary.example.com")
+			}
+			assertEquals(302, err.statusCode)
+			assertTrue(err.message.contains("跨主机或跨端口重定向"))
+			assertEquals(1, requested.size)
+			assertEquals("https://primary.example.com/api/health", requested[0].first)
+			assertEquals("Bearer super-secret-admin-bearer", requested[0].second)
+			client.close()
+		}
+
+		// 4. Same-origin subpath redirect during probeServer succeeds and preserves auth on same origin
+		run {
+			val authHeaders = mutableListOf<String?>()
+			val engine = MockEngine { request ->
+				authHeaders += request.headers[HttpHeaders.Authorization]
+				when (request.url.toString()) {
+					"https://primary.example.com/api/health" -> respond(
+						content = "",
+						status = HttpStatusCode.PermanentRedirect,
+						headers = headersOf(HttpHeaders.Location, "/MeloKeep/api/health"),
+					)
+					"https://primary.example.com/MeloKeep/api/health" -> respond(
+						content = """{"ok":true,"version":"2.1.0","sources":6}""",
+						status = HttpStatusCode.OK,
+						headers = jsonHeaders,
+					)
+					else -> respond("{}", HttpStatusCode.NotFound, jsonHeaders)
+				}
+			}
+			val client = MeloKeepApiClient(store, engine)
+			val probe = client.probeServer("https://primary.example.com")
+			assertEquals("https://primary.example.com/MeloKeep", probe.resolvedBaseUrl)
+			assertEquals(listOf<String?>("Bearer super-secret-admin-bearer", "Bearer super-secret-admin-bearer"), authHeaders)
+			client.close()
+		}
+	}
+
+	@Test
+	fun appUpdateUrlValidatorEnforcesHttpsAndOfficialGitHubWhitelist() {
+		// Allowed official GitHub Release download URLs
+		val validUrls = listOf(
+			"https://github.com/Agonie0v0/melokeep/releases/download/v1.5.0/MeloKeep.apk",
+			"https://github.com:443/Agonie0v0/melokeep/releases/download/v1.5.0/MeloKeep.ipa",
+			"https://objects.githubusercontent.com/github-production-release-asset-2e65be/12345/abcd?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=deadbeef",
+			"https://release-assets.githubusercontent.com/github-production-release-asset-2e65be/12345/MeloKeep.apk?sp=r",
+			"https://github-releases.githubusercontent.com/12345/MeloKeep.apk?sv=2023-01-01",
+			"HTTPS://GITHUB.COM/Agonie0v0/melokeep/releases/download/v1.5.0/MeloKeep.apk",
+		)
+		for (url in validUrls) {
+			assertNull(MeloAppUpdateUrlValidator.validateDownloadUrl(url), "Expected valid URL: $url")
+			assertTrue(MeloAppUpdateUrlValidator.isAllowedDownloadUrl(url), "Expected allowed URL: $url")
+			assertEquals(url, MeloAppUpdateUrlValidator.requireAllowedDownloadUrl(url))
+		}
+
+		// Rejected URLs: http://, off-whitelist domains, userinfo, non-443 ports, backslashes, malformed
+		val invalidUrls = listOf(
+			"",
+			"   ",
+			"http://github.com/Agonie0v0/melokeep/releases/download/v1.5.0/MeloKeep.apk",
+			"http://objects.githubusercontent.com/github-production-release-asset/12345/MeloKeep.apk",
+			"https://evil.example.com/MeloKeep.apk",
+			"https://github.com.evil.com/Agonie0v0/melokeep/releases/download/v1.5.0/MeloKeep.apk",
+			"https://evil-github.com/MeloKeep.apk",
+			"https://sub.objects.githubusercontent.com/MeloKeep.apk",
+			"https://raw.githubusercontent.com/Agonie0v0/melokeep/main/MeloKeep.apk",
+			"https://api.github.com/repos/Agonie0v0/melokeep/releases/assets/123",
+			"https://github.com@evil.example.com/MeloKeep.apk",
+			"https://user:pass@github.com/Agonie0v0/melokeep/releases/download/v1.5.0/MeloKeep.apk",
+			"https://github.com:8443/Agonie0v0/melokeep/releases/download/v1.5.0/MeloKeep.apk",
+			"https://github.com\\@evil.example.com/MeloKeep.apk",
+			"https://github.com/Agonie0v0/melokeep/MeloKeep.apk\r\nX-Injected: 1",
+			"https://github.com/Agonie0v0/melokeep/MeloKeep 1.apk",
+			"https://github.com",
+			"https://github.com/",
+			"https://github.com?foo=bar",
+			"//github.com/Agonie0v0/melokeep/releases/download/v1.5.0/MeloKeep.apk",
+			"file:///data/local/tmp/MeloKeep.apk",
+			"javascript:alert(1)",
+			"ftp://github.com/MeloKeep.apk",
+		)
+		for (url in invalidUrls) {
+			assertNotNull(MeloAppUpdateUrlValidator.validateDownloadUrl(url), "Expected rejected URL: $url")
+			assertFalse(MeloAppUpdateUrlValidator.isAllowedDownloadUrl(url), "Expected disallowed URL: $url")
+			assertFailsWith<IllegalArgumentException>("Expected requireAllowedDownloadUrl to throw for: $url") {
+				MeloAppUpdateUrlValidator.requireAllowedDownloadUrl(url)
+			}
+		}
+
+		// Redirect target validation: allows GitHub -> official CDN domains, blocks downgrade & hostile redirects
+		val initialGithubUrl = "https://github.com/Agonie0v0/melokeep/releases/download/v1.5.0/MeloKeep.apk"
+		assertNull(
+			MeloAppUpdateUrlValidator.validateRedirectTarget(
+				initialGithubUrl,
+				"https://objects.githubusercontent.com/github-production-release-asset-2e65be/999/MeloKeep.apk?X-Amz-Signature=abc",
+			)
+		)
+		assertNull(
+			MeloAppUpdateUrlValidator.validateRedirectTarget(
+				initialGithubUrl,
+				"https://release-assets.githubusercontent.com/github-production-release-asset-2e65be/999/MeloKeep.apk?sp=r",
+			)
+		)
+		assertNull(
+			MeloAppUpdateUrlValidator.validateRedirectTarget(
+				initialGithubUrl,
+				"https://github-releases.githubusercontent.com/999/MeloKeep.apk",
+			)
+		)
+		assertNull(
+			MeloAppUpdateUrlValidator.validateRedirectTarget(
+				initialGithubUrl,
+				"/Agonie0v0/melokeep/releases/download/v1.5.0/MeloKeep-signed.apk",
+			)
+		)
+		assertNotNull(
+			MeloAppUpdateUrlValidator.validateRedirectTarget(
+				initialGithubUrl,
+				"http://objects.githubusercontent.com/github-production-release-asset-2e65be/999/MeloKeep.apk",
+			)
+		)
+		assertNotNull(
+			MeloAppUpdateUrlValidator.validateRedirectTarget(
+				initialGithubUrl,
+				"https://attacker.example.com/trojan.apk",
+			)
+		)
+		assertNotNull(
+			MeloAppUpdateUrlValidator.validateRedirectTarget(
+				initialGithubUrl,
+				"//attacker.example.com/trojan.apk",
+			)
+		)
+		assertNotNull(
+			MeloAppUpdateUrlValidator.validateRedirectTarget(
+				initialGithubUrl,
+				"https://github.com@attacker.example.com/trojan.apk",
+			)
+		)
+	}
 }
 
 class MeloSourceLabelRegistryTest {

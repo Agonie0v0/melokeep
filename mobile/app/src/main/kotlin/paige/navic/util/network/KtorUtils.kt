@@ -52,9 +52,13 @@ fun buildOkHttpConfig(
 	dnsResolver: Dns? = null,
 	customHeaders: Map<String, String>? = null,
 	connectTimeoutSeconds: Long = 3L,
-	readTimeoutSeconds: Long? = null
+	readTimeoutSeconds: Long? = null,
+	followRedirects: Boolean = true,
+	followSslRedirects: Boolean = true,
 ): OkHttpClient.Builder {
 	return OkHttpClient.Builder().apply {
+		followRedirects(followRedirects)
+		followSslRedirects(followSslRedirects)
 		proxyUrl?.let {
 			proxy(extractProxyConfigFromUrl(it))
 		}
@@ -102,7 +106,9 @@ fun createOkHttpClient(
 	dnsResolver: Dns? = null,
 	customHeaders: Map<String, String>? = null,
 	connectTimeoutSeconds: Long = 3L,
-	readTimeoutSeconds: Long? = null
+	readTimeoutSeconds: Long? = null,
+	followRedirects: Boolean = true,
+	followSslRedirects: Boolean = true,
 ): OkHttpClient {
 	return buildOkHttpConfig(
 		proxyUrl = proxyUrl,
@@ -110,7 +116,9 @@ fun createOkHttpClient(
 		dnsResolver = dnsResolver,
 		customHeaders = customHeaders,
 		connectTimeoutSeconds = connectTimeoutSeconds,
-		readTimeoutSeconds = readTimeoutSeconds
+		readTimeoutSeconds = readTimeoutSeconds,
+		followRedirects = followRedirects,
+		followSslRedirects = followSslRedirects,
 	).build()
 }
 

@@ -103,6 +103,7 @@ import io.github.agonie0v0.melokeep.shared.MeloSettingsController
 import io.github.agonie0v0.melokeep.shared.MeloSettingsStore
 import io.github.agonie0v0.melokeep.shared.MeloSettingsUiState
 import io.github.agonie0v0.melokeep.shared.MeloSystemUpdateSettings
+import io.github.agonie0v0.melokeep.shared.MeloAppUpdateUrlValidator
 import io.github.agonie0v0.melokeep.shared.findIosIpaAsset
 import io.github.agonie0v0.melokeep.shared.hasIosUpdateFor
 import io.ktor.http.encodeURLParameter
@@ -3171,62 +3172,72 @@ internal fun IosAppUpdateDialog(
 						}
 
 						if (hasUpdate && ipaAsset != null) {
-							val encodedIpa = ipaAsset.downloadUrl.encodeURLParameter()
-							val sidestoreUrl = "sidestore://install?url=$encodedIpa"
-							val altstoreUrl = "altstore://install?url=$encodedIpa"
+							val ipaUrlError = MeloAppUpdateUrlValidator.validateDownloadUrl(ipaAsset.downloadUrl)
+							if (ipaUrlError != null) {
+								Text(
+									text = ipaUrlError,
+									style = MaterialTheme.typography.bodySmall,
+									color = MaterialTheme.colorScheme.error,
+								)
+							} else {
+								val safeIpaUrl = ipaAsset.downloadUrl.trim()
+								val encodedIpa = safeIpaUrl.encodeURLParameter()
+								val sidestoreUrl = "sidestore://install?url=$encodedIpa"
+								val altstoreUrl = "altstore://install?url=$encodedIpa"
 
-							Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-								Button(
-									onClick = {
-										if (!iosOpenExternalUrl(sidestoreUrl)) {
-											launchFeedback = "未能拉起 SideStore，请确认已安装 SideStore 或尝试直接下载 IPA"
-										}
-									},
-									shape = RoundedCornerShape(10.dp),
-									modifier = Modifier.fillMaxWidth(),
-								) {
-									Text("用 SideStore 安装")
-								}
-
-								FilledTonalButton(
-									onClick = {
-										if (!iosOpenExternalUrl(altstoreUrl)) {
-											launchFeedback = "未能拉起 AltStore，请确认已安装 AltStore 或尝试直接下载 IPA"
-										}
-									},
-									shape = RoundedCornerShape(10.dp),
-									modifier = Modifier.fillMaxWidth(),
-								) {
-									Text("用 AltStore 安装")
-								}
-
-								Row(
-									modifier = Modifier.fillMaxWidth(),
-									horizontalArrangement = Arrangement.spacedBy(8.dp),
-								) {
-									OutlinedButton(
+								Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+									Button(
 										onClick = {
-											if (!iosOpenExternalUrl(ipaAsset.downloadUrl)) {
-												launchFeedback = "无法打开 IPA 下载地址"
+											if (!iosOpenExternalUrl(sidestoreUrl)) {
+												launchFeedback = "未能拉起 SideStore，请确认已安装 SideStore 或尝试直接下载 IPA"
 											}
 										},
 										shape = RoundedCornerShape(10.dp),
-										contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-										modifier = Modifier.weight(1f),
+										modifier = Modifier.fillMaxWidth(),
 									) {
-										Text("直接下载 IPA", maxLines = 1, overflow = TextOverflow.Ellipsis)
+										Text("用 SideStore 安装")
 									}
-									OutlinedButton(
+
+									FilledTonalButton(
 										onClick = {
-											clipboard.setText(AnnotatedString(ipaAsset.downloadUrl))
-											launchFeedback = "已复制 IPA 下载链接"
-											onShowNotice("已复制 IPA 下载链接")
+											if (!iosOpenExternalUrl(altstoreUrl)) {
+												launchFeedback = "未能拉起 AltStore，请确认已安装 AltStore 或尝试直接下载 IPA"
+											}
 										},
 										shape = RoundedCornerShape(10.dp),
-										contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-										modifier = Modifier.weight(1f),
+										modifier = Modifier.fillMaxWidth(),
 									) {
-										Text("复制链接", maxLines = 1, overflow = TextOverflow.Ellipsis)
+										Text("用 AltStore 安装")
+									}
+
+									Row(
+										modifier = Modifier.fillMaxWidth(),
+										horizontalArrangement = Arrangement.spacedBy(8.dp),
+									) {
+										OutlinedButton(
+											onClick = {
+												if (!iosOpenExternalUrl(safeIpaUrl)) {
+													launchFeedback = "无法打开 IPA 下载地址"
+												}
+											},
+											shape = RoundedCornerShape(10.dp),
+											contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+											modifier = Modifier.weight(1f),
+										) {
+											Text("直接下载 IPA", maxLines = 1, overflow = TextOverflow.Ellipsis)
+										}
+										OutlinedButton(
+											onClick = {
+												clipboard.setText(AnnotatedString(safeIpaUrl))
+												launchFeedback = "已复制 IPA 下载链接"
+												onShowNotice("已复制 IPA 下载链接")
+											},
+											shape = RoundedCornerShape(10.dp),
+											contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+											modifier = Modifier.weight(1f),
+										) {
+											Text("复制链接", maxLines = 1, overflow = TextOverflow.Ellipsis)
+										}
 									}
 								}
 							}
