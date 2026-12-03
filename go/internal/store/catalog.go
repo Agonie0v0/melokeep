@@ -712,25 +712,61 @@ func folderPathKeyPrefix(caseMode, folder string) string {
 	return clean
 }
 
-// ListAssetsByFolderPrefix returns all non-deleted assets located inside folder or its subdirectories.
-func (s *Store) ListAssetsByFolderPrefix(ctx context.Context, rootID, caseMode, folder string) ([]AssetRecord, error) {
-	prefixKey := folderPathKeyPrefix(caseMode, folder)
+func (s *Store) resolveRootCaseMode(ctx context.Context, rootID, fallback string) (string, error) {
+	if strings.TrimSpace(rootID) != "" {
+		rootRec, ok, err := s.GetRoot(ctx, rootID)
+		if err != nil {
+			return "", err
+		}
+		if ok && (rootRec.PathCaseMode == "sensitive" || rootRec.PathCaseMode == "insensitive") {
+			return rootRec.PathCaseMode, nil
+		}
+	}
+	if fallback == "insensitive" {
+		return "insensitive", nil
+	}
+	return "sensitive", nil
+}
+
+func resolveRootCaseModeTx(ctx context.Context, tx *sql.Tx, rootID, fallback string) (string, error) {
+	if strings.TrimSpace(rootID) != "" {
+		var mode string
+		err := tx.QueryRowContext(ctx, `SELECT path_case_mode FROM roots WHERE id = ?`, rootID).Scan(&mode)
+		if err == nil && (mode == "sensitive" || mode == "insensitive") {
+			return mode, nil
+		}
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return "", err
+		}
+	}
+	if fallback == "insensitive" {
+		return "insensitive", nil
+	}
+	return "sensitive", nil
+}
+
+type assetQueryer interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
+func listAssetsByFolderPrefixQuery(ctx context.Context, q assetQueryer, rootID, effectiveCaseMode, cleanFolder string) ([]AssetRecord, error) {
+	prefixKey := folderPathKeyPrefix(effectiveCaseMode, cleanFolder)
 	if prefixKey == "" || prefixKey == "." {
 		return nil, model.NewError(model.ErrInvalidInput, http.StatusBadRequest, "不支持按根目录前缀查询")
 	}
-	pattern := escapeSQLiteLike(prefixKey) + "/%"
-	rows, err := s.reader.QueryContext(ctx, `
+	rows, err := q.QueryContext(ctx, `
 		SELECT id, root_id, rel_path, path_key, folder, name, status, editable,
 		       size, mtime_ns, revision, title, artist, album, duration_ms,
 		       metadata_json, locks_json, origin_json, indexed_generation, updated_at
 		FROM assets
-		WHERE root_id = ? AND status != 'deleted' AND path_key LIKE ? ESCAPE '\'
+		WHERE root_id = ? AND status != 'deleted' AND path_key >= ? AND path_key < ?
 		ORDER BY path_key ASC
-	`, rootID, pattern)
+	`, rootID, prefixKey+"/", prefixKey+"0")
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
+	caseInsensitive := effectiveCaseMode == "insensitive"
 	var out []AssetRecord
 	for rows.Next() {
 		var a AssetRecord
@@ -743,6 +779,12 @@ func (s *Store) ListAssetsByFolderPrefix(ctx context.Context, rootID, caseMode, 
 		); err != nil {
 			return nil, err
 		}
+		if _, ok := suffixAfterFolderSegs(filepath.ToSlash(a.PathKey), prefixKey, caseInsensitive); !ok {
+			continue
+		}
+		if _, ok := suffixAfterFolderSegs(filepath.ToSlash(a.RelPath), cleanFolder, caseInsensitive); !ok {
+			continue
+		}
 		a.Editable = editable == 1
 		_ = json.Unmarshal([]byte(metaJSON), &a.Metadata)
 		_ = json.Unmarshal([]byte(locksJSON), &a.LockedFields)
@@ -751,34 +793,54 @@ func (s *Store) ListAssetsByFolderPrefix(ctx context.Context, rootID, caseMode, 
 	return out, rows.Err()
 }
 
-// SoftDeleteAssetsByFolder marks all non-deleted assets under folder as deleted and returns their IDs.
-func (s *Store) SoftDeleteAssetsByFolder(ctx context.Context, rootID, caseMode, folder string) ([]string, error) {
-	assets, err := s.ListAssetsByFolderPrefix(ctx, rootID, caseMode, folder)
+// ListAssetsByFolderPrefix returns all non-deleted assets located inside folder or its subdirectories.
+func (s *Store) ListAssetsByFolderPrefix(ctx context.Context, rootID, caseMode, folder string) ([]AssetRecord, error) {
+	cleanFolder := strings.Trim(strings.TrimSpace(filepath.ToSlash(folder)), "/")
+	if cleanFolder == "" || cleanFolder == "." {
+		return nil, model.NewError(model.ErrInvalidInput, http.StatusBadRequest, "不支持按根目录前缀查询")
+	}
+	effectiveCaseMode, err := s.resolveRootCaseMode(ctx, rootID, caseMode)
 	if err != nil {
 		return nil, err
 	}
-	if len(assets) == 0 {
-		return nil, nil
+	return listAssetsByFolderPrefixQuery(ctx, s.reader, rootID, effectiveCaseMode, cleanFolder)
+}
+
+// SoftDeleteAssetsByFolder marks all non-deleted assets under folder as deleted and returns their IDs.
+func (s *Store) SoftDeleteAssetsByFolder(ctx context.Context, rootID, caseMode, folder string) ([]string, error) {
+	cleanFolder := strings.Trim(strings.TrimSpace(filepath.ToSlash(folder)), "/")
+	if cleanFolder == "" || cleanFolder == "." {
+		return nil, model.NewError(model.ErrInvalidInput, http.StatusBadRequest, "不支持按根目录前缀查询")
 	}
 	now := time.Now().UTC().UnixMilli()
-	prefixKey := folderPathKeyPrefix(caseMode, folder)
-	pattern := escapeSQLiteLike(prefixKey) + "/%"
-	ids := make([]string, 0, len(assets))
-	for _, a := range assets {
-		ids = append(ids, a.ID)
-	}
-	err = s.WithTx(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `
-			UPDATE assets
-			SET status = 'deleted',
-			    path_key = CASE WHEN instr(path_key, '#deleted:') = 0 THEN path_key || '#deleted:' || id ELSE path_key END,
-			    revision = revision + 1,
-			    updated_at = ?
-			WHERE root_id = ? AND status != 'deleted' AND path_key LIKE ? ESCAPE '\'
-		`, now, rootID, pattern); err != nil {
+	var ids []string
+	err := s.WithTx(ctx, func(tx *sql.Tx) error {
+		effectiveCaseMode, err := resolveRootCaseModeTx(ctx, tx, rootID, caseMode)
+		if err != nil {
 			return err
 		}
-		_, err := incrementIndexRevisionTx(ctx, tx, nil, now)
+		assets, err := listAssetsByFolderPrefixQuery(ctx, tx, rootID, effectiveCaseMode, cleanFolder)
+		if err != nil {
+			return err
+		}
+		if len(assets) == 0 {
+			return nil
+		}
+		ids = make([]string, 0, len(assets))
+		for _, a := range assets {
+			if _, err := tx.ExecContext(ctx, `
+				UPDATE assets
+				SET status = 'deleted',
+				    path_key = CASE WHEN instr(path_key, '#deleted:') = 0 THEN path_key || '#deleted:' || id ELSE path_key END,
+				    revision = revision + 1,
+				    updated_at = ?
+				WHERE id = ? AND status != 'deleted'
+			`, now, a.ID); err != nil {
+				return err
+			}
+			ids = append(ids, a.ID)
+		}
+		_, err = incrementIndexRevisionTx(ctx, tx, nil, now)
 		return err
 	})
 	if err != nil {
@@ -812,20 +874,31 @@ func suffixAfterFolderSegs(relSlashed, cleanOld string, caseInsensitive bool) (s
 
 // RelocateFolderAssets updates rel_path, path_key, and folder for all active assets moved from oldFolder to newFolder.
 func (s *Store) RelocateFolderAssets(ctx context.Context, oldRootID, oldCaseMode, oldFolder, newRootID, newCaseMode, newFolder string) error {
-	assets, err := s.ListAssetsByFolderPrefix(ctx, oldRootID, oldCaseMode, oldFolder)
-	if err != nil {
-		return err
-	}
 	cleanOld := strings.Trim(strings.TrimSpace(filepath.ToSlash(oldFolder)), "/")
+	if cleanOld == "" || cleanOld == "." {
+		return model.NewError(model.ErrInvalidInput, http.StatusBadRequest, "不支持按根目录前缀查询")
+	}
 	cleanNew := strings.Trim(strings.TrimSpace(filepath.ToSlash(newFolder)), "/")
 	now := time.Now().UTC().UnixMilli()
 	return s.WithTx(ctx, func(tx *sql.Tx) error {
+		effOldCaseMode, err := resolveRootCaseModeTx(ctx, tx, oldRootID, oldCaseMode)
+		if err != nil {
+			return err
+		}
+		effNewCaseMode, err := resolveRootCaseModeTx(ctx, tx, newRootID, newCaseMode)
+		if err != nil {
+			return err
+		}
+		assets, err := listAssetsByFolderPrefixQuery(ctx, tx, oldRootID, effOldCaseMode, cleanOld)
+		if err != nil {
+			return err
+		}
 		if len(assets) == 0 {
 			return nil
 		}
 		for _, a := range assets {
 			relSlashed := filepath.ToSlash(a.RelPath)
-			suffix, ok := suffixAfterFolderSegs(relSlashed, cleanOld, oldCaseMode == "insensitive")
+			suffix, ok := suffixAfterFolderSegs(relSlashed, cleanOld, effOldCaseMode == "insensitive")
 			if !ok {
 				continue
 			}
@@ -838,7 +911,7 @@ func (s *Store) RelocateFolderAssets(ctx context.Context, oldRootID, oldCaseMode
 				nextFolder = ""
 			}
 			nextKey := filepath.ToSlash(filepath.Clean(nextRel))
-			if newCaseMode == "insensitive" {
+			if effNewCaseMode == "insensitive" {
 				nextKey = strings.ToLower(nextKey)
 			}
 			// Rename any stale deleted tombstone at target key instead of deleting it.
@@ -858,7 +931,7 @@ func (s *Store) RelocateFolderAssets(ctx context.Context, oldRootID, oldCaseMode
 				return err
 			}
 		}
-		_, err := incrementIndexRevisionTx(ctx, tx, nil, now)
+		_, err = incrementIndexRevisionTx(ctx, tx, nil, now)
 		return err
 	})
 }
