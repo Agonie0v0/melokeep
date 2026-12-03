@@ -3,7 +3,6 @@ package httpapi
 import (
 	"context"
 	"net/http"
-	"strings"
 
 	"github.com/agonie0v0/melokeep/internal/auth"
 	"github.com/agonie0v0/melokeep/internal/dockerupdate"
@@ -45,7 +44,13 @@ func (s *Server) handleSystemUpdateApply(w http.ResponseWriter, r *http.Request)
 	if _, ok := decodeJSONOptional(w, r, s.defaultJSONLimit(), &req); !ok {
 		return
 	}
-	st, err := s.ensureSelfUpdater().Start(r.Context(), strings.TrimSpace(req.TargetImage))
+	if req.TargetImage != "" {
+		if _, err := dockerupdate.ParseImageRef(req.TargetImage); err != nil {
+			writeDomainError(w, model.NewError(model.ErrInvalidInput, http.StatusBadRequest, "目标镜像格式无效："+err.Error()))
+			return
+		}
+	}
+	st, err := s.ensureSelfUpdater().Start(r.Context(), req.TargetImage)
 	if err != nil {
 		writeDomainError(w, err)
 		return

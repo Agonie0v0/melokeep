@@ -13,24 +13,64 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/agonie0v0/melokeep/internal/model"
 )
 
 const (
-	DefaultSocketPath      = "/var/run/docker.sock"
-	DefaultHelperBinary    = "/usr/local/bin/melokeep"
-	ReasonSocketMissing    = "请在 docker-compose.yml 中挂载 /var/run/docker.sock:/var/run/docker.sock 后重启容器，即可启用单容器一键更新"
-	ReasonSocketPermDenied = "已检测到 /var/run/docker.sock 但无读写权限，请检查宿主机 docker.sock 权限"
+	DefaultSocketPath         = "/var/run/docker.sock"
+	DefaultHelperBinary       = "/usr/local/bin/melokeep"
+	OfficialImageRepository   = "ghcr.io/agonie0v0/melokeep"
+	DefaultHealthWaitTimeout  = 60 * time.Second
+	DefaultHealthPollInterval = 1 * time.Second
+	DefaultStableRunningTime  = 3 * time.Second
+	ReasonSocketMissing       = "请在 docker-compose.yml 中挂载 /var/run/docker.sock:/var/run/docker.sock 后重启容器，即可启用单容器一键更新"
+	ReasonSocketPermDenied    = "已检测到 /var/run/docker.sock 但无读写权限，请检查宿主机 docker.sock 权限"
 )
 
 var (
 	mountInfoContainerIDRe = regexp.MustCompile(`/docker/containers/([0-9a-fA-F]{64})\b`)
 	hex64Re                = regexp.MustCompile(`([0-9a-fA-F]{64})`)
+	imageRegistryHostRe    = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*$`)
+	imageRepoPartRe        = regexp.MustCompile(`^[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*$`)
+	imageTagRe             = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$`)
+	imageDigestRe          = regexp.MustCompile(`^(?:sha256:[0-9a-f]{64}|sha512:[0-9a-f]{128})$`)
 )
+
+// ParsedImageRef represents a strictly parsed and canonicalized Docker/OCI image reference.
+type ParsedImageRef struct {
+	Raw        string
+	Registry   string
+	Repository string
+	FullRepo   string
+	Tag        string
+	Digest     string
+	Normalized string
+}
+
+// ContainerHealth represents the subset of Docker Engine State.Health fields.
+type ContainerHealth struct {
+	Status        string `json:"Status"`
+	FailingStreak int    `json:"FailingStreak"`
+}
+
+// ContainerState represents the subset of Docker Engine State fields used for readiness verification.
+type ContainerState struct {
+	Status     string           `json:"Status"`
+	Running    bool             `json:"Running"`
+	Restarting bool             `json:"Restarting"`
+	OOMKilled  bool             `json:"OOMKilled"`
+	Dead       bool             `json:"Dead"`
+	ExitCode   int              `json:"ExitCode"`
+	Error      string           `json:"Error"`
+	Health     *ContainerHealth `json:"Health,omitempty"`
+}
 
 // Options configures self-update probing and execution.
 type Options struct {
@@ -49,11 +89,12 @@ type Options struct {
 
 // ContainerInspect represents the subset of Docker Engine /containers/{id}/json fields used for recreation.
 type ContainerInspect struct {
-	ID              string         `json:"Id"`
-	Name            string         `json:"Name"`
-	Image           string         `json:"Image"`
-	Config          map[string]any `json:"Config"`
-	HostConfig      map[string]any `json:"HostConfig"`
+	ID              string          `json:"Id"`
+	Name            string          `json:"Name"`
+	Image           string          `json:"Image"`
+	State           *ContainerState `json:"State,omitempty"`
+	Config          map[string]any  `json:"Config"`
+	HostConfig      map[string]any  `json:"HostConfig"`
 	NetworkSettings struct {
 		Networks map[string]any `json:"Networks"`
 	} `json:"NetworkSettings"`
@@ -410,11 +451,205 @@ func (c *Client) ConnectNetwork(ctx context.Context, networkName, containerID st
 	return nil
 }
 
+// ParseImageRef strictly parses and validates a Docker/OCI image reference into registry,
+// repository, tag, and digest components. It rejects whitespace, control characters,
+// path traversal, bare digests, and malformed tags or digests.
+func ParseImageRef(raw string) (ParsedImageRef, error) {
+	if raw == "" {
+		return ParsedImageRef{}, errors.New("镜像引用不能为空")
+	}
+	if len(raw) > 512 {
+		return ParsedImageRef{}, errors.New("镜像引用长度超限")
+	}
+	for _, r := range raw {
+		if r <= 0x20 || r == 0x7f || unicode.IsSpace(r) || unicode.IsControl(r) {
+			return ParsedImageRef{}, errors.New("镜像引用包含非法空白或控制字符")
+		}
+	}
+	if strings.Contains(raw, "://") || strings.ContainsRune(raw, '\\') {
+		return ParsedImageRef{}, errors.New("镜像引用格式非法")
+	}
+	lowerRaw := strings.ToLower(raw)
+	if strings.HasPrefix(lowerRaw, "sha256:") || strings.HasPrefix(lowerRaw, "sha512:") {
+		return ParsedImageRef{}, errors.New("镜像引用缺少仓库路径，不能直接使用裸摘要")
+	}
+	if strings.Count(raw, "@") > 1 {
+		return ParsedImageRef{}, errors.New("镜像引用包含多余的 @ 字符")
+	}
+
+	nameAndTag := raw
+	digest := ""
+	if atIdx := strings.IndexByte(raw, '@'); atIdx >= 0 {
+		nameAndTag = raw[:atIdx]
+		digest = raw[atIdx+1:]
+		if !imageDigestRe.MatchString(digest) {
+			return ParsedImageRef{}, errors.New("镜像摘要格式无效（需为 sha256:<64位小写十六进制>）")
+		}
+	}
+
+	name := nameAndTag
+	tag := ""
+	lastSlash := strings.LastIndexByte(nameAndTag, '/')
+	lastColon := strings.LastIndexByte(nameAndTag, ':')
+	if lastColon > lastSlash {
+		name = nameAndTag[:lastColon]
+		tag = nameAndTag[lastColon+1:]
+		if strings.ContainsRune(name[lastSlash+1:], ':') {
+			return ParsedImageRef{}, errors.New("镜像标签格式无效")
+		}
+		if !imageTagRe.MatchString(tag) || strings.Contains(tag, "..") {
+			return ParsedImageRef{}, errors.New("镜像标签格式无效")
+		}
+	}
+
+	if name == "" || strings.HasPrefix(name, "/") || strings.HasSuffix(name, "/") || strings.Contains(name, "//") {
+		return ParsedImageRef{}, errors.New("镜像仓库路径格式无效")
+	}
+
+	parts := strings.Split(name, "/")
+	registry := "docker.io"
+	var repoParts []string
+	if len(parts) > 1 && (strings.ContainsAny(parts[0], ".:") || strings.EqualFold(parts[0], "localhost")) {
+		normReg, err := validateRegistryHost(parts[0])
+		if err != nil {
+			return ParsedImageRef{}, err
+		}
+		registry = normReg
+		repoParts = parts[1:]
+	} else if len(parts) == 1 {
+		repoParts = []string{"library", parts[0]}
+	} else {
+		repoParts = parts
+	}
+
+	if len(repoParts) == 0 {
+		return ParsedImageRef{}, errors.New("镜像仓库路径不能为空")
+	}
+	for _, seg := range repoParts {
+		if seg == "" || seg == "." || seg == ".." || !imageRepoPartRe.MatchString(seg) {
+			return ParsedImageRef{}, errors.New("镜像仓库路径包含非法字符、路径段或大写字母")
+		}
+	}
+	repository := strings.Join(repoParts, "/")
+	if len(repository) > 255 {
+		return ParsedImageRef{}, errors.New("镜像仓库路径过长")
+	}
+
+	fullRepo := registry + "/" + repository
+	if tag == "" && digest == "" {
+		tag = "latest"
+	}
+	normalized := fullRepo
+	if tag != "" {
+		normalized += ":" + tag
+	}
+	if digest != "" {
+		normalized += "@" + digest
+	}
+	return ParsedImageRef{
+		Raw:        raw,
+		Registry:   registry,
+		Repository: repository,
+		FullRepo:   fullRepo,
+		Tag:        tag,
+		Digest:     digest,
+		Normalized: normalized,
+	}, nil
+}
+
+func validateRegistryHost(raw string) (string, error) {
+	reg := strings.ToLower(raw)
+	if reg == "" || len(reg) > 255 {
+		return "", errors.New("镜像仓库域名无效")
+	}
+	var host, port string
+	if strings.HasPrefix(reg, "[") {
+		h, p, err := net.SplitHostPort(reg)
+		if err != nil {
+			if strings.HasSuffix(reg, "]") {
+				h = strings.TrimSuffix(strings.TrimPrefix(reg, "["), "]")
+			} else {
+				return "", errors.New("镜像仓库 IPv6 地址格式无效")
+			}
+		} else {
+			if p == "" {
+				return "", errors.New("镜像仓库端口不能为空")
+			}
+			port = p
+		}
+		if net.ParseIP(h) == nil {
+			return "", errors.New("镜像仓库 IPv6 地址无效")
+		}
+		host = "[" + h + "]"
+	} else {
+		if strings.Count(reg, ":") > 1 {
+			return "", errors.New("镜像仓库地址格式无效")
+		}
+		host = reg
+		if cIdx := strings.IndexByte(reg, ':'); cIdx >= 0 {
+			host = reg[:cIdx]
+			port = reg[cIdx+1:]
+		}
+		if host == "" || len(host) > 253 || !imageRegistryHostRe.MatchString(host) {
+			return "", errors.New("镜像仓库主机名格式无效")
+		}
+	}
+	if strings.ContainsRune(reg, ':') && !strings.HasPrefix(reg, "[") || port != "" {
+		if port == "" {
+			return "", errors.New("镜像仓库端口不能为空")
+		}
+		for i := 0; i < len(port); i++ {
+			if port[i] < '0' || port[i] > '9' {
+				return "", errors.New("镜像仓库端口必须为数字")
+			}
+		}
+		n, err := strconv.Atoi(port)
+		if err != nil || n < 1 || n > 65535 {
+			return "", errors.New("镜像仓库端口超出有效范围")
+		}
+	}
+	if port == "" && (host == "index.docker.io" || host == "registry-1.docker.io") {
+		return "docker.io", nil
+	}
+	if port != "" {
+		return host + ":" + port, nil
+	}
+	return host, nil
+}
+
+func isOfficialImageRepository(fullRepo string) bool {
+	return fullRepo == OfficialImageRepository
+}
+
+// ValidateTargetImage ensures targetImage has valid syntax and points strictly to either
+// the currently running container's repository or the official MeloKeep repository whitelist.
+func ValidateTargetImage(targetImage, currentContainerImage string) (ParsedImageRef, error) {
+	parsed, err := ParseImageRef(targetImage)
+	if err != nil {
+		return ParsedImageRef{}, model.NewError(model.ErrInvalidInput, http.StatusBadRequest, "目标镜像格式无效："+err.Error())
+	}
+	if isOfficialImageRepository(parsed.FullRepo) {
+		return parsed, nil
+	}
+	if cur := strings.TrimSpace(currentContainerImage); cur != "" {
+		if curParsed, curErr := ParseImageRef(cur); curErr == nil {
+			if parsed.FullRepo == curParsed.FullRepo {
+				return parsed, nil
+			}
+		}
+	}
+	return ParsedImageRef{}, model.NewError(
+		model.ErrForbidden,
+		http.StatusForbidden,
+		fmt.Sprintf("禁止使用未授权的第三方镜像仓库 %s（仅允许当前容器同仓库或官方仓库 %s）", parsed.FullRepo, OfficialImageRepository),
+	)
+}
+
 // NormalizeImageRef appends :latest if an image reference has neither a tag nor a digest.
 func NormalizeImageRef(imageRef string) string {
 	ref := strings.TrimSpace(imageRef)
 	if ref == "" {
-		return "ghcr.io/agonie0v0/melokeep:latest"
+		return OfficialImageRepository + ":latest"
 	}
 	if strings.Contains(ref, "@") {
 		return ref
@@ -431,7 +666,13 @@ func NormalizeImageRef(imageRef string) string {
 func SplitImageRef(imageRef string) (string, string) {
 	ref := NormalizeImageRef(imageRef)
 	if idx := strings.Index(ref, "@"); idx >= 0 {
-		return ref[:idx], ref[idx+1:]
+		namePart := ref[:idx]
+		digest := ref[idx+1:]
+		lastSlash := strings.LastIndex(namePart, "/")
+		if colon := strings.LastIndex(namePart, ":"); colon > lastSlash {
+			namePart = namePart[:colon]
+		}
+		return namePart, digest
 	}
 	lastSlash := strings.LastIndex(ref, "/")
 	colon := strings.LastIndex(ref, ":")
@@ -625,6 +866,12 @@ func (m *Manager) Status(ctx context.Context) model.SelfUpdateStatusDTO {
 
 // Start initiates an asynchronous container self-update if supported and not already running.
 func (m *Manager) Start(ctx context.Context, targetImageOverride string) (model.SelfUpdateStatusDTO, error) {
+	if targetImageOverride != "" {
+		if _, err := ParseImageRef(targetImageOverride); err != nil {
+			return model.SelfUpdateStatusDTO{}, model.NewError(model.ErrInvalidInput, http.StatusBadRequest, "目标镜像格式无效："+err.Error())
+		}
+	}
+
 	m.mu.Lock()
 	if m.state != nil && m.state.InProgress {
 		cp := *m.state
@@ -640,6 +887,22 @@ func (m *Manager) Start(ctx context.Context, targetImageOverride string) (model.
 			reason = ReasonSocketMissing
 		}
 		return probe, model.NewError(model.ErrConflict, http.StatusConflict, reason)
+	}
+
+	validatedOverride := ""
+	if targetImageOverride != "" {
+		var currentImage string
+		if probe.Mode == "docker_socket" {
+			client := NewClient(m.effectiveSocketPath())
+			if selfCont, err := m.resolveSelfContainer(ctx, client); err == nil {
+				currentImage = selfCont.ConfigImage()
+			}
+		}
+		parsed, err := ValidateTargetImage(targetImageOverride, currentImage)
+		if err != nil {
+			return probe, err
+		}
+		validatedOverride = parsed.Normalized
 	}
 
 	m.mu.Lock()
@@ -666,7 +929,7 @@ func (m *Manager) Start(ctx context.Context, targetImageOverride string) (model.
 	m.state = &next
 	m.mu.Unlock()
 
-	go m.runAsync(probe.Mode, strings.TrimSpace(targetImageOverride))
+	go m.runAsync(probe.Mode, validatedOverride)
 	return next, nil
 }
 
@@ -790,6 +1053,24 @@ func (m *Manager) resolveSelfContainer(ctx context.Context, client *Client) (Con
 	return ContainerInspect{}, errors.New("无法定位当前容器 ID")
 }
 
+// selectHelperImage chooses the image for the privileged one-shot updater container.
+// It strictly prefers the currently running container's verified image ID (selfCont.Image)
+// so /var/run/docker.sock is never mounted to an unverified newly pulled image when selfCont.Image is present.
+func selectHelperImage(selfCont ContainerInspect, validatedFallback string) (string, error) {
+	if selfImg := strings.TrimSpace(selfCont.Image); selfImg != "" {
+		return selfImg, nil
+	}
+	if cfgImg := strings.TrimSpace(selfCont.ConfigImage()); cfgImg != "" {
+		if parsed, err := ParseImageRef(cfgImg); err == nil {
+			return parsed.Normalized, nil
+		}
+	}
+	if fb := strings.TrimSpace(validatedFallback); fb != "" {
+		return fb, nil
+	}
+	return "", errors.New("无法确定更新助手容器镜像")
+}
+
 func (m *Manager) runDockerSocket(ctx context.Context, targetImageOverride string) {
 	sockPath := m.effectiveSocketPath()
 	client := NewClient(sockPath)
@@ -800,12 +1081,16 @@ func (m *Manager) runDockerSocket(ctx context.Context, targetImageOverride strin
 		return
 	}
 
-	targetImage := strings.TrimSpace(targetImageOverride)
-	if targetImage == "" {
-		targetImage = NormalizeImageRef(selfCont.ConfigImage())
-	} else {
-		targetImage = NormalizeImageRef(targetImage)
+	rawTarget := targetImageOverride
+	if rawTarget == "" {
+		rawTarget = NormalizeImageRef(selfCont.ConfigImage())
 	}
+	parsedTarget, err := ValidateTargetImage(rawTarget, selfCont.ConfigImage())
+	if err != nil {
+		m.failState(err)
+		return
+	}
+	targetImage := parsedTarget.Normalized
 
 	m.log("info", "开始拉取最新镜像: "+targetImage)
 	m.updateState(func(st *model.SelfUpdateStatusDTO) {
@@ -828,6 +1113,9 @@ func (m *Manager) runDockerSocket(ctx context.Context, targetImageOverride strin
 	}
 
 	pulledImg, err := client.InspectImage(ctx, targetImage)
+	if err != nil && parsedTarget.Digest != "" && parsedTarget.Tag != "" {
+		pulledImg, err = client.InspectImage(ctx, parsedTarget.FullRepo+"@"+parsedTarget.Digest)
+	}
 	if err != nil {
 		m.failState(fmt.Errorf("校验拉取后的镜像失败: %w", err))
 		return
@@ -850,6 +1138,11 @@ func (m *Manager) runDockerSocket(ctx context.Context, targetImageOverride strin
 		st.Message = "镜像拉取完成，正在创建平滑更新助手容器…"
 	})
 
+	helperImage, err := selectHelperImage(selfCont, targetImage)
+	if err != nil {
+		m.failState(err)
+		return
+	}
 	helperBin := strings.TrimSpace(m.opts.HelperBinary)
 	if helperBin == "" {
 		helperBin = DefaultHelperBinary
@@ -860,7 +1153,7 @@ func (m *Manager) runDockerSocket(ctx context.Context, targetImageOverride strin
 	}
 	helperName := fmt.Sprintf("melokeep-updater-%d", time.Now().Unix())
 	helperSpec := map[string]any{
-		"Image":      targetImage,
+		"Image":      helperImage,
 		"Entrypoint": []string{helperBin, "self-update-helper"},
 		"Cmd":        []string{"--socket", sockPath, "--target", selfCont.ID, "--image", targetImage},
 		"HostConfig": map[string]any{
@@ -869,10 +1162,6 @@ func (m *Manager) runDockerSocket(ctx context.Context, targetImageOverride strin
 		},
 	}
 	helperID, err := client.CreateContainer(ctx, helperName, helperSpec)
-	if err != nil && strings.TrimSpace(selfCont.Image) != "" {
-		helperSpec["Image"] = selfCont.Image
-		helperID, err = client.CreateContainer(ctx, helperName, helperSpec)
-	}
 	if err != nil {
 		m.failState(fmt.Errorf("创建更新助手容器失败: %w", err))
 		return
@@ -894,14 +1183,293 @@ func (m *Manager) runDockerSocket(ctx context.Context, targetImageOverride strin
 
 // HelperOptions configures the one-shot self-update-helper process.
 type HelperOptions struct {
-	SocketPath     string
-	TargetID       string
-	TargetImage    string
-	WaitBeforeStop time.Duration
+	SocketPath         string
+	TargetID           string
+	TargetImage        string
+	WaitBeforeStop     time.Duration
+	HealthWaitTimeout  time.Duration
+	HealthPollInterval time.Duration
+	StableRunningTime  time.Duration
+}
+
+type extraNetworkSpec struct {
+	Name           string
+	EndpointConfig map[string]any
+}
+
+func endpointNetworkID(raw any) string {
+	m, ok := raw.(map[string]any)
+	if !ok {
+		return ""
+	}
+	v, _ := m["NetworkID"].(string)
+	return strings.TrimSpace(v)
+}
+
+func isBuiltinOrSkipNetwork(netName string) bool {
+	switch strings.ToLower(strings.TrimSpace(netName)) {
+	case "", "bridge", "host", "none", "default":
+		return true
+	default:
+		return false
+	}
+}
+
+// sanitizeEndpointConfig constructs a clean Docker EndpointConfig containing only static
+// network settings (Aliases, Links, IPAMConfig, DriverOpts) and strips all runtime fields
+// such as EndpointID, NetworkID, Gateway, IPAddress, MacAddress, DNSNames, and old short-ID aliases.
+func sanitizeEndpointConfig(raw any, origContainerID string) map[string]any {
+	clean := make(map[string]any)
+	src, ok := raw.(map[string]any)
+	if !ok || len(src) == 0 {
+		return clean
+	}
+
+	origIDLower := strings.ToLower(strings.TrimSpace(origContainerID))
+	isOldContainerAlias := func(alias string) bool {
+		a := strings.ToLower(strings.TrimSpace(alias))
+		if a == "" {
+			return true
+		}
+		if origIDLower != "" && len(a) >= 12 && strings.HasPrefix(origIDLower, a) {
+			return true
+		}
+		return false
+	}
+
+	if rawAliases, ok := src["Aliases"]; ok && rawAliases != nil {
+		var aliases []string
+		switch v := rawAliases.(type) {
+		case []string:
+			for _, a := range v {
+				if trimmed := strings.TrimSpace(a); !isOldContainerAlias(trimmed) {
+					aliases = append(aliases, trimmed)
+				}
+			}
+		case []any:
+			for _, item := range v {
+				if s, ok := item.(string); ok {
+					if trimmed := strings.TrimSpace(s); !isOldContainerAlias(trimmed) {
+						aliases = append(aliases, trimmed)
+					}
+				}
+			}
+		}
+		if len(aliases) > 0 {
+			clean["Aliases"] = aliases
+		}
+	}
+
+	if rawLinks, ok := src["Links"]; ok && rawLinks != nil {
+		var links []string
+		switch v := rawLinks.(type) {
+		case []string:
+			for _, l := range v {
+				if trimmed := strings.TrimSpace(l); trimmed != "" {
+					links = append(links, trimmed)
+				}
+			}
+		case []any:
+			for _, item := range v {
+				if s, ok := item.(string); ok {
+					if trimmed := strings.TrimSpace(s); trimmed != "" {
+						links = append(links, trimmed)
+					}
+				}
+			}
+		}
+		if len(links) > 0 {
+			clean["Links"] = links
+		}
+	}
+
+	if rawIPAM, ok := src["IPAMConfig"].(map[string]any); ok && len(rawIPAM) > 0 {
+		ipam := make(map[string]any)
+		if v, ok := rawIPAM["IPv4Address"].(string); ok && strings.TrimSpace(v) != "" {
+			ipam["IPv4Address"] = strings.TrimSpace(v)
+		}
+		if v, ok := rawIPAM["IPv6Address"].(string); ok && strings.TrimSpace(v) != "" {
+			ipam["IPv6Address"] = strings.TrimSpace(v)
+		}
+		if rawLL, ok := rawIPAM["LinkLocalIPs"]; ok && rawLL != nil {
+			var ips []string
+			switch v := rawLL.(type) {
+			case []string:
+				for _, ip := range v {
+					if trimmed := strings.TrimSpace(ip); trimmed != "" {
+						ips = append(ips, trimmed)
+					}
+				}
+			case []any:
+				for _, item := range v {
+					if s, ok := item.(string); ok {
+						if trimmed := strings.TrimSpace(s); trimmed != "" {
+							ips = append(ips, trimmed)
+						}
+					}
+				}
+			}
+			if len(ips) > 0 {
+				ipam["LinkLocalIPs"] = ips
+			}
+		}
+		if len(ipam) > 0 {
+			clean["IPAMConfig"] = ipam
+		}
+	}
+
+	if rawOpts, ok := src["DriverOpts"].(map[string]any); ok && len(rawOpts) > 0 {
+		opts := make(map[string]any, len(rawOpts))
+		for k, v := range rawOpts {
+			if strings.TrimSpace(k) != "" && v != nil {
+				opts[k] = v
+			}
+		}
+		if len(opts) > 0 {
+			clean["DriverOpts"] = opts
+		}
+	}
+
+	return clean
+}
+
+// planContainerNetworks separates the primary network (already attached during CreateContainer via
+// HostConfig.NetworkMode) from additional networks that must be attached via ConnectNetwork.
+func planContainerNetworks(orig ContainerInspect) (primaryNetName string, primaryEP map[string]any, extraNets []extraNetworkSpec) {
+	networkMode := ""
+	if orig.HostConfig != nil {
+		if nm, ok := orig.HostConfig["NetworkMode"].(string); ok {
+			networkMode = strings.TrimSpace(nm)
+		}
+	}
+	lowerMode := strings.ToLower(networkMode)
+	if lowerMode == "host" || lowerMode == "none" || strings.HasPrefix(lowerMode, "container:") {
+		return "", nil, nil
+	}
+
+	isPrimaryCustom := !isBuiltinOrSkipNetwork(networkMode)
+	names := make([]string, 0, len(orig.NetworkSettings.Networks))
+	for name := range orig.NetworkSettings.Networks {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+
+	for _, rawName := range names {
+		netName := strings.TrimSpace(rawName)
+		if isBuiltinOrSkipNetwork(netName) {
+			continue
+		}
+		epRaw := orig.NetworkSettings.Networks[rawName]
+		if isPrimaryCustom && (netName == networkMode || endpointNetworkID(epRaw) == networkMode) {
+			primaryNetName = netName
+			primaryEP = sanitizeEndpointConfig(epRaw, orig.ID)
+			continue
+		}
+		extraNets = append(extraNets, extraNetworkSpec{
+			Name:           netName,
+			EndpointConfig: sanitizeEndpointConfig(epRaw, orig.ID),
+		})
+	}
+	return primaryNetName, primaryEP, extraNets
+}
+
+func waitForContainerReady(ctx context.Context, client *Client, containerID string, opts HelperOptions) error {
+	timeout := opts.HealthWaitTimeout
+	if timeout <= 0 {
+		timeout = DefaultHealthWaitTimeout
+	}
+	pollInterval := opts.HealthPollInterval
+	if pollInterval <= 0 {
+		pollInterval = DefaultHealthPollInterval
+	}
+	stableRunning := opts.StableRunningTime
+	if stableRunning <= 0 {
+		stableRunning = DefaultStableRunningTime
+	}
+	if stableRunning > timeout {
+		stableRunning = timeout
+	}
+
+	waitCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	var runningSince time.Time
+	var runningPolls int
+	var lastInspectErr error
+	var lastStatusDesc string
+
+	for {
+		inspected, err := client.InspectContainer(waitCtx, containerID)
+		if err != nil {
+			lastInspectErr = err
+			runningSince = time.Time{}
+			runningPolls = 0
+		} else if inspected.State == nil {
+			lastStatusDesc = "state=nil"
+			runningSince = time.Time{}
+			runningPolls = 0
+		} else {
+			st := inspected.State
+			status := strings.ToLower(strings.TrimSpace(st.Status))
+			lastStatusDesc = status
+
+			if st.Dead || status == "dead" || status == "exited" || status == "removing" || st.OOMKilled {
+				return fmt.Errorf("新容器异常退出 (status=%s, exit_code=%d, oom=%v, err=%s)", status, st.ExitCode, st.OOMKilled, strings.TrimSpace(st.Error))
+			}
+			if st.Restarting || status == "restarting" {
+				return fmt.Errorf("新容器进入重启循环 (status=%s, exit_code=%d)", status, st.ExitCode)
+			}
+			if !st.Running && status != "created" {
+				return fmt.Errorf("新容器未处于运行状态 (status=%s, exit_code=%d)", status, st.ExitCode)
+			}
+			if st.Running && (status == "" || status == "running") {
+				if st.Health != nil {
+					hStatus := strings.ToLower(strings.TrimSpace(st.Health.Status))
+					if hStatus != "none" {
+						lastStatusDesc = "running/health=" + hStatus
+						switch hStatus {
+						case "healthy":
+							return nil
+						case "unhealthy":
+							return fmt.Errorf("新容器健康检查失败 (status=unhealthy, failing_streak=%d)", st.Health.FailingStreak)
+						}
+						goto sleepNext
+					}
+				}
+				now := time.Now()
+				if runningSince.IsZero() {
+					runningSince = now
+				}
+				runningPolls++
+				if runningPolls >= 2 && now.Sub(runningSince) >= stableRunning {
+					return nil
+				}
+			} else {
+				runningSince = time.Time{}
+				runningPolls = 0
+			}
+		}
+
+	sleepNext:
+		timer := time.NewTimer(pollInterval)
+		select {
+		case <-waitCtx.Done():
+			timer.Stop()
+			if lastInspectErr != nil {
+				return fmt.Errorf("等待新容器就绪超时 (%s)，最后 Inspect 错误: %w", timeout, lastInspectErr)
+			}
+			if lastStatusDesc != "" {
+				return fmt.Errorf("等待新容器就绪超时 (%s)，当前状态: %s", timeout, lastStatusDesc)
+			}
+			return fmt.Errorf("等待新容器就绪超时 (%s): %w", timeout, waitCtx.Err())
+		case <-timer.C:
+		}
+	}
 }
 
 // RunHelper stops the target container, renames it to a rollback name, creates & starts the replacement
-// container with the original configuration and name, and rolls back automatically if creation or startup fails.
+// container with the original configuration and name, verifies readiness/health before removing the rollback
+// container, and rolls back automatically if network attachment, startup, or health verification fails.
 func RunHelper(ctx context.Context, opts HelperOptions) error {
 	sockPath := strings.TrimSpace(opts.SocketPath)
 	if sockPath == "" {
@@ -918,9 +1486,11 @@ func RunHelper(ctx context.Context, opts HelperOptions) error {
 	if targetID == "" {
 		return errors.New("缺少 --target 目标容器 ID")
 	}
-	targetImage := strings.TrimSpace(opts.TargetImage)
-	if targetImage == "" {
+	if opts.TargetImage == "" {
 		return errors.New("缺少 --image 目标镜像名称")
+	}
+	if _, err := ParseImageRef(opts.TargetImage); err != nil {
+		return fmt.Errorf("目标镜像格式无效: %w", err)
 	}
 	if opts.WaitBeforeStop > 0 {
 		select {
@@ -935,6 +1505,12 @@ func RunHelper(ctx context.Context, opts HelperOptions) error {
 	if err != nil {
 		return fmt.Errorf("读取目标容器信息失败: %w", err)
 	}
+	parsedTarget, err := ValidateTargetImage(opts.TargetImage, orig.ConfigImage())
+	if err != nil {
+		return fmt.Errorf("拒绝使用未授权目标镜像: %w", err)
+	}
+	targetImage := parsedTarget.Normalized
+
 	origName := strings.TrimPrefix(strings.TrimSpace(orig.Name), "/")
 	if origName == "" {
 		origName = "melokeep"
@@ -950,7 +1526,7 @@ func RunHelper(ctx context.Context, opts HelperOptions) error {
 		return fmt.Errorf("重命名旧容器为回滚备份失败: %w", err)
 	}
 
-	createBody := make(map[string]any, len(orig.Config)+2)
+	createBody := make(map[string]any, len(orig.Config)+3)
 	for k, v := range orig.Config {
 		createBody[k] = v
 	}
@@ -961,26 +1537,71 @@ func RunHelper(ctx context.Context, opts HelperOptions) error {
 		}
 	}
 	if orig.HostConfig != nil {
-		createBody["HostConfig"] = orig.HostConfig
+		hostCfg := make(map[string]any, len(orig.HostConfig))
+		for k, v := range orig.HostConfig {
+			hostCfg[k] = v
+		}
+		createBody["HostConfig"] = hostCfg
 	}
 
-	newID, createErr := client.CreateContainer(ctx, origName, createBody)
-	if createErr == nil {
-		for netName, epCfg := range orig.NetworkSettings.Networks {
-			_ = client.ConnectNetwork(ctx, netName, newID, epCfg)
+	primaryNetName, primaryEP, extraNets := planContainerNetworks(orig)
+	attachedAtCreate := make(map[string]struct{})
+	if existingNetCfg, ok := createBody["NetworkingConfig"].(map[string]any); ok {
+		if existingEPs, ok := existingNetCfg["EndpointsConfig"].(map[string]any); ok {
+			for k := range existingEPs {
+				attachedAtCreate[strings.TrimSpace(k)] = struct{}{}
+			}
 		}
+	}
+	if primaryNetName != "" {
+		attachedAtCreate[primaryNetName] = struct{}{}
+		if len(primaryEP) > 0 {
+			createBody["NetworkingConfig"] = map[string]any{
+				"EndpointsConfig": map[string]any{
+					primaryNetName: primaryEP,
+				},
+			}
+		}
+	}
+
+	newID, runErr := client.CreateContainer(ctx, origName, createBody)
+	newStarted := false
+	if runErr == nil {
+		for _, netSpec := range extraNets {
+			if _, alreadyAttached := attachedAtCreate[netSpec.Name]; alreadyAttached {
+				continue
+			}
+			if connErr := client.ConnectNetwork(ctx, netSpec.Name, newID, netSpec.EndpointConfig); connErr != nil {
+				runErr = fmt.Errorf("连接附加网络 %s 失败: %w", netSpec.Name, connErr)
+				break
+			}
+		}
+	}
+	if runErr == nil {
 		if startErr := client.StartContainer(ctx, newID); startErr != nil {
-			createErr = startErr
+			runErr = startErr
+		} else {
+			newStarted = true
+		}
+	}
+	if runErr == nil {
+		if waitErr := waitForContainerReady(ctx, client, newID, opts); waitErr != nil {
+			runErr = waitErr
 		}
 	}
 
-	if createErr != nil {
+	if runErr != nil {
+		rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
 		if newID != "" {
-			_ = client.RemoveContainer(ctx, newID, true)
+			if newStarted {
+				_ = client.StopContainer(rollbackCtx, newID, 10)
+			}
+			_ = client.RemoveContainer(rollbackCtx, newID, true)
 		}
-		_ = client.RenameContainer(ctx, orig.ID, origName)
-		_ = client.StartContainer(ctx, orig.ID)
-		return fmt.Errorf("启动新容器失败，已回滚恢复旧容器: %w", createErr)
+		_ = client.RenameContainer(rollbackCtx, orig.ID, origName)
+		_ = client.StartContainer(rollbackCtx, orig.ID)
+		return fmt.Errorf("新容器启动或健康校验失败，已回滚恢复旧容器: %w", runErr)
 	}
 
 	_ = client.RemoveContainer(ctx, orig.ID, true)

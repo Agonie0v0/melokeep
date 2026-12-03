@@ -223,7 +223,75 @@ export function saveSystemUpdateSettings(payload: {
   return api<SystemUpdateSettings>("/system/update/settings", "PUT", payload);
 }
 
-export async function checkSystemHealth(): Promise<boolean> {
+export interface SystemHealthResponse {
+  ok: boolean;
+  backend?: string;
+  engine?: string;
+  version?: string;
+  commit?: string;
+  ref?: string;
+  build_time?: string;
+  sources?: number;
+  in_container?: boolean;
+  boot_id?: string;
+}
+
+export interface RestartRecoveryBaseline {
+  bootId?: string;
+  version?: string;
+  commit?: string;
+}
+
+export interface RestartRecoveryState {
+  sawDowntime: boolean;
+}
+
+function hasHealthBuildChanged(
+  baseline: RestartRecoveryBaseline | null | undefined,
+  health: SystemHealthResponse,
+): boolean {
+  const prevVersion = (baseline?.version || "").trim();
+  const nextVersion = (health.version || "").trim();
+  if (prevVersion && nextVersion && prevVersion !== nextVersion) {
+    return true;
+  }
+  const prevCommit = (baseline?.commit || "").trim();
+  const nextCommit = (health.commit || "").trim();
+  if (prevCommit && nextCommit && prevCommit !== nextCommit) {
+    return true;
+  }
+  return false;
+}
+
+export function isServerRestartRecovered(
+  baseline: RestartRecoveryBaseline | null | undefined,
+  health: SystemHealthResponse | null,
+  state: RestartRecoveryState,
+): boolean {
+  if (!health || health.ok !== true) {
+    state.sawDowntime = true;
+    return false;
+  }
+  const prevBootId = (baseline?.bootId || "").trim();
+  const nextBootId = (health.boot_id || "").trim();
+
+  if (prevBootId) {
+    if (nextBootId) {
+      return nextBootId !== prevBootId;
+    }
+    return state.sawDowntime || hasHealthBuildChanged(baseline, health);
+  }
+
+  if (nextBootId) {
+    return true;
+  }
+  if (hasHealthBuildChanged(baseline, health)) {
+    return true;
+  }
+  return state.sawDowntime;
+}
+
+export async function fetchSystemHealth(): Promise<SystemHealthResponse | null> {
   try {
     const response = await fetch("/api/health", {
       method: "GET",
@@ -231,14 +299,35 @@ export async function checkSystemHealth(): Promise<boolean> {
       credentials: "same-origin",
       headers: { "X-MeloKeep-Request": "1" },
     });
-    if (!response.ok) return false;
-    const data = (await response.json().catch(() => null)) as {
-      ok?: boolean;
-    } | null;
-    return data?.ok === true;
+    if (!response.ok) return null;
+    const data = (await response.json().catch(() => null)) as
+      (Partial<SystemHealthResponse> & { ok?: unknown }) | null;
+    if (!data || data.ok !== true) return null;
+    return {
+      ok: true,
+      backend: typeof data.backend === "string" ? data.backend : undefined,
+      engine: typeof data.engine === "string" ? data.engine : undefined,
+      version: typeof data.version === "string" ? data.version : undefined,
+      commit: typeof data.commit === "string" ? data.commit : undefined,
+      ref: typeof data.ref === "string" ? data.ref : undefined,
+      build_time:
+        typeof data.build_time === "string" ? data.build_time : undefined,
+      sources: typeof data.sources === "number" ? data.sources : undefined,
+      in_container:
+        typeof data.in_container === "boolean" ? data.in_container : undefined,
+      boot_id:
+        typeof data.boot_id === "string" && data.boot_id.trim()
+          ? data.boot_id.trim()
+          : undefined,
+    };
   } catch {
-    return false;
+    return null;
   }
+}
+
+export async function checkSystemHealth(): Promise<boolean> {
+  const health = await fetchSystemHealth();
+  return health?.ok === true;
 }
 
 export function fetchDailyRecommendation(

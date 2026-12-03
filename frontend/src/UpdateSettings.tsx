@@ -13,10 +13,14 @@ import {
 import { AIMarkdown } from "./AIMarkdown";
 import { Modal } from "./components";
 import {
+  ApiError,
   applySystemUpdate,
-  checkSystemHealth,
+  fetchSystemHealth,
   fetchSystemUpdateStatus,
+  isServerRestartRecovered,
   saveSystemUpdateSettings,
+  type RestartRecoveryBaseline,
+  type RestartRecoveryState,
 } from "./api";
 import type {
   SelfUpdateStatus,
@@ -145,6 +149,10 @@ export function UpdateSettings({
   const [healthPhase, setHealthPhase] = useState<
     "idle" | "waiting_restart" | "ready_reloading" | "timeout"
   >("idle");
+  const restartBaselineRef = useRef<RestartRecoveryBaseline | null>(null);
+  const sawDowntimeBeforeWaitRef = useRef(false);
+  const currentBuildRef = useRef(info?.current);
+  currentBuildRef.current = info?.current;
   const [tokenInput, setTokenInput] = useState("");
   const [showToken, setShowToken] = useState(false);
   const [tokenBusy, setTokenBusy] = useState<"save" | "clear" | null>(null);
@@ -192,10 +200,60 @@ export function UpdateSettings({
 
   useEffect(() => {
     if (healthPhase !== "idle") return;
+    if (restartBaselineRef.current?.bootId) return;
+    let cancelled = false;
+    void fetchSystemHealth().then((health) => {
+      if (cancelled || !health) return;
+      restartBaselineRef.current = {
+        bootId: health.boot_id || restartBaselineRef.current?.bootId || "",
+        version:
+          health.version ||
+          currentBuildRef.current?.version ||
+          restartBaselineRef.current?.version ||
+          "",
+        commit:
+          health.commit ||
+          currentBuildRef.current?.short_commit ||
+          restartBaselineRef.current?.commit ||
+          "",
+      };
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [healthPhase]);
+
+  useEffect(() => {
+    if (healthPhase !== "idle") return;
     if (!selfState.isRunning) return;
     if (selfState.isRestarting) {
-      setHealthPhase("waiting_restart");
-      return;
+      if (restartBaselineRef.current) {
+        setHealthPhase("waiting_restart");
+        return;
+      }
+      let cancelled = false;
+      void fetchSystemHealth().then((health) => {
+        if (cancelled) return;
+        if (health) {
+          restartBaselineRef.current = {
+            bootId: health.boot_id || "",
+            version: health.version || currentBuildRef.current?.version || "",
+            commit:
+              health.commit || currentBuildRef.current?.short_commit || "",
+          };
+        } else {
+          sawDowntimeBeforeWaitRef.current = true;
+          restartBaselineRef.current = {
+            bootId: "",
+            version: currentBuildRef.current?.version || "",
+            commit: currentBuildRef.current?.short_commit || "",
+          };
+        }
+        setHealthPhase("waiting_restart");
+      });
+      return () => {
+        cancelled = true;
+      };
     }
     let cancelled = false;
     const timer = window.setTimeout(() => {
@@ -203,14 +261,17 @@ export function UpdateSettings({
         .then((next) => {
           if (cancelled) return;
           setSelfUpdate(next);
-          if (next.stage === "restarting") {
+          if (next.stage === "restarting" && restartBaselineRef.current) {
             setHealthPhase("waiting_restart");
           } else if (next.stage === "up_to_date") {
             void onCheck(true);
           }
         })
-        .catch(() => {
+        .catch((err: unknown) => {
           if (!cancelled) {
+            if (!(err instanceof ApiError)) {
+              sawDowntimeBeforeWaitRef.current = true;
+            }
             setHealthPhase("waiting_restart");
           }
         });
@@ -232,12 +293,26 @@ export function UpdateSettings({
     let cancelled = false;
     let timer: number | undefined;
     const startedAt = Date.now();
+    const baseline: RestartRecoveryBaseline = {
+      bootId: restartBaselineRef.current?.bootId || "",
+      version:
+        restartBaselineRef.current?.version ||
+        currentBuildRef.current?.version ||
+        "",
+      commit:
+        restartBaselineRef.current?.commit ||
+        currentBuildRef.current?.short_commit ||
+        "",
+    };
+    const recoveryState: RestartRecoveryState = {
+      sawDowntime: sawDowntimeBeforeWaitRef.current,
+    };
 
     const probe = async () => {
       if (cancelled) return;
-      const ok = await checkSystemHealth();
+      const health = await fetchSystemHealth();
       if (cancelled) return;
-      if (ok) {
+      if (isServerRestartRecovered(baseline, health, recoveryState)) {
         setHealthPhase("ready_reloading");
         await onCheck(true).catch(() => {});
         if (cancelled) return;
@@ -307,6 +382,22 @@ export function UpdateSettings({
       });
     }
     try {
+      sawDowntimeBeforeWaitRef.current = false;
+      const baselineHealth = await fetchSystemHealth();
+      restartBaselineRef.current = {
+        bootId:
+          baselineHealth?.boot_id || restartBaselineRef.current?.bootId || "",
+        version:
+          baselineHealth?.version ||
+          currentBuildRef.current?.version ||
+          restartBaselineRef.current?.version ||
+          "",
+        commit:
+          baselineHealth?.commit ||
+          currentBuildRef.current?.short_commit ||
+          restartBaselineRef.current?.commit ||
+          "",
+      };
       const next = await applySystemUpdate();
       setSelfUpdate(next);
       if (next.stage === "restarting") {
