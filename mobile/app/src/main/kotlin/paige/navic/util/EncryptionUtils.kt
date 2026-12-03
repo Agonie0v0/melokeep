@@ -8,21 +8,19 @@ package paige.navic.util
 
 import android.content.Context
 import android.content.SharedPreferences
-import android.security.keystore.KeyGenParameterSpec
-import android.security.keystore.KeyProperties
 import android.util.Base64
 import com.russhwolf.settings.Settings
+import io.github.agonie0v0.melokeep.shared.AndroidKeystoreKeyBackend
+import io.github.agonie0v0.melokeep.shared.AndroidKeystoreProtection
 import io.github.agonie0v0.melokeep.shared.MeloSecretStorage
-import java.security.KeyStore
+import io.github.agonie0v0.melokeep.shared.SystemAndroidKeystoreBackend
 import java.security.SecureRandom
 import javax.crypto.Cipher
-import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
 object CredentialEncryptor {
-	private const val ANDROID_KEY_STORE = "AndroidKeyStore"
 	private const val KEY_ALIAS = "navic_credentials_key_v1"
 	private const val TRANSFORMATION = "AES/GCM/NoPadding"
 	private const val PREFIX_V1 = "enc:v1:"
@@ -34,6 +32,7 @@ object CredentialEncryptor {
 	private var appContext: Context? = null
 
 	private val defaultFallbackSettings: Settings by lazy { Settings() }
+	private val keyBackend: AndroidKeystoreKeyBackend = SystemAndroidKeystoreBackend(KEY_ALIAS)
 
 	fun init(context: Context) {
 		appContext = context.applicationContext
@@ -41,34 +40,6 @@ object CredentialEncryptor {
 
 	private fun fallbackPrefs(): SharedPreferences? {
 		return appContext?.getSharedPreferences(FALLBACK_PREFS_NAME, Context.MODE_PRIVATE)
-	}
-
-	@Synchronized
-	private fun getOrCreateKeyStoreKey(forceRecreate: Boolean = false): SecretKey {
-		val keyStore = KeyStore.getInstance(ANDROID_KEY_STORE).apply { load(null) }
-		if (forceRecreate) {
-			runCatching {
-				if (keyStore.containsAlias(KEY_ALIAS)) {
-					keyStore.deleteEntry(KEY_ALIAS)
-				}
-			}
-		} else {
-			(keyStore.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return it }
-		}
-
-		val keyGenerator =
-			KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEY_STORE)
-		keyGenerator.init(
-			KeyGenParameterSpec.Builder(
-				KEY_ALIAS,
-				KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
-			)
-				.setKeySize(256)
-				.setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-				.setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-				.build()
-		)
-		return keyGenerator.generateKey()
 	}
 
 	@Synchronized
@@ -87,7 +58,9 @@ object CredentialEncryptor {
 		val keyBytes = ByteArray(32).also { SecureRandom().nextBytes(it) }
 		val encoded = Base64.encodeToString(keyBytes, Base64.NO_WRAP)
 		if (prefs != null) {
-			prefs.edit().putString(FALLBACK_KEY_PREF, encoded).commit()
+			check(prefs.edit().putString(FALLBACK_KEY_PREF, encoded).commit()) {
+				"Failed to persist software fallback AES key"
+			}
 		} else {
 			(fallbackSettings ?: defaultFallbackSettings).putString(FALLBACK_KEY_PREF, encoded)
 		}
@@ -115,19 +88,17 @@ object CredentialEncryptor {
 	fun encrypt(plainText: String, fallbackSettings: Settings? = null): String {
 		if (plainText.isEmpty()) return ""
 
-		val firstAttempt = runCatching {
-			encryptAesGcm(plainText, getOrCreateKeyStoreKey(forceRecreate = false), PREFIX_V1)
-		}
-		if (firstAttempt.isSuccess) return firstAttempt.getOrThrow()
-		Logger.e("CredentialEncryptor", "KeyStore encrypt failed on first attempt, recreating alias", firstAttempt.exceptionOrNull())
-
-		val retryAttempt = runCatching {
-			encryptAesGcm(plainText, getOrCreateKeyStoreKey(forceRecreate = true), PREFIX_V1)
-		}
-		if (retryAttempt.isSuccess) return retryAttempt.getOrThrow()
-		Logger.e("CredentialEncryptor", "KeyStore encrypt failed after recreate, falling back to software AES", retryAttempt.exceptionOrNull())
-
-		return encryptAesGcm(plainText, getOrCreateSoftwareFallbackKey(fallbackSettings), PREFIX_V2)
+		return AndroidKeystoreProtection.encrypt(
+			plainText = plainText,
+			backend = keyBackend,
+			encryptWithPrimaryKey = { text, key -> encryptAesGcm(text, key, PREFIX_V1) },
+			encryptWithSoftwareFallback = { text ->
+				encryptAesGcm(text, getOrCreateSoftwareFallbackKey(fallbackSettings), PREFIX_V2)
+			},
+			onLogError = { message, error ->
+				Logger.e("CredentialEncryptor", message, error)
+			},
+		)
 	}
 
 	fun decrypt(cipherText: String, fallbackSettings: Settings? = null): String {
@@ -135,7 +106,8 @@ object CredentialEncryptor {
 
 		return when {
 			cipherText.startsWith(PREFIX_V1) -> runCatching {
-				decryptAesGcm(cipherText.removePrefix(PREFIX_V1), getOrCreateKeyStoreKey())
+				val key = AndroidKeystoreProtection.lookupExistingKeyOrThrow(keyBackend, KEY_ALIAS)
+				decryptAesGcm(cipherText.removePrefix(PREFIX_V1), key)
 			}.onFailure {
 				Logger.e("CredentialEncryptor", "Failed to decrypt v1 credential", it)
 			}.getOrDefault("")
