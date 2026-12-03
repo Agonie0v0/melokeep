@@ -10,6 +10,11 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlin.time.Clock
 
+class MeloSecretStorageException(
+	message: String,
+	cause: Throwable? = null,
+) : IllegalStateException(message, cause)
+
 class MeloSettingsStore(
 	private val settings: Settings = Settings(),
 	private val secretStorage: MeloSecretStorage = createPlatformSecretStorage(settings),
@@ -74,19 +79,20 @@ class MeloSettingsStore(
 		val normalized = normalizeServerConfig(newConfig)
 		val currentProfiles = _profiles.value
 		val activeId = _activeProfileId.value
-		if (activeId != null && currentProfiles.any { it.id == activeId }) {
+		val activeProfile = activeId?.let { id -> currentProfiles.firstOrNull { it.id == id } }
+		if (activeProfile != null) {
 			if (normalized.baseUrl.isNotBlank()) {
 				val updatedProfiles = currentProfiles.map { profile ->
-					if (profile.id == activeId) profile.copy(config = normalized) else profile
+					if (profile.id == activeProfile.id) profile.copy(config = normalized) else profile
 				}
-				saveProfileSecrets(activeId, normalized)
+				saveProfileSecrets(activeProfile.id, normalized, activeProfile.config)
 				removeActiveOrphanSecrets()
 				_profiles.value = updatedProfiles
 				persistProfiles(updatedProfiles)
 			} else {
-				val remaining = currentProfiles.filterNot { it.id == activeId }
-				removeProfileSecrets(activeId)
-				saveActiveOrphanSecrets(normalized)
+				val remaining = currentProfiles.filterNot { it.id == activeProfile.id }
+				saveActiveOrphanSecrets(normalized, previousInMemoryConfig = null)
+				removeProfileSecrets(activeProfile.id)
 				_profiles.value = remaining
 				persistProfiles(remaining)
 				_activeProfileId.value = null
@@ -99,14 +105,14 @@ class MeloSettingsStore(
 				generateUniqueProfileId(currentProfiles)
 			}
 			val updatedProfiles = currentProfiles + MeloServerProfile(id = newId, config = normalized)
-			saveProfileSecrets(newId, normalized)
+			saveProfileSecrets(newId, normalized, previousInMemoryConfig = null)
 			removeActiveOrphanSecrets()
 			_profiles.value = updatedProfiles
 			_activeProfileId.value = newId
 			persistProfiles(updatedProfiles)
 			settings.putString(KEY_ACTIVE_PROFILE_ID, newId)
 		} else {
-			saveActiveOrphanSecrets(normalized)
+			saveActiveOrphanSecrets(normalized, previousInMemoryConfig = _config.value)
 		}
 		persistFlatMetadata(normalized)
 		_config.value = normalized
@@ -201,7 +207,8 @@ class MeloSettingsStore(
 			}
 		}
 
-		saveProfileSecrets(targetId, normalized)
+		val existingTargetConfig = currentProfiles.firstOrNull { it.id == targetId }?.config
+		saveProfileSecrets(targetId, normalized, existingTargetConfig)
 		removeActiveOrphanSecrets()
 		_profiles.value = updatedProfiles
 		_activeProfileId.value = targetId
@@ -471,7 +478,9 @@ class MeloSettingsStore(
 		if (legacyConfig.baseUrl.isNotBlank()) {
 			val migrated = MeloServerProfile(id = DEFAULT_PROFILE_ID, config = legacyConfig)
 			val initialProfiles = listOf(migrated)
-			val secretsSaved = saveProfileSecrets(DEFAULT_PROFILE_ID, legacyConfig)
+			val secretsSaved = runCatching {
+				saveProfileSecrets(DEFAULT_PROFILE_ID, legacyConfig, previousInMemoryConfig = null)
+			}.isSuccess
 			_profiles.value = initialProfiles
 			_activeProfileId.value = DEFAULT_PROFILE_ID
 			_config.value = legacyConfig
@@ -584,6 +593,23 @@ class MeloSettingsStore(
 	private fun readSecretSafely(key: String): String =
 		runCatching { secretStorage.getSecret(key)?.trim().orEmpty() }.getOrDefault("")
 
+	private fun snapshotStoredSecret(key: String, inMemoryFallback: String?): String? =
+		runCatching {
+			secretStorage.getSecret(key)?.trim()?.takeIf { it.isNotEmpty() }
+		}.getOrElse {
+			inMemoryFallback?.trim()?.takeIf { it.isNotEmpty() }
+		}
+
+	private fun restoreSecretBestEffort(key: String, previousValue: String?) {
+		runCatching {
+			if (previousValue.isNullOrEmpty()) {
+				secretStorage.removeSecret(key)
+			} else {
+				secretStorage.putSecret(key, previousValue)
+			}
+		}
+	}
+
 	private fun saveSecretSafely(key: String, value: String): Boolean = runCatching {
 		val clean = value.trim()
 		if (clean.isEmpty()) {
@@ -597,10 +623,67 @@ class MeloSettingsStore(
 		runCatching { secretStorage.removeSecret(key) }
 	}
 
-	private fun saveProfileSecrets(profileId: String, cfg: MeloServerConfig): Boolean {
-		val bearerOk = saveSecretSafely(bearerSecretKey(profileId), cfg.bearerToken)
-		val mediaOk = saveSecretSafely(mediaSecretKey(profileId), cfg.mediaToken)
-		return bearerOk && mediaOk
+	private fun saveSecretPairOrThrow(
+		bearerKey: String,
+		mediaKey: String,
+		cfg: MeloServerConfig,
+		previousInMemoryConfig: MeloServerConfig?,
+	) {
+		val cleanBearer = cfg.bearerToken.trim()
+		val cleanMedia = cfg.mediaToken.trim()
+
+		when {
+			cleanBearer.isNotEmpty() && cleanMedia.isNotEmpty() -> {
+				val previousBearer = snapshotStoredSecret(bearerKey, previousInMemoryConfig?.bearerToken)
+				try {
+					secretStorage.putSecret(bearerKey, cleanBearer)
+				} catch (e: Exception) {
+					throw MeloSecretStorageException("Failed to save bearer token to secure storage", e)
+				}
+				try {
+					secretStorage.putSecret(mediaKey, cleanMedia)
+				} catch (e: Exception) {
+					restoreSecretBestEffort(bearerKey, previousBearer)
+					throw MeloSecretStorageException("Failed to save media token to secure storage", e)
+				}
+			}
+
+			cleanBearer.isNotEmpty() -> {
+				try {
+					secretStorage.putSecret(bearerKey, cleanBearer)
+				} catch (e: Exception) {
+					throw MeloSecretStorageException("Failed to save bearer token to secure storage", e)
+				}
+				removeSecretSafely(mediaKey)
+			}
+
+			cleanMedia.isNotEmpty() -> {
+				try {
+					secretStorage.putSecret(mediaKey, cleanMedia)
+				} catch (e: Exception) {
+					throw MeloSecretStorageException("Failed to save media token to secure storage", e)
+				}
+				removeSecretSafely(bearerKey)
+			}
+
+			else -> {
+				removeSecretSafely(bearerKey)
+				removeSecretSafely(mediaKey)
+			}
+		}
+	}
+
+	private fun saveProfileSecrets(
+		profileId: String,
+		cfg: MeloServerConfig,
+		previousInMemoryConfig: MeloServerConfig? = null,
+	) {
+		saveSecretPairOrThrow(
+			bearerKey = bearerSecretKey(profileId),
+			mediaKey = mediaSecretKey(profileId),
+			cfg = cfg,
+			previousInMemoryConfig = previousInMemoryConfig,
+		)
 	}
 
 	private fun removeProfileSecrets(profileId: String) {
@@ -608,10 +691,16 @@ class MeloSettingsStore(
 		removeSecretSafely(mediaSecretKey(profileId))
 	}
 
-	private fun saveActiveOrphanSecrets(cfg: MeloServerConfig): Boolean {
-		val bearerOk = saveSecretSafely(SECRET_KEY_ACTIVE_BEARER_TOKEN, cfg.bearerToken)
-		val mediaOk = saveSecretSafely(SECRET_KEY_ACTIVE_MEDIA_TOKEN, cfg.mediaToken)
-		return bearerOk && mediaOk
+	private fun saveActiveOrphanSecrets(
+		cfg: MeloServerConfig,
+		previousInMemoryConfig: MeloServerConfig? = null,
+	) {
+		saveSecretPairOrThrow(
+			bearerKey = SECRET_KEY_ACTIVE_BEARER_TOKEN,
+			mediaKey = SECRET_KEY_ACTIVE_MEDIA_TOKEN,
+			cfg = cfg,
+			previousInMemoryConfig = previousInMemoryConfig,
+		)
 	}
 
 	private fun removeActiveOrphanSecrets() {

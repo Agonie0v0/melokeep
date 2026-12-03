@@ -12,7 +12,9 @@ kotlin {
 		compileSdk = libs.versions.android.compileSdk.get().toInt()
 		minSdk = libs.versions.android.minSdk.get().toInt()
 
-		withHostTest {}
+		withHostTest {
+			isReturnDefaultValues = true
+		}
 	}
 
 	iosArm64()

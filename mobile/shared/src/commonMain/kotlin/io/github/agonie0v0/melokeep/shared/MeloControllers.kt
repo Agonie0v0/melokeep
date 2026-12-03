@@ -2098,14 +2098,23 @@ class MeloSettingsController(
 	}
 
 	fun updateDisplayName(name: String) {
-		val updated = apiClient.settingsStore.setDisplayName(name)
-		_state.update {
-			it.copy(
-				serverConfig = updated,
-				profiles = apiClient.settingsStore.profiles.value,
-				activeProfileId = apiClient.settingsStore.activeProfileId.value,
-				noticeMessage = "已更新服务名称为：${updated.effectiveName}",
-			)
+		try {
+			val updated = apiClient.settingsStore.setDisplayName(name)
+			_state.update {
+				it.copy(
+					serverConfig = updated,
+					profiles = apiClient.settingsStore.profiles.value,
+					activeProfileId = apiClient.settingsStore.activeProfileId.value,
+					errorMessage = null,
+					noticeMessage = "已更新服务名称为：${updated.effectiveName}",
+				)
+			}
+		} catch (e: MeloSecretStorageException) {
+			_state.update {
+				it.copy(
+					errorMessage = "保存服务器配置失败，请检查设备安全存储状态后重试",
+				)
+			}
 		}
 	}
 

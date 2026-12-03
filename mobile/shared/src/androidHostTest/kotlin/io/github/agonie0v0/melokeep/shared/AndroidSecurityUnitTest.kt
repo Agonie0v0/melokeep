@@ -1,8 +1,13 @@
 package io.github.agonie0v0.melokeep.shared
 
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import com.russhwolf.settings.Settings
 import java.io.IOException
 import java.lang.reflect.Proxy
+import java.security.InvalidKeyException
+import java.security.KeyStoreException
+import java.security.ProviderException
+import java.security.UnrecoverableKeyException
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import okhttp3.Interceptor
@@ -138,6 +143,294 @@ class AndroidSecurityUnitTest {
 		// Plain unencrypted value in secret storage is never blindly trusted
 		encryptedBacking.putString(encMediaKey, "raw-unencrypted-injection")
 		assertNull(secretStorage.getSecret(MeloSettingsStore.mediaSecretKey("default")))
+	}
+
+	@Test
+	fun transientEncryptionFailurePreservesExistingKeystoreAliasAndExistingSecrets() {
+		val key1 = generateTestAes256Key()
+		val encryptedBacking = SimpleMapSettings()
+		var lookupError: Throwable? = null
+		var encryptError: Throwable? = null
+		var recreateCalls = 0
+		var createCalls = 0
+
+		val backend = object : AndroidKeystoreKeyBackend {
+			var currentKey: SecretKey = key1
+
+			override fun lookupKey(): AndroidKeystoreLookupResult {
+				lookupError?.let { return AndroidKeystoreLookupResult.ExistingLookupFailed(it) }
+				return AndroidKeystoreLookupResult.Existing(currentKey)
+			}
+
+			override fun createKey(): SecretKey {
+				createCalls++
+				return currentKey
+			}
+
+			override fun recreateKey(): SecretKey {
+				recreateCalls++
+				currentKey = generateTestAes256Key()
+				return currentKey
+			}
+		}
+
+		val storage = AndroidKeystoreMeloSecretStorage(
+			backingSettings = encryptedBacking,
+			context = null,
+			keyBackend = backend,
+			primaryEncryptor = { plainText, key ->
+				encryptError?.let { throw it }
+				AndroidAesGcmCipher.encrypt(
+					plainText = plainText,
+					key = key,
+					prefix = AndroidKeystoreMeloSecretStorage.PREFIX_V1,
+					useCallerGeneratedIv = true,
+				)
+			},
+		)
+
+		// Account A stores its secret encrypted with existing Keystore alias (key1)
+		storage.putSecret("account-a.bearer", "account-a-90d-token")
+		val rawAccountA = encryptedBacking.getString(
+			AndroidKeystoreMeloSecretStorage.STORAGE_KEY_PREFIX + "account-a.bearer",
+			"",
+		)
+		assertTrue(rawAccountA.startsWith(AndroidKeystoreMeloSecretStorage.PREFIX_V1))
+		assertEquals("account-a-90d-token", storage.getSecret("account-a.bearer"))
+
+		// Inject various transient / unknown failures while KEY_ALIAS exists
+		val transientEncryptErrors = listOf(
+			ProviderException("Keystore TEE busy"),
+			IllegalStateException("Device locked during background operation"),
+			InvalidKeyException("Transient key error (not permanently invalidated)"),
+		)
+		for (err in transientEncryptErrors) {
+			encryptError = err
+			val thrown = assertFailsWith<Throwable> {
+				storage.putSecret("account-b.bearer", "account-b-90d-token")
+			}
+			assertEquals(err, thrown)
+			assertEquals(0, recreateCalls, "Transient error ${err::class.simpleName} must NEVER recreate/delete alias")
+			assertEquals(0, createCalls)
+			assertEquals(key1, backend.currentKey)
+			assertNull(
+				encryptedBacking.getStringOrNull(
+					AndroidKeystoreMeloSecretStorage.STORAGE_KEY_PREFIX + "account-b.bearer"
+				),
+				"Transient error with existing alias must NOT silently downgrade to PREFIX_V2",
+			)
+		}
+
+		// Inject transient lookup error while KEY_ALIAS exists (e.g. keystore2 daemon restart / lockscreen)
+		encryptError = null
+		lookupError = UnrecoverableKeyException("Keystore transiently unavailable")
+		assertFailsWith<UnrecoverableKeyException> {
+			storage.putSecret("account-b.bearer", "account-b-90d-token")
+		}
+		assertEquals(0, recreateCalls, "Transient lookup error must NEVER recreate/delete alias")
+		assertEquals(key1, backend.currentKey)
+		assertNull(
+			encryptedBacking.getStringOrNull(
+				AndroidKeystoreMeloSecretStorage.STORAGE_KEY_PREFIX + "account-b.bearer"
+			)
+		)
+
+		// Once transient fault clears, Account A's original ciphertext still decrypts cleanly with key1
+		lookupError = null
+		assertEquals("account-a-90d-token", storage.getSecret("account-a.bearer"))
+
+		// Also verify legacy primaryKeyProvider hook never receives forceRecreate = true on transient error
+		var providerForceRecreateCalls = 0
+		val providerStorage = AndroidKeystoreMeloSecretStorage(
+			backingSettings = SimpleMapSettings(),
+			context = null,
+			primaryKeyProvider = { forceRecreate ->
+				if (forceRecreate) providerForceRecreateCalls++
+				throw ProviderException("Transient provider failure")
+			},
+			useCallerIvForPrimaryKey = true,
+		)
+		assertFailsWith<ProviderException> {
+			providerStorage.putSecret("k", "v")
+		}
+		assertEquals(0, providerForceRecreateCalls)
+	}
+
+	@Test
+	fun permanentKeyInvalidationTriggersRecreateOnceAndRecovers() {
+		// 1. Verify permanent invalidation predicate (direct, nested cause, suppressed, and non-permanent/cyclic)
+		val directInvalidated = KeyPermanentlyInvalidatedException("Biometric changed")
+		assertTrue(AndroidKeystoreProtection.isKeyPermanentlyInvalidated(directInvalidated))
+
+		val nestedInvalidated = IllegalStateException(
+			"Encrypt failed",
+			ProviderException("Keymaster error", KeyPermanentlyInvalidatedException("Key invalidated")),
+		)
+		assertTrue(AndroidKeystoreProtection.isKeyPermanentlyInvalidated(nestedInvalidated))
+
+		val suppressedInvalidated = ProviderException("Wrapper").apply {
+			addSuppressed(KeyPermanentlyInvalidatedException("Suppressed invalidation"))
+		}
+		assertTrue(AndroidKeystoreProtection.isKeyPermanentlyInvalidated(suppressedInvalidated))
+
+		assertFalse(AndroidKeystoreProtection.isKeyPermanentlyInvalidated(ProviderException("TEE busy")))
+		assertFalse(AndroidKeystoreProtection.isKeyPermanentlyInvalidated(IllegalStateException("Locked")))
+		assertFalse(AndroidKeystoreProtection.isKeyPermanentlyInvalidated(InvalidKeyException("Plain invalid key")))
+		assertFalse(AndroidKeystoreProtection.isKeyPermanentlyInvalidated(UnrecoverableKeyException("Transient")))
+
+		// Cyclic cause/suppressed graph must terminate cleanly with false
+		val cycleA = RuntimeException("A")
+		val cycleB = RuntimeException("B", cycleA)
+		cycleA.addSuppressed(cycleB)
+		assertFalse(AndroidKeystoreProtection.isKeyPermanentlyInvalidated(cycleB))
+
+		// 2. Direct KeyPermanentlyInvalidatedException during encrypt triggers recreateKey() once and recovers
+		val key1 = generateTestAes256Key()
+		val key2 = generateTestAes256Key()
+		val backing = SimpleMapSettings()
+		var currentKey = key1
+		var recreateCalls = 0
+		var encryptCalls = 0
+
+		val backend = object : AndroidKeystoreKeyBackend {
+			override fun lookupKey(): AndroidKeystoreLookupResult = AndroidKeystoreLookupResult.Existing(currentKey)
+			override fun createKey(): SecretKey = currentKey
+			override fun recreateKey(): SecretKey {
+				recreateCalls++
+				currentKey = key2
+				return currentKey
+			}
+		}
+
+		val storage = AndroidKeystoreMeloSecretStorage(
+			backingSettings = backing,
+			context = null,
+			keyBackend = backend,
+			primaryEncryptor = { plainText, key ->
+				encryptCalls++
+				if (key === key1) {
+					throw ProviderException("Wrapped permanent invalidation", KeyPermanentlyInvalidatedException("Invalidated"))
+				}
+				AndroidAesGcmCipher.encrypt(
+					plainText = plainText,
+					key = key,
+					prefix = AndroidKeystoreMeloSecretStorage.PREFIX_V1,
+					useCallerGeneratedIv = true,
+				)
+			},
+		)
+
+		storage.putSecret("recovered.bearer", "new-90d-bearer")
+		assertEquals(1, recreateCalls, "Permanent invalidation must recreate alias exactly once")
+		assertEquals(2, encryptCalls, "Must retry once after recreating alias")
+		assertEquals(key2, currentKey)
+		val rawCipher = backing.getString(AndroidKeystoreMeloSecretStorage.STORAGE_KEY_PREFIX + "recovered.bearer", "")
+		assertTrue(rawCipher.startsWith(AndroidKeystoreMeloSecretStorage.PREFIX_V1))
+		assertEquals("new-90d-bearer", storage.getSecret("recovered.bearer"))
+
+		// 3. KeyPermanentlyInvalidatedException during lookupKey() also triggers recreateKey() once and recovers
+		val key3 = generateTestAes256Key()
+		var lookupRecreateCalls = 0
+		var lookupFailedOnce = false
+		var lookupCurrentKey: SecretKey? = null
+		val lookupBackend = object : AndroidKeystoreKeyBackend {
+			override fun lookupKey(): AndroidKeystoreLookupResult {
+				val existing = lookupCurrentKey
+				if (existing != null) return AndroidKeystoreLookupResult.Existing(existing)
+				lookupFailedOnce = true
+				return AndroidKeystoreLookupResult.ExistingLookupFailed(
+					RuntimeException("lookup wrapped", KeyPermanentlyInvalidatedException("Invalidated on lookup"))
+				)
+			}
+
+			override fun createKey(): SecretKey = error("Should not call createKey for ExistingLookupFailed")
+
+			override fun recreateKey(): SecretKey {
+				lookupRecreateCalls++
+				lookupCurrentKey = key3
+				return key3
+			}
+		}
+		val lookupStorage = AndroidKeystoreMeloSecretStorage(
+			backingSettings = SimpleMapSettings(),
+			context = null,
+			keyBackend = lookupBackend,
+			useCallerIvForPrimaryKey = true,
+		)
+		lookupStorage.putSecret("lookup.bearer", "recovered-after-lookup")
+		assertTrue(lookupFailedOnce)
+		assertEquals(1, lookupRecreateCalls)
+		assertEquals("recovered-after-lookup", lookupStorage.getSecret("lookup.bearer"))
+	}
+
+	@Test
+	fun missingAliasWithUnavailableKeystoreFallsBackToSoftwareV2WithoutDeletingAlias() {
+		// 1. Missing alias (!containsAlias) and createKey() fails on broken OEM ROM -> PREFIX_V2 fallback, 0 deletes
+		var missingRecreateCalls = 0
+		var missingCreateCalls = 0
+		val missingBackend = object : AndroidKeystoreKeyBackend {
+			override fun lookupKey(): AndroidKeystoreLookupResult = AndroidKeystoreLookupResult.Missing
+			override fun createKey(): SecretKey {
+				missingCreateCalls++
+				throw ProviderException("OEM ROM does not support AES-GCM Keystore generation")
+			}
+
+			override fun recreateKey(): SecretKey {
+				missingRecreateCalls++
+				error("recreateKey must NEVER be called when no alias exists")
+			}
+		}
+
+		val missingBacking = SimpleMapSettings()
+		val missingStorage = AndroidKeystoreMeloSecretStorage(
+			backingSettings = missingBacking,
+			context = null,
+			keyBackend = missingBackend,
+			useCallerIvForPrimaryKey = true,
+		)
+		missingStorage.putSecret("rom.bearer", "fallback-token-1")
+		assertEquals(1, missingCreateCalls)
+		assertEquals(0, missingRecreateCalls)
+		val rawV2 = missingBacking.getString(AndroidKeystoreMeloSecretStorage.STORAGE_KEY_PREFIX + "rom.bearer", "")
+		assertTrue(rawV2.startsWith(AndroidKeystoreMeloSecretStorage.PREFIX_V2))
+		assertFalse(rawV2.contains("fallback-token-1"))
+		assertEquals("fallback-token-1", missingStorage.getSecret("rom.bearer"))
+
+		// 2. AndroidKeyStore provider completely unavailable -> PREFIX_V2 fallback, 0 creates, 0 deletes
+		var unavailableRecreateCalls = 0
+		var unavailableCreateCalls = 0
+		val unavailableBackend = object : AndroidKeystoreKeyBackend {
+			override fun lookupKey(): AndroidKeystoreLookupResult =
+				AndroidKeystoreLookupResult.Unavailable(KeyStoreException("AndroidKeyStore not found"))
+
+			override fun createKey(): SecretKey {
+				unavailableCreateCalls++
+				error("createKey must not be called when Keystore is unavailable")
+			}
+
+			override fun recreateKey(): SecretKey {
+				unavailableRecreateCalls++
+				error("recreateKey must not be called when Keystore is unavailable")
+			}
+		}
+
+		val unavailableBacking = SimpleMapSettings()
+		val unavailableStorage = AndroidKeystoreMeloSecretStorage(
+			backingSettings = unavailableBacking,
+			context = null,
+			keyBackend = unavailableBackend,
+			useCallerIvForPrimaryKey = true,
+		)
+		unavailableStorage.putSecret("rom.media", "fallback-media-2")
+		assertEquals(0, unavailableCreateCalls)
+		assertEquals(0, unavailableRecreateCalls)
+		val rawUnavailableV2 = unavailableBacking.getString(
+			AndroidKeystoreMeloSecretStorage.STORAGE_KEY_PREFIX + "rom.media",
+			"",
+		)
+		assertTrue(rawUnavailableV2.startsWith(AndroidKeystoreMeloSecretStorage.PREFIX_V2))
+		assertFalse(rawUnavailableV2.contains("fallback-media-2"))
+		assertEquals("fallback-media-2", unavailableStorage.getSecret("rom.media"))
 	}
 
 	private fun fakeChain(

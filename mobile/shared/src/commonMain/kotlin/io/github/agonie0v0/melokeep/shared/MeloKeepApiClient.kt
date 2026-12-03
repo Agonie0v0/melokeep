@@ -471,20 +471,40 @@ class MeloKeepApiClient(
 		if (!loginResp.success) {
 			throw MeloApiException(response.status.value, "登录失败，请检查账号或密码")
 		}
-		settingsStore.saveSession(
-			baseUrl = effectiveBaseUrl,
-			username = if (loginResp.authEnabled) username else "",
-			bearerToken = loginResp.token,
-			tokenId = loginResp.tokenId,
-			mediaToken = loginResp.mediaToken,
-			mediaTokenExpiresAt = loginResp.mediaTokenExpiresAt,
-			authEnabled = loginResp.authEnabled,
-			enabled = true,
-			displayName = displayName,
-			profileId = profileId,
-			createNew = createNew,
-		)
+		try {
+			settingsStore.saveSession(
+				baseUrl = effectiveBaseUrl,
+				username = if (loginResp.authEnabled) username else "",
+				bearerToken = loginResp.token,
+				tokenId = loginResp.tokenId,
+				mediaToken = loginResp.mediaToken,
+				mediaTokenExpiresAt = loginResp.mediaTokenExpiresAt,
+				authEnabled = loginResp.authEnabled,
+				enabled = true,
+				displayName = displayName,
+				profileId = profileId,
+				createNew = createNew,
+			)
+		} catch (e: MeloSecretStorageException) {
+			throw MeloApiException(
+				statusCode = 0,
+				message = "登录凭据安全保存失败，请检查设备安全存储状态后重试",
+				detail = buildSecretStorageErrorDetail(e),
+			)
+		}
 		return loginResp
+	}
+
+	private fun buildSecretStorageErrorDetail(error: MeloSecretStorageException): String {
+		val parts = buildList {
+			error.message?.trim()?.takeIf { it.isNotEmpty() }?.let { add(it) }
+			error.cause?.let { cause ->
+				val name = cause::class.simpleName ?: "Exception"
+				val msg = cause.message?.trim().orEmpty()
+				add(if (msg.isNotEmpty()) "$name: $msg" else name)
+			}
+		}
+		return parts.joinToString(" | ").ifEmpty { "MeloSecretStorageException" }
 	}
 
 	suspend fun logout() {
@@ -516,12 +536,21 @@ class MeloKeepApiClient(
 				applyMeloHeaders(tokenOverride = cfg.bearerToken)
 			}
 			val refreshed: MeloMediaTokenResponse = decodeResponse(response)
-			settingsStore.updateMediaToken(refreshed.mediaToken, refreshed.expiresAt)
+			try {
+				settingsStore.updateMediaToken(refreshed.mediaToken, refreshed.expiresAt)
+			} catch (_: MeloSecretStorageException) {
+				// Preserve previously persisted credentials if secure storage is transiently unavailable
+				// (e.g. background playback while screen is locked), while still returning the fresh token.
+			}
 			return refreshed.mediaToken
 		}
 		val status = authStatus(cfg.baseUrl, cfg.bearerToken)
 		if (status.mediaToken.isNotBlank()) {
-			settingsStore.updateMediaToken(status.mediaToken, status.mediaTokenExpiresAt)
+			try {
+				settingsStore.updateMediaToken(status.mediaToken, status.mediaTokenExpiresAt)
+			} catch (_: MeloSecretStorageException) {
+				// Same: keep store consistent without crashing background refresh.
+			}
 			return status.mediaToken
 		}
 		return ""

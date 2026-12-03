@@ -5247,6 +5247,332 @@ class MeloKeepSharedTest {
 			)
 		)
 	}
+
+	@Test
+	fun saveSessionFailsExplicitlyRollsBackPartialSecretWriteAndPreservesExistingState() {
+		val backing = InMemorySettings()
+		val delegate = InMemoryMeloSecretStorage()
+		var failOnPutPredicate: (key: String, value: String) -> Throwable? = { _, _ -> null }
+		val faultySecrets = object : MeloSecretStorage {
+			override fun getSecret(key: String): String? = delegate.getSecret(key)
+			override fun putSecret(key: String, value: String) {
+				failOnPutPredicate(key, value)?.let { throw it }
+				delegate.putSecret(key, value)
+			}
+
+			override fun removeSecret(key: String) = delegate.removeSecret(key)
+		}
+
+		val store = MeloSettingsStore(backing, faultySecrets)
+		store.saveSession(
+			baseUrl = "https://nas.example.com",
+			username = "admin",
+			bearerToken = "old-bearer-token",
+			tokenId = "tid-old",
+			mediaToken = "1800000000.old-media",
+			mediaTokenExpiresAt = 1800000000L,
+			authEnabled = true,
+			displayName = "NAS 主服",
+		)
+
+		val expectedConfig = store.currentConfig()
+		val expectedProfiles = store.profiles.value
+		val expectedActiveId = store.activeProfileId.value
+		val expectedSettingsSnapshot = backing.keys.associateWith { key ->
+			backing.getStringOrNull(key)
+				?: backing.getLongOrNull(key)
+				?: backing.getBooleanOrNull(key)
+				?: backing.getIntOrNull(key)
+		}
+
+		// 1. Updating existing profile: bearer write fails -> throws MeloSecretStorageException, zero mutation
+		failOnPutPredicate = { key, _ ->
+			if (key == MeloSettingsStore.bearerSecretKey("default")) IllegalStateException("Keystore locked") else null
+		}
+		val bearerErr = assertFailsWith<MeloSecretStorageException> {
+			store.saveSession(
+				baseUrl = "https://nas-new.example.com",
+				username = "new-admin",
+				bearerToken = "new-bearer-token",
+				tokenId = "tid-new",
+				mediaToken = "1900000000.new-media",
+				mediaTokenExpiresAt = 1900000000L,
+				authEnabled = true,
+			)
+		}
+		assertTrue(bearerErr.cause is IllegalStateException)
+		assertEquals(expectedConfig, store.currentConfig())
+		assertEquals(expectedProfiles, store.profiles.value)
+		assertEquals(expectedActiveId, store.activeProfileId.value)
+		assertEquals("old-bearer-token", delegate.getSecret(MeloSettingsStore.bearerSecretKey("default")))
+		assertEquals("1800000000.old-media", delegate.getSecret(MeloSettingsStore.mediaSecretKey("default")))
+
+		// 2. Updating existing profile: bearer succeeds, media write fails -> rolls back bearer to old value!
+		var bearerWriteObserved = false
+		failOnPutPredicate = { key, value ->
+			if (key == MeloSettingsStore.bearerSecretKey("default") && value == "new-bearer-token") {
+				bearerWriteObserved = true
+			}
+			if (key == MeloSettingsStore.mediaSecretKey("default")) {
+				IllegalStateException("Disk full on media secret")
+			} else {
+				null
+			}
+		}
+		assertFailsWith<MeloSecretStorageException> {
+			store.saveSession(
+				baseUrl = "https://nas-new.example.com",
+				username = "new-admin",
+				bearerToken = "new-bearer-token",
+				tokenId = "tid-new",
+				mediaToken = "1900000000.new-media",
+				mediaTokenExpiresAt = 1900000000L,
+				authEnabled = true,
+			)
+		}
+		assertTrue(bearerWriteObserved, "First token write should have executed before second token failed")
+		assertEquals(
+			"old-bearer-token",
+			delegate.getSecret(MeloSettingsStore.bearerSecretKey("default")),
+			"Bearer token must be rolled back to its previous value when media token write fails",
+		)
+		assertEquals("1800000000.old-media", delegate.getSecret(MeloSettingsStore.mediaSecretKey("default")))
+		assertEquals(expectedConfig, store.currentConfig())
+		assertEquals(expectedProfiles, store.profiles.value)
+		assertEquals(expectedActiveId, store.activeProfileId.value)
+		assertEquals(
+			expectedSettingsSnapshot,
+			backing.keys.associateWith { key ->
+				backing.getStringOrNull(key)
+					?: backing.getLongOrNull(key)
+					?: backing.getBooleanOrNull(key)
+					?: backing.getIntOrNull(key)
+			},
+		)
+
+		// 3. Creating a brand-new profile (createNew = true): bearer succeeds, media fails -> rolls back by removing new bearer!
+		var newProfileBearerKey: String? = null
+		failOnPutPredicate = { key, _ ->
+			if (key.endsWith(".bearer_token") && key != MeloSettingsStore.bearerSecretKey("default")) {
+				newProfileBearerKey = key
+			}
+			if (key.endsWith(".media_token")) IllegalStateException("Media secret write failed") else null
+		}
+		assertFailsWith<MeloSecretStorageException> {
+			store.saveSession(
+				baseUrl = "https://vps.example.com",
+				username = "vps-admin",
+				bearerToken = "vps-bearer-token",
+				tokenId = "tid-vps",
+				mediaToken = "1950000000.vps-media",
+				mediaTokenExpiresAt = 1950000000L,
+				authEnabled = true,
+				createNew = true,
+			)
+		}
+		val createdBearerKey = assertNotNull(newProfileBearerKey)
+		assertNull(
+			delegate.getSecret(createdBearerKey),
+			"Newly written bearer secret for failed createNew profile must be removed on rollback",
+		)
+		assertEquals(
+			setOf(
+				MeloSettingsStore.bearerSecretKey("default"),
+				MeloSettingsStore.mediaSecretKey("default"),
+			),
+			delegate.keys(),
+		)
+		assertEquals(expectedConfig, store.currentConfig())
+		assertEquals(expectedProfiles, store.profiles.value)
+		assertEquals(expectedActiveId, store.activeProfileId.value)
+	}
+
+	@Test
+	fun apiClientLoginSurfacesFriendlyErrorWhenSecretStorageFailsAndNeverReportsSuccess() = runTest {
+		val jsonHeaders = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+		val backing = InMemorySettings()
+		val delegate = InMemoryMeloSecretStorage()
+		var failMediaWrite = false
+		val faultySecrets = object : MeloSecretStorage {
+			override fun getSecret(key: String): String? = delegate.getSecret(key)
+			override fun putSecret(key: String, value: String) {
+				if (failMediaWrite && key.endsWith(".media_token")) {
+					throw IllegalStateException("AndroidKeyStore TEE unavailable")
+				}
+				delegate.putSecret(key, value)
+			}
+
+			override fun removeSecret(key: String) = delegate.removeSecret(key)
+		}
+
+		val store = MeloSettingsStore(backing, faultySecrets)
+		val engine = MockEngine { request ->
+			when (request.url.encodedPath) {
+				"/api/health" -> respond(
+					content = """{"ok":true,"version":"1.0.33","sources":5}""",
+					status = HttpStatusCode.OK,
+					headers = jsonHeaders,
+				)
+				"/api/auth/login" -> respond(
+					content = """{"success":true,"auth_enabled":true,"token":"fresh-90d-bearer","token_id":"tid-fresh","expires_at":1950000000,"media_token":"1950000000.fresh-media","media_token_expires_at":1950000000}""",
+					status = HttpStatusCode.OK,
+					headers = jsonHeaders,
+				)
+				else -> respond("{}", HttpStatusCode.NotFound, jsonHeaders)
+			}
+		}
+
+		val client = MeloKeepApiClient(store, engine)
+		failMediaWrite = true
+
+		// Direct login() must fail with friendly MeloApiException and leave store/secrets clean
+		val err = assertFailsWith<MeloApiException> {
+			client.login("https://melo.example.com", "admin", "secret")
+		}
+		assertEquals(0, err.statusCode)
+		assertEquals("登录凭据安全保存失败，请检查设备安全存储状态后重试", err.message)
+		assertTrue(err.detail.contains("AndroidKeyStore TEE unavailable"))
+		assertEquals("", store.currentConfig().baseUrl)
+		assertEquals("", store.currentConfig().bearerToken)
+		assertTrue(store.profiles.value.isEmpty())
+		assertNull(store.activeProfileId.value)
+		assertTrue(delegate.keys().isEmpty(), "Partial bearer write must be rolled back on login failure")
+		assertFalse(backing.hasKey(MeloSettingsStore.KEY_SERVER_PROFILES))
+
+		// Settings controller testAndLogin() must surface errorMessage and never report success
+		val controllerScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+		val controller = MeloSettingsController(client, controllerScope)
+		controller.testAndLogin("https://melo.example.com", "admin", "secret")
+		val settled = withContext(Dispatchers.Default) {
+			withTimeout(5_000L) {
+				controller.state.first { !it.testingConnection && it.errorMessage != null }
+			}
+		}
+		assertEquals("登录凭据安全保存失败，请检查设备安全存储状态后重试", settled.errorMessage)
+		assertNull(settled.connectionMessage)
+		assertEquals("", settled.serverConfig.baseUrl)
+		controllerScope.cancel()
+		client.close()
+	}
+
+	@Test
+	fun saveConfigAndUpdateMediaTokenPreserveStateOnSecretFailureWhileLogoutStaysIdempotent() = runTest {
+		val jsonHeaders = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+		val backing = InMemorySettings()
+		val delegate = InMemoryMeloSecretStorage()
+		var failPutPredicate: (String) -> Boolean = { false }
+		var failRemove = false
+
+		val faultySecrets = object : MeloSecretStorage {
+			override fun getSecret(key: String): String? = delegate.getSecret(key)
+			override fun putSecret(key: String, value: String) {
+				if (failPutPredicate(key)) {
+					throw IllegalStateException("Secure storage write denied for $key")
+				}
+				delegate.putSecret(key, value)
+			}
+
+			override fun removeSecret(key: String) {
+				if (failRemove) {
+					throw IllegalStateException("Secure storage remove failed")
+				}
+				delegate.removeSecret(key)
+			}
+		}
+
+		val store = MeloSettingsStore(backing, faultySecrets)
+		store.saveSession(
+			baseUrl = "https://home.example.com",
+			username = "admin",
+			bearerToken = "tok-1",
+			tokenId = "tid-1",
+			mediaToken = "1800000000.mt-1",
+			mediaTokenExpiresAt = 1800000000L,
+			authEnabled = true,
+			displayName = "家庭服",
+		)
+		val baselineConfig = store.currentConfig()
+		val baselineProfiles = store.profiles.value
+
+		// 1. updateMediaToken fails -> throws MeloSecretStorageException and preserves old config & tokens
+		failPutPredicate = { it == MeloSettingsStore.mediaSecretKey("default") }
+		assertFailsWith<MeloSecretStorageException> {
+			store.updateMediaToken("1999999999.mt-2", 1999999999L)
+		}
+		assertEquals(baselineConfig, store.currentConfig())
+		assertEquals(baselineProfiles, store.profiles.value)
+		assertEquals("tok-1", delegate.getSecret(MeloSettingsStore.bearerSecretKey("default")))
+		assertEquals("1800000000.mt-1", delegate.getSecret(MeloSettingsStore.mediaSecretKey("default")))
+
+		// 2. saveConfig updating both tokens when media write fails -> rolls back bearer and preserves state
+		assertFailsWith<MeloSecretStorageException> {
+			store.saveConfig(
+				baselineConfig.copy(
+					bearerToken = "tok-2",
+					mediaToken = "1999999999.mt-2",
+					mediaTokenExpiresAt = 1999999999L,
+					displayName = "不应提交的名称",
+				)
+			)
+		}
+		assertEquals(baselineConfig, store.currentConfig())
+		assertEquals(baselineProfiles, store.profiles.value)
+		assertEquals("tok-1", delegate.getSecret(MeloSettingsStore.bearerSecretKey("default")))
+		assertEquals("1800000000.mt-1", delegate.getSecret(MeloSettingsStore.mediaSecretKey("default")))
+
+		// 3. saveConfig with blank baseUrl + non-empty orphan token when write fails -> keeps active profile & secrets intact
+		failPutPredicate = { it == MeloSettingsStore.SECRET_KEY_ACTIVE_BEARER_TOKEN }
+		assertFailsWith<MeloSecretStorageException> {
+			store.saveConfig(
+				MeloServerConfig(
+					baseUrl = "",
+					bearerToken = "orphan-tok",
+					mediaToken = "",
+				)
+			)
+		}
+		assertEquals(baselineConfig, store.currentConfig())
+		assertEquals("default", store.activeProfileId.value)
+		assertEquals("tok-1", delegate.getSecret(MeloSettingsStore.bearerSecretKey("default")))
+		assertEquals("1800000000.mt-1", delegate.getSecret(MeloSettingsStore.mediaSecretKey("default")))
+
+		// 4. refreshMediaTokenIfNeeded handles MeloSecretStorageException gracefully without crashing background refresh
+		failPutPredicate = { it == MeloSettingsStore.mediaSecretKey("default") }
+		val engine = MockEngine { request ->
+			when (request.url.encodedPath) {
+				"/api/auth/media-token" -> respond(
+					content = """{"media_token":"1999999999.mt-refreshed","expires_at":1999999999}""",
+					status = HttpStatusCode.OK,
+					headers = jsonHeaders,
+				)
+				"/api/auth/logout" -> respond("""{"ok":true}""", HttpStatusCode.OK, jsonHeaders)
+				else -> respond("{}", HttpStatusCode.NotFound, jsonHeaders)
+			}
+		}
+		val client = MeloKeepApiClient(store, engine, nowEpochSeconds = { 1799999990L })
+		val refreshedToken = client.refreshMediaTokenIfNeeded(force = true)
+		assertEquals("1999999999.mt-refreshed", refreshedToken)
+		// Store remains cleanly at last persisted config instead of corrupting state
+		assertEquals(baselineConfig, store.currentConfig())
+
+		// 5. Logout / clearSession / reset remain idempotent & fault-tolerant even when putSecret & removeSecret both fail
+		failPutPredicate = { true }
+		failRemove = true
+		client.logout()
+		assertEquals("", store.currentConfig().bearerToken)
+		assertEquals("", store.currentConfig().mediaToken)
+		assertFalse(store.currentConfig().enabled)
+		assertEquals("https://home.example.com", store.currentConfig().baseUrl)
+
+		store.clearSession(keepServerUrl = false)
+		assertEquals("", store.currentConfig().baseUrl)
+		assertTrue(store.profiles.value.isEmpty())
+		assertNull(store.activeProfileId.value)
+
+		store.reset()
+		assertEquals(MeloServerConfig(), store.currentConfig())
+		client.close()
+	}
 }
 
 class MeloSourceLabelRegistryTest {
