@@ -309,36 +309,87 @@ func isMediaStreamPath(rawPath string) bool {
 	}
 }
 
-func isAllowedCORSOrigin(raw string) bool {
-	origin := strings.TrimSpace(raw)
-	if origin == "" || origin != raw || strings.ContainsAny(origin, "\r\n") {
-		return false
+func parseCORSOrigin(raw string, allowConfigNormalization bool) (canon, scheme, host string, ok bool) {
+	origin := raw
+	if allowConfigNormalization {
+		origin = strings.TrimRight(strings.TrimSpace(raw), "/")
+	} else {
+		if strings.TrimSpace(raw) != raw {
+			return "", "", "", false
+		}
+	}
+	if origin == "" || strings.ContainsAny(origin, "\r\n*") {
+		return "", "", "", false
 	}
 	u, err := url.Parse(origin)
 	if err != nil || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
-		return false
+		return "", "", "", false
 	}
-	scheme := strings.ToLower(u.Scheme)
-	host := strings.ToLower(u.Hostname())
-	if port := u.Port(); port != "" {
-		p, pErr := strconv.Atoi(port)
-		if pErr != nil || p <= 0 || p > 65535 {
-			return false
-		}
+	scheme = strings.ToLower(u.Scheme)
+	host = strings.ToLower(u.Hostname())
+	if host == "" {
+		return "", "", "", false
 	}
 	switch scheme {
-	case "capacitor", "ionic":
-		return host == "localhost"
-	case "http", "https":
-		return host == "localhost" || host == "127.0.0.1"
+	case "http", "https", "capacitor", "ionic":
 	default:
-		return false
+		return "", "", "", false
 	}
+	port := u.Port()
+	if port != "" {
+		p, pErr := strconv.Atoi(port)
+		if pErr != nil || p <= 0 || p > 65535 {
+			return "", "", "", false
+		}
+		if (scheme == "http" && p == 80) || (scheme == "https" && p == 443) {
+			port = ""
+		}
+	}
+	hostPart := host
+	if strings.Contains(hostPart, ":") {
+		hostPart = "[" + hostPart + "]"
+	}
+	canon = scheme + "://" + hostPart
+	if port != "" {
+		canon += ":" + port
+	}
+	return canon, scheme, host, true
 }
 
-func applyCORSHeaders(w http.ResponseWriter, r *http.Request) {
+func parseAllowedCORSOrigins(entries []string) map[string]struct{} {
+	if len(entries) == 0 {
+		return nil
+	}
+	allowed := make(map[string]struct{}, len(entries))
+	for _, raw := range entries {
+		if canon, _, _, ok := parseCORSOrigin(raw, true); ok {
+			allowed[canon] = struct{}{}
+		}
+	}
+	if len(allowed) == 0 {
+		return nil
+	}
+	return allowed
+}
+
+func (s *Server) isAllowedCORSOrigin(raw string) bool {
+	canon, scheme, host, ok := parseCORSOrigin(raw, false)
+	if !ok {
+		return false
+	}
+	if (scheme == "capacitor" || scheme == "ionic") && host == "localhost" {
+		return true
+	}
+	if len(s.allowedCORSOrigins) > 0 {
+		_, listed := s.allowedCORSOrigins[canon]
+		return listed
+	}
+	return false
+}
+
+func (s *Server) applyCORSHeaders(w http.ResponseWriter, r *http.Request) {
 	origin := r.Header.Get("Origin")
-	if origin == "" || !isAllowedCORSOrigin(origin) {
+	if origin == "" || !s.isAllowedCORSOrigin(origin) {
 		return
 	}
 	h := w.Header()
@@ -361,7 +412,7 @@ func (s *Server) authenticateAPIRequest(r *http.Request) (auth.Actor, error) {
 	if (r.Method == http.MethodGet || r.Method == http.MethodHead) && isMediaStreamPath(r.URL.Path) {
 		if mediaTok := strings.TrimSpace(r.URL.Query().Get("media_token")); mediaTok != "" {
 			if userID, ok := s.deps.Sessions.VerifyMediaToken(mediaTok); ok {
-				return auth.WebAdminActor(userID), nil
+				return auth.MediaReadActor(userID), nil
 			}
 		}
 	}
@@ -378,7 +429,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
-	applyCORSHeaders(w, r)
+	s.applyCORSHeaders(w, r)
 	if r.Method == http.MethodOptions {
 		w.WriteHeader(http.StatusNoContent)
 		return

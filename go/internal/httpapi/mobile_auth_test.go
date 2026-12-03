@@ -409,19 +409,15 @@ func TestCORSAllowlistAndOptionsPreflight(t *testing.T) {
 		d.AuthPassDigest = sha256.Sum256([]byte("secret"))
 	})
 
-	allowedOrigins := []string{
+	// Production default: ONLY capacitor://localhost and ionic://localhost are allowed;
+	// arbitrary http(s)://localhost:* / 127.0.0.1:* ports must NOT be wildcard-allowed.
+	defaultAllowedOrigins := []string{
 		"capacitor://localhost",
 		"capacitor://localhost:8080",
 		"ionic://localhost",
 		"ionic://localhost:8100",
-		"http://localhost",
-		"http://localhost:5173",
-		"https://localhost",
-		"https://localhost:8443",
-		"http://127.0.0.1",
-		"http://127.0.0.1:5173",
 	}
-	for _, origin := range allowedOrigins {
+	for _, origin := range defaultAllowedOrigins {
 		req := httptest.NewRequest(http.MethodOptions, "/api/config", nil)
 		req.Header.Set("Origin", origin)
 		rec := httptest.NewRecorder()
@@ -445,14 +441,20 @@ func TestCORSAllowlistAndOptionsPreflight(t *testing.T) {
 		}
 	}
 
-	disallowedOrigins := []string{
+	defaultDisallowedOrigins := []string{
+		"http://localhost",
+		"http://localhost:5173",
+		"https://localhost",
+		"https://localhost:8443",
+		"http://127.0.0.1",
+		"http://127.0.0.1:5173",
 		"https://evil.example.com",
 		"http://localhost.evil.com",
 		"http://127.0.0.1.evil.com",
 		"file://localhost",
 		"null",
 	}
-	for _, origin := range disallowedOrigins {
+	for _, origin := range defaultDisallowedOrigins {
 		req := httptest.NewRequest(http.MethodOptions, "/api/health", nil)
 		req.Header.Set("Origin", origin)
 		rec := httptest.NewRecorder()
@@ -462,6 +464,32 @@ func TestCORSAllowlistAndOptionsPreflight(t *testing.T) {
 		}
 		if got := rec.Header().Get("Access-Control-Allow-Origin"); got != "" {
 			t.Fatalf("disallowed origin %s got ACAO=%q", origin, got)
+		}
+	}
+
+	// Explicit MELOKEEP_CORS_ORIGINS allowlist enables specific dev origins while rejecting wildcards and unlisted ports.
+	devSrv, _, _ := newTestServer(t, func(d *Dependencies, _ string) {
+		d.AuthEnabled = true
+		d.AuthUserDigest = sha256.Sum256([]byte("admin"))
+		d.AuthPassDigest = sha256.Sum256([]byte("secret"))
+		d.CORSOrigins = []string{"http://localhost:5173", "http://127.0.0.1:5173/", "*"}
+	})
+	for _, origin := range []string{"http://localhost:5173", "http://127.0.0.1:5173", "capacitor://localhost"} {
+		req := httptest.NewRequest(http.MethodOptions, "/api/config", nil)
+		req.Header.Set("Origin", origin)
+		rec := httptest.NewRecorder()
+		devSrv.ServeHTTP(rec, req)
+		if got := rec.Header().Get("Access-Control-Allow-Origin"); got != origin {
+			t.Fatalf("explicitly allowed origin %s got ACAO=%q", origin, got)
+		}
+	}
+	for _, origin := range []string{"http://localhost:5174", "http://127.0.0.1:8080", "https://localhost:5173", "https://evil.example.com", "*"} {
+		req := httptest.NewRequest(http.MethodOptions, "/api/config", nil)
+		req.Header.Set("Origin", origin)
+		rec := httptest.NewRecorder()
+		devSrv.ServeHTTP(rec, req)
+		if got := rec.Header().Get("Access-Control-Allow-Origin"); got != "" {
+			t.Fatalf("unlisted origin %s must remain blocked, got ACAO=%q", origin, got)
 		}
 	}
 }
@@ -656,5 +684,211 @@ func TestNilStoreGracefulDegradation(t *testing.T) {
 
 	if uid, ok := srv.deps.Sessions.VerifyMediaToken(resp.MediaToken); !ok || uid != "admin" {
 		t.Fatalf("nil-store media token verify failed: uid=%q ok=%v", uid, ok)
+	}
+}
+
+func TestMediaTokenImmediateRevocationAndLeastPrivilegeActor(t *testing.T) {
+	audioData := []byte("RIFF0123456789WAVEfmt revocation-test-bytes")
+	srv, st, _ := newTestServer(t, func(d *Dependencies, root string) {
+		d.AuthEnabled = true
+		d.AuthUserDigest = sha256.Sum256([]byte("admin"))
+		d.AuthPassDigest = sha256.Sum256([]byte("secret-pass"))
+		songAbs := filepath.Join(root, "Album", "song.wav")
+		if err := os.MkdirAll(filepath.Dir(songAbs), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(songAbs, audioData, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if _, err := st.UpsertAsset(context.Background(), store.AssetRecord{
+		ID:       "asset-rev-1",
+		RootID:   "root-1",
+		RelPath:  "Album/song.wav",
+		PathKey:  files.ComputePathKey("insensitive", "Album/song.wav"),
+		Folder:   "Album",
+		Name:     "song.wav",
+		Status:   "active",
+		Editable: true,
+		Size:     int64(len(audioData)),
+		MTimeNS:  1,
+		Title:    "Song",
+	}, 0, true); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Web login -> /api/auth/status issues session-bound media_token -> logout revokes it immediately.
+	wLogin := httptest.NewRequest(http.MethodPost, "/api/auth/login", strings.NewReader(`{"username":"admin","password":"secret-pass"}`))
+	wLogin.Header.Set("Content-Type", "application/json")
+	wLogin.Header.Set(auth.CSRFHeaderName, auth.CSRFHeaderValue)
+	wRec := httptest.NewRecorder()
+	srv.ServeHTTP(wRec, wLogin)
+	var sessCookie *http.Cookie
+	for _, c := range wRec.Result().Cookies() {
+		if c.Name == auth.SessionCookieName && c.Value != "" {
+			sessCookie = c
+		}
+	}
+	if sessCookie == nil {
+		t.Fatal("missing web session cookie")
+	}
+
+	stReq := httptest.NewRequest(http.MethodGet, "/api/auth/status", nil)
+	stReq.AddCookie(sessCookie)
+	stRec := httptest.NewRecorder()
+	srv.ServeHTTP(stRec, stReq)
+	var stResp struct {
+		MediaToken string `json:"media_token"`
+	}
+	_ = json.Unmarshal(stRec.Body.Bytes(), &stResp)
+	if stResp.MediaToken == "" {
+		t.Fatalf("expected media_token from /api/auth/status, got %s", stRec.Body.String())
+	}
+
+	// Verify authenticateAPIRequest returns least-privilege MediaReadActor (not PermAdmin).
+	mtReq := httptest.NewRequest(http.MethodGet, "/api/files/audio?path=asset:asset-rev-1&media_token="+url.QueryEscape(stResp.MediaToken), nil)
+	actor, err := srv.authenticateAPIRequest(mtReq)
+	if err != nil {
+		t.Fatalf("authenticateAPIRequest with valid web media_token failed: %v", err)
+	}
+	if actor.Kind != auth.ActorMediaRead || !actor.Has(auth.PermRead) || actor.Has(auth.PermAdmin) || actor.Has(auth.PermLocalWrite) {
+		t.Fatalf("expected least-privilege MediaReadActor, got %+v", actor)
+	}
+
+	beforeRec := httptest.NewRecorder()
+	srv.ServeHTTP(beforeRec, mtReq)
+	if beforeRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 before web logout, got %d", beforeRec.Code)
+	}
+
+	// Logout web session -> media_token must fail immediately (no 12h window).
+	logoutReq := httptest.NewRequest(http.MethodPost, "/api/auth/logout", nil)
+	logoutReq.AddCookie(sessCookie)
+	logoutReq.Header.Set(auth.CSRFHeaderName, auth.CSRFHeaderValue)
+	logoutRec := httptest.NewRecorder()
+	srv.ServeHTTP(logoutRec, logoutReq)
+	if logoutRec.Code != http.StatusOK {
+		t.Fatalf("web logout failed: %d", logoutRec.Code)
+	}
+	afterRec := httptest.NewRecorder()
+	srv.ServeHTTP(afterRec, httptest.NewRequest(http.MethodGet, "/api/files/audio?path=asset:asset-rev-1&media_token="+url.QueryEscape(stResp.MediaToken), nil))
+	if afterRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for web media_token immediately after logout, got %d", afterRec.Code)
+	}
+
+	// 2. App login -> media_token works -> DELETE /api/auth/devices/{id} revokes media_token immediately.
+	aLogin := httptest.NewRequest(http.MethodPost, "/api/auth/login", strings.NewReader(`{"username":"admin","password":"secret-pass","client_type":"app","device_name":"PhoneA"}`))
+	aLogin.Header.Set("Content-Type", "application/json")
+	aLogin.Header.Set(auth.CSRFHeaderName, auth.CSRFHeaderValue)
+	aRec := httptest.NewRecorder()
+	srv.ServeHTTP(aRec, aLogin)
+	var aResp struct {
+		Token      string `json:"token"`
+		TokenID    string `json:"token_id"`
+		MediaToken string `json:"media_token"`
+	}
+	_ = json.Unmarshal(aRec.Body.Bytes(), &aResp)
+
+	// Refresh via POST /api/auth/media-token also binds to the same device token.
+	refReq := httptest.NewRequest(http.MethodPost, "/api/auth/media-token", nil)
+	refReq.Header.Set("Authorization", "Bearer "+aResp.Token)
+	refRec := httptest.NewRecorder()
+	srv.ServeHTTP(refRec, refReq)
+	var refResp struct {
+		MediaToken string `json:"media_token"`
+	}
+	_ = json.Unmarshal(refRec.Body.Bytes(), &refResp)
+
+	for _, tok := range []string{aResp.MediaToken, refResp.MediaToken} {
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/files/audio?path=asset:asset-rev-1&media_token="+url.QueryEscape(tok), nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200 before device delete, got %d", rec.Code)
+		}
+	}
+
+	delReq := httptest.NewRequest(http.MethodDelete, "/api/auth/devices/"+aResp.TokenID, nil)
+	delReq.Header.Set("Authorization", "Bearer "+aResp.Token)
+	delRec := httptest.NewRecorder()
+	srv.ServeHTTP(delRec, delReq)
+	if delRec.Code != http.StatusOK {
+		t.Fatalf("device delete failed: %d %s", delRec.Code, delRec.Body.String())
+	}
+
+	for _, tok := range []string{aResp.MediaToken, refResp.MediaToken} {
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/files/audio?path=asset:asset-rev-1&media_token="+url.QueryEscape(tok), nil))
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("expected 401 immediately after device delete, got %d", rec.Code)
+		}
+	}
+}
+
+func TestCredentialRotationAndUserRenameDeviceVisibility(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "melokeep.db")
+	st, err := store.Open(ctx, store.Options{Path: dbPath})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	srv1, err := NewServer(makeAuthDependencies(st, "admin", "pass-v1", true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	loginReq := httptest.NewRequest(http.MethodPost, "/api/auth/login", strings.NewReader(`{"username":"admin","password":"pass-v1","client_type":"app","device_name":"OldPhone"}`))
+	loginReq.Header.Set("Content-Type", "application/json")
+	loginReq.Header.Set(auth.CSRFHeaderName, auth.CSRFHeaderValue)
+	loginRec := httptest.NewRecorder()
+	srv1.ServeHTTP(loginRec, loginReq)
+	var login1 struct {
+		Token      string `json:"token"`
+		TokenID    string `json:"token_id"`
+		MediaToken string `json:"media_token"`
+	}
+	_ = json.Unmarshal(loginRec.Body.Bytes(), &login1)
+
+	// Restart with renamed username (admin -> alice): old Bearer & media_token invalid,
+	// yet alice sees OldPhone in GET /api/auth/devices and can DELETE it without 403.
+	srv2, err := NewServer(makeAuthDependencies(st, "alice", "pass-v1", true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldCheck := httptest.NewRequest(http.MethodGet, "/api/config", nil)
+	oldCheck.Header.Set("Authorization", "Bearer "+login1.Token)
+	oldRec := httptest.NewRecorder()
+	srv2.ServeHTTP(oldRec, oldCheck)
+	if oldRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for old device token after username rename, got %d", oldRec.Code)
+	}
+	if _, ok := srv2.deps.Sessions.VerifyMediaToken(login1.MediaToken); ok {
+		t.Fatal("expected old media_token invalid after username rename")
+	}
+
+	aliceLogin := httptest.NewRequest(http.MethodPost, "/api/auth/login", strings.NewReader(`{"username":"alice","password":"pass-v1","client_type":"app","device_name":"AlicePhone"}`))
+	aliceLogin.Header.Set("Content-Type", "application/json")
+	aliceLogin.Header.Set(auth.CSRFHeaderName, auth.CSRFHeaderValue)
+	aliceRec := httptest.NewRecorder()
+	srv2.ServeHTTP(aliceRec, aliceLogin)
+	var login2 struct {
+		Token string `json:"token"`
+	}
+	_ = json.Unmarshal(aliceRec.Body.Bytes(), &login2)
+
+	listReq := httptest.NewRequest(http.MethodGet, "/api/auth/devices", nil)
+	listReq.Header.Set("Authorization", "Bearer "+login2.Token)
+	listRec := httptest.NewRecorder()
+	srv2.ServeHTTP(listRec, listReq)
+	if listRec.Code != http.StatusOK || !strings.Contains(listRec.Body.String(), login1.TokenID) {
+		t.Fatalf("expected old device %q visible after username rename, got %d %s", login1.TokenID, listRec.Code, listRec.Body.String())
+	}
+
+	delReq := httptest.NewRequest(http.MethodDelete, "/api/auth/devices/"+login1.TokenID, nil)
+	delReq.Header.Set("Authorization", "Bearer "+login2.Token)
+	delRec := httptest.NewRecorder()
+	srv2.ServeHTTP(delRec, delReq)
+	if delRec.Code != http.StatusOK {
+		t.Fatalf("expected DELETE residual old-user device to return 200 (not 403), got %d %s", delRec.Code, delRec.Body.String())
 	}
 }

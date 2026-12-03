@@ -25,7 +25,36 @@ const (
 	LoginWindow           = 300 * time.Second
 	MaxActiveSessions     = 1024
 	MaxRateLimitKeys      = 4096
+	MediaSessionWeb       = "w"
+	MediaSessionDevice    = "d"
 )
+
+// ComputeCredentialFingerprint derives a deterministic one-way credential epoch hash
+// from the SHA-256 digests of the configured admin username and password.
+// Returns "" when both digests are zero (unauthenticated mode).
+func ComputeCredentialFingerprint(userDigest, passDigest [32]byte) string {
+	var zero [32]byte
+	if userDigest == zero && passDigest == zero {
+		return ""
+	}
+	h := sha256.New()
+	_, _ = h.Write([]byte("melokeep-cred-epoch-v1\x00"))
+	_, _ = h.Write(userDigest[:])
+	_, _ = h.Write(passDigest[:])
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// ComputeCredentialFingerprintFromStrings hashes user and pass before computing the credential fingerprint.
+func ComputeCredentialFingerprintFromStrings(user, pass string) string {
+	var uSum, pSum [32]byte
+	if user != "" {
+		uSum = sha256.Sum256([]byte(user))
+	}
+	if pass != "" {
+		pSum = sha256.Sum256([]byte(pass))
+	}
+	return ComputeCredentialFingerprint(uSum, pSum)
+}
 
 // DeviceTokenStore abstracts optional durable storage for device bearer tokens
 // and the HMAC secret used for short-lived media tokens.
@@ -40,6 +69,7 @@ type DeviceTokenStore interface {
 }
 
 type sessionEntry struct {
+	ID        string
 	UserID    string
 	ExpiresAt time.Time
 }
@@ -47,13 +77,15 @@ type sessionEntry struct {
 // SessionManager tracks active web sessions in memory and manages persistent device tokens
 // plus HMAC-SHA256 media tokens with an optional durable store.
 type SessionManager struct {
-	mu           sync.RWMutex
-	sessions     map[string]sessionEntry
-	deviceTokens map[string]model.DeviceToken
-	store        DeviceTokenStore
-	mediaSecret  []byte
-	mediaUsers   []string
-	now          func() time.Time
+	mu              sync.RWMutex
+	sessions        map[string]sessionEntry
+	sessionsByID    map[string]string
+	deviceTokens    map[string]model.DeviceToken
+	store           DeviceTokenStore
+	credFingerprint string
+	mediaSecret     []byte
+	mediaUsers      []string
+	now             func() time.Time
 }
 
 func NewSessionManager() *SessionManager {
@@ -75,10 +107,34 @@ func normalizeDeviceTokenStore(st DeviceTokenStore) DeviceTokenStore {
 func NewSessionManagerWithStore(st DeviceTokenStore) *SessionManager {
 	return &SessionManager{
 		sessions:     make(map[string]sessionEntry),
+		sessionsByID: make(map[string]string),
 		deviceTokens: make(map[string]model.DeviceToken),
 		store:        normalizeDeviceTokenStore(st),
 		now:          time.Now,
 	}
+}
+
+// SetCredentialFingerprint binds this SessionManager to the current admin credential epoch.
+// Changing the username or password changes the fingerprint, immediately invalidating old
+// device tokens and media tokens.
+func (m *SessionManager) SetCredentialFingerprint(fp string) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.credFingerprint = strings.TrimSpace(fp)
+	m.mu.Unlock()
+}
+
+// CredentialFingerprint returns the configured credential epoch hash (empty if unbound).
+func (m *SessionManager) CredentialFingerprint() string {
+	if m == nil {
+		return ""
+	}
+	m.mu.RLock()
+	fp := m.credFingerprint
+	m.mu.RUnlock()
+	return fp
 }
 
 // SetClock overrides the clock used for token issuance and expiry checks (nil restores time.Now).
@@ -124,10 +180,18 @@ func (m *SessionManager) Create(userID string) (string, error) {
 	if _, err := rand.Read(b[:]); err != nil {
 		return "", err
 	}
+	var idBytes [8]byte
+	if _, err := rand.Read(idBytes[:]); err != nil {
+		return "", err
+	}
 	token := hex.EncodeToString(b[:])
+	sessionID := hex.EncodeToString(idBytes[:])
 	now := m.currentTime()
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.sessionsByID == nil {
+		m.sessionsByID = make(map[string]string)
+	}
 	m.pruneLocked(now)
 	for len(m.sessions) >= MaxActiveSessions {
 		var oldestKey string
@@ -141,18 +205,29 @@ func (m *SessionManager) Create(userID string) (string, error) {
 		if oldestKey == "" {
 			break
 		}
+		if oldest, exists := m.sessions[oldestKey]; exists && oldest.ID != "" {
+			delete(m.sessionsByID, oldest.ID)
+		}
 		delete(m.sessions, oldestKey)
 	}
 	m.sessions[token] = sessionEntry{
+		ID:        sessionID,
 		UserID:    userID,
 		ExpiresAt: now.Add(time.Duration(SessionMaxAgeSeconds) * time.Second),
 	}
+	m.sessionsByID[sessionID] = token
 	return token, nil
 }
 
 func (m *SessionManager) Validate(token string) (string, bool) {
+	userID, _, ok := m.ValidateSession(token)
+	return userID, ok
+}
+
+// ValidateSession validates a web session cookie token and returns its userID and opaque session ID.
+func (m *SessionManager) ValidateSession(token string) (string, string, bool) {
 	if token == "" {
-		return "", false
+		return "", "", false
 	}
 	now := m.currentTime()
 	m.mu.RLock()
@@ -162,9 +237,29 @@ func (m *SessionManager) Validate(token string) (string, bool) {
 		if ok {
 			m.Delete(token)
 		}
-		return "", false
+		return "", "", false
 	}
-	return entry.UserID, true
+	return entry.UserID, entry.ID, true
+}
+
+func (m *SessionManager) lookupWebSessionByID(sessionID string, now time.Time) (sessionEntry, bool) {
+	if sessionID == "" {
+		return sessionEntry{}, false
+	}
+	m.mu.RLock()
+	token, ok := m.sessionsByID[sessionID]
+	var entry sessionEntry
+	if ok {
+		entry, ok = m.sessions[token]
+	}
+	m.mu.RUnlock()
+	if !ok || now.After(entry.ExpiresAt) {
+		if ok {
+			m.Delete(token)
+		}
+		return sessionEntry{}, false
+	}
+	return entry, true
 }
 
 // ExtractBearerToken extracts a non-empty Bearer token from the Authorization header.
@@ -219,19 +314,21 @@ func (m *SessionManager) CreateDeviceToken(ctx context.Context, userID, deviceNa
 	}
 	rawToken := hex.EncodeToString(tokBytes[:])
 	now := m.currentTime().UTC().Unix()
-	rec := model.DeviceToken{
-		ID:         hex.EncodeToString(idBytes[:]),
-		TokenHash:  hashTokenHex(rawToken),
-		UserID:     strings.TrimSpace(userID),
-		DeviceName: normalizeDeviceName(deviceName),
-		CreatedAt:  now,
-		LastUsedAt: now,
-		ExpiresAt:  now + int64(DefaultDeviceTokenTTL.Seconds()),
-	}
-
 	m.mu.RLock()
 	st := m.store
+	credFP := m.credFingerprint
 	m.mu.RUnlock()
+
+	rec := model.DeviceToken{
+		ID:             hex.EncodeToString(idBytes[:]),
+		TokenHash:      hashTokenHex(rawToken),
+		CredentialHash: credFP,
+		UserID:         strings.TrimSpace(userID),
+		DeviceName:     normalizeDeviceName(deviceName),
+		CreatedAt:      now,
+		LastUsedAt:     now,
+		ExpiresAt:      now + int64(DefaultDeviceTokenTTL.Seconds()),
+	}
 
 	if st != nil {
 		if err := st.PutDeviceToken(ctx, rec); err != nil {
@@ -246,7 +343,15 @@ func (m *SessionManager) CreateDeviceToken(ctx context.Context, userID, deviceNa
 	return rawToken, rec, nil
 }
 
-// ValidateBearerToken verifies a raw bearer token, rejecting expired tokens and refreshing LastUsedAt.
+func credentialFingerprintMatches(expected, actual string) bool {
+	if expected == "" {
+		return true
+	}
+	return len(actual) == len(expected) && subtle.ConstantTimeCompare([]byte(actual), []byte(expected)) == 1
+}
+
+// ValidateBearerToken verifies a raw bearer token, rejecting expired tokens or tokens issued under
+// rotated credentials, and refreshing LastUsedAt.
 func (m *SessionManager) ValidateBearerToken(ctx context.Context, rawToken string) (model.DeviceToken, bool, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -260,6 +365,7 @@ func (m *SessionManager) ValidateBearerToken(ctx context.Context, rawToken strin
 
 	m.mu.RLock()
 	st := m.store
+	credFP := m.credFingerprint
 	m.mu.RUnlock()
 
 	if st != nil {
@@ -269,6 +375,9 @@ func (m *SessionManager) ValidateBearerToken(ctx context.Context, rawToken strin
 		}
 		if rec.ExpiresAt <= now {
 			_, _ = st.DeleteDeviceToken(ctx, rec.ID)
+			return model.DeviceToken{}, false, nil
+		}
+		if !credentialFingerprintMatches(credFP, rec.CredentialHash) {
 			return model.DeviceToken{}, false, nil
 		}
 		if now > rec.LastUsedAt {
@@ -285,6 +394,9 @@ func (m *SessionManager) ValidateBearerToken(ctx context.Context, rawToken strin
 		if len(rec.TokenHash) == len(targetBytes) && subtle.ConstantTimeCompare([]byte(rec.TokenHash), targetBytes) == 1 {
 			if rec.ExpiresAt <= now {
 				delete(m.deviceTokens, id)
+				return model.DeviceToken{}, false, nil
+			}
+			if !credentialFingerprintMatches(credFP, rec.CredentialHash) {
 				return model.DeviceToken{}, false, nil
 			}
 			if now > rec.LastUsedAt {
@@ -437,17 +549,23 @@ func (m *SessionManager) ValidateRequest(r *http.Request) (Actor, error) {
 		if err != nil || !valid {
 			return UnauthenticatedActor(), model.NewError(model.ErrUnauthorized, http.StatusUnauthorized, "登录已失效，请重新登录")
 		}
-		return WebAdminActor(rec.UserID), nil
+		actor := WebAdminActor(rec.UserID)
+		actor.SessionKind = MediaSessionDevice
+		actor.SessionID = rec.ID
+		return actor, nil
 	}
 	cookie, err := r.Cookie(SessionCookieName)
 	if err != nil {
 		return UnauthenticatedActor(), model.NewError(model.ErrUnauthorized, http.StatusUnauthorized, "登录已失效，请重新登录")
 	}
-	userID, ok := m.Validate(cookie.Value)
+	userID, sessionID, ok := m.ValidateSession(cookie.Value)
 	if !ok {
 		return UnauthenticatedActor(), model.NewError(model.ErrUnauthorized, http.StatusUnauthorized, "登录已失效，请重新登录")
 	}
-	return WebAdminActor(userID), nil
+	actor := WebAdminActor(userID)
+	actor.SessionKind = MediaSessionWeb
+	actor.SessionID = sessionID
+	return actor, nil
 }
 
 func (m *SessionManager) Delete(token string) {
@@ -455,6 +573,9 @@ func (m *SessionManager) Delete(token string) {
 		return
 	}
 	m.mu.Lock()
+	if entry, ok := m.sessions[token]; ok && entry.ID != "" {
+		delete(m.sessionsByID, entry.ID)
+	}
 	delete(m.sessions, token)
 	m.mu.Unlock()
 }
@@ -462,6 +583,9 @@ func (m *SessionManager) Delete(token string) {
 func (m *SessionManager) pruneLocked(now time.Time) {
 	for k, v := range m.sessions {
 		if now.After(v.ExpiresAt) {
+			if v.ID != "" {
+				delete(m.sessionsByID, v.ID)
+			}
 			delete(m.sessions, k)
 		}
 	}

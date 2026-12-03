@@ -20,29 +20,30 @@ func TestDeviceTokensAndMediaSecretPersistence(t *testing.T) {
 
 	now := time.Now().UTC().Unix()
 	rec := model.DeviceToken{
-		ID:         "0123456789abcdef",
-		TokenHash:  "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-		UserID:     "admin",
-		DeviceName: "Pixel 8",
-		CreatedAt:  now,
-		LastUsedAt: now,
-		ExpiresAt:  now + 3600,
+		ID:             "0123456789abcdef",
+		TokenHash:      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		CredentialHash: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+		UserID:         "admin",
+		DeviceName:     "Pixel 8",
+		CreatedAt:      now,
+		LastUsedAt:     now,
+		ExpiresAt:      now + 3600,
 	}
 	if err := st.PutDeviceToken(ctx, rec); err != nil {
 		t.Fatalf("PutDeviceToken: %v", err)
 	}
 
-	// Verify durable_records holds the hashed token without plaintext secrets.
+	// Verify durable_records holds the hashed token and credential hash without plaintext secrets.
 	rawRow, ok, err := st.GetDurableRecord(ctx, store.NamespaceAuthDeviceToken, rec.ID)
 	if err != nil || !ok {
 		t.Fatalf("GetDurableRecord: ok=%v err=%v", ok, err)
 	}
-	if !strings.Contains(rawRow.BodyJSON, rec.TokenHash) || !strings.Contains(rawRow.BodyJSON, "Pixel 8") {
+	if !strings.Contains(rawRow.BodyJSON, rec.TokenHash) || !strings.Contains(rawRow.BodyJSON, rec.CredentialHash) || !strings.Contains(rawRow.BodyJSON, "Pixel 8") {
 		t.Fatalf("unexpected stored device token JSON: %s", rawRow.BodyJSON)
 	}
 
 	got, ok, err := st.FindDeviceTokenByHash(ctx, rec.TokenHash)
-	if err != nil || !ok || got.ID != rec.ID || got.DeviceName != "Pixel 8" {
+	if err != nil || !ok || got.ID != rec.ID || got.DeviceName != "Pixel 8" || got.CredentialHash != rec.CredentialHash {
 		t.Fatalf("FindDeviceTokenByHash: got=%+v ok=%v err=%v", got, ok, err)
 	}
 

@@ -195,3 +195,97 @@ func TestMediaTokenSignVerifyAndCrossRestart(t *testing.T) {
 		t.Fatal("expected isolated in-memory manager to reject token")
 	}
 }
+
+func TestCredentialFingerprintRotationSessionBoundMediaTokenAndMediaReadActor(t *testing.T) {
+	ctx := context.Background()
+	dbPath := store.DefaultDBPath(t.TempDir())
+	st, err := store.Open(ctx, store.Options{Path: dbPath})
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	defer st.Close()
+
+	// 1. MediaReadActor grants ONLY PermRead (never PermAdmin or write permissions).
+	ma := auth.MediaReadActor("admin")
+	if !ma.Authenticated || ma.Kind != auth.ActorMediaRead || !ma.Has(auth.PermRead) {
+		t.Fatalf("unexpected MediaReadActor: %+v", ma)
+	}
+	for _, forbidden := range []auth.Permission{auth.PermAdmin, auth.PermLocalWrite, auth.PermExternalWrite, auth.PermMaintenance} {
+		if ma.Has(forbidden) {
+			t.Fatalf("MediaReadActor must not have permission %s", forbidden)
+		}
+	}
+
+	// 2. Credential fingerprint changes when either user or pass changes.
+	fp1 := auth.ComputeCredentialFingerprintFromStrings("admin", "pass-1")
+	fp2 := auth.ComputeCredentialFingerprintFromStrings("admin", "pass-2")
+	fp3 := auth.ComputeCredentialFingerprintFromStrings("alice", "pass-1")
+	if fp1 == "" || fp1 == fp2 || fp1 == fp3 || fp2 == fp3 {
+		t.Fatalf("expected distinct non-empty fingerprints: %q %q %q", fp1, fp2, fp3)
+	}
+	if auth.ComputeCredentialFingerprint([32]byte{}, [32]byte{}) != "" {
+		t.Fatal("expected empty fingerprint for zero digests")
+	}
+
+	// 3. Session-bound media_token for Web session revokes immediately on Delete.
+	sm := auth.NewSessionManagerWithStore(st)
+	sm.SetCredentialFingerprint(fp1)
+	webTok, err := sm.Create("admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	uid, webSID, ok := sm.ValidateSession(webTok)
+	if !ok || uid != "admin" || webSID == "" {
+		t.Fatalf("ValidateSession failed: uid=%q sid=%q ok=%v", uid, webSID, ok)
+	}
+	webMT, _ := sm.SignMediaTokenForSession("admin", auth.MediaSessionWeb, webSID, time.Hour)
+	if gotUID, valid := sm.VerifyMediaToken(webMT); !valid || gotUID != "admin" {
+		t.Fatalf("expected web media_token valid before logout, got uid=%q valid=%v", gotUID, valid)
+	}
+	sm.Delete(webTok)
+	if _, valid := sm.VerifyMediaToken(webMT); valid {
+		t.Fatal("expected web media_token to become invalid immediately after web logout")
+	}
+
+	// 4. Device-bound media_token survives restart with same credentials, revokes immediately on delete or credential rotation.
+	rawDev, rec, err := sm.CreateDeviceToken(ctx, "admin", "Phone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.CredentialHash != fp1 {
+		t.Fatalf("expected device token CredentialHash=%q, got %q", fp1, rec.CredentialHash)
+	}
+	devMT, _ := sm.SignMediaTokenForSession("admin", auth.MediaSessionDevice, rec.ID, time.Hour)
+	unboundMT, _ := sm.SignMediaToken("admin", time.Hour)
+
+	// Same credentials after restart -> valid.
+	smSame := auth.NewSessionManagerWithStore(st)
+	smSame.SetCredentialFingerprint(fp1)
+	if _, valid, err := smSame.ValidateBearerToken(ctx, rawDev); err != nil || !valid {
+		t.Fatalf("expected device token valid with same credentials, valid=%v err=%v", valid, err)
+	}
+	if gotUID, valid := smSame.VerifyMediaToken(devMT); !valid || gotUID != "admin" {
+		t.Fatalf("expected device media_token valid after restart with same credentials, uid=%q valid=%v", gotUID, valid)
+	}
+
+	// Rotated password -> device token, device media_token, and unbound media_token all fail immediately.
+	smRotated := auth.NewSessionManagerWithStore(st)
+	smRotated.SetCredentialFingerprint(fp2)
+	if _, valid, err := smRotated.ValidateBearerToken(ctx, rawDev); err != nil || valid {
+		t.Fatalf("expected device token rejected after password rotation, valid=%v err=%v", valid, err)
+	}
+	if _, valid := smRotated.VerifyMediaToken(devMT); valid {
+		t.Fatal("expected device media_token rejected after password rotation")
+	}
+	if _, valid := smRotated.VerifyMediaToken(unboundMT); valid {
+		t.Fatal("expected unbound media_token rejected after password rotation")
+	}
+
+	// Revoking the device token invalidates its device-bound media_token immediately even under original credentials.
+	if deleted, err := smSame.DeleteDeviceToken(ctx, rec.ID); err != nil || !deleted {
+		t.Fatalf("DeleteDeviceToken failed: deleted=%v err=%v", deleted, err)
+	}
+	if _, valid := smSame.VerifyMediaToken(devMT); valid {
+		t.Fatal("expected device media_token invalid immediately after device revocation")
+	}
+}

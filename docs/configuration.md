@@ -14,8 +14,8 @@ MeloKeep 统一使用 `MELOKEEP_*` 环境变量、`melokeep.db` 数据库和 `.m
 
 ```yaml
     environment:
-      MELOKEEP_USER: admin
-      MELOKEEP_PASS: '你的登录密码'
+      MELOKEEP_USER: "${MELOKEEP_USER:-admin}"
+      MELOKEEP_PASS: "${MELOKEEP_PASS:?请先通过 .env 或环境变量设置至少16位强密码}"
       PUID: '1000'
       PGID: '1000'
 ```
@@ -26,15 +26,17 @@ MeloKeep 统一使用 `MELOKEEP_*` 环境变量、`melokeep.db` 数据库和 `.m
 
 ## 登录与 HTTPS
 
-Docker 在 Compose 中配置登录账号和密码；源码运行可复制 [.env.example](../.env.example) 为 `.env`。本机回环监听可不启用登录，非回环监听必须配置账号密码。域名和 IP 无需加入白名单。
+Docker Compose 默认通过 `${MELOKEEP_PASS:?...}` 强制要求提前设置强密码（可在同目录 `.env` 文件或宿主机环境变量中设置 `MELOKEEP_PASS`）；源码或直接运行 `melokeep` 二进制可复制 [.env.example](../.env.example) 为工作目录 `.env`（启动时自动补全未设置的 `MELOKEEP_*` 环境变量，且不覆盖进程已有环境变量）。服务会拒绝使用示例占位密码启动；本机回环监听（默认 `127.0.0.1`）可不启用登录，非回环监听（如 `0.0.0.0`）必须同时配置账号密码（仅受信任内网可通过 `MELOKEEP_ALLOW_INSECURE_NO_AUTH=1` 显式放行）。修改 `MELOKEEP_USER` 或 `MELOKEEP_PASS` 并重启后，此前签发的设备令牌与媒体令牌将立即失效。
 
 通过 HTTPS 反向代理访问时，添加 `MELOKEEP_COOKIE_SECURE: '1'`；直接 HTTP 访问使用 `0`。反向代理应保留完整路径、查询参数及音频 Range 请求头。
 
 | 环境变量 | 用途 |
 | --- | --- |
-| `MELOKEEP_USER` / `MELOKEEP_PASS` | 登录账号和密码，必须同时设置 |
+| `MELOKEEP_USER` / `MELOKEEP_PASS` | 登录账号和密码，必须同时设置且禁止使用示例占位密码 |
+| `MELOKEEP_ALLOW_INSECURE_NO_AUTH` | 仅受信任内网使用：设为 `1` 允许非回环地址在未配置鉴权时启动，默认 `0` |
 | `MELOKEEP_COOKIE_SECURE` | HTTP 为 `0`，HTTPS 为 `1` |
-| `MELOKEEP_HOST` / `MELOKEEP_PORT` | 服务监听地址与端口，本机默认 `127.0.0.1:8765` |
+| `MELOKEEP_HOST` / `MELOKEEP_PORT` | 服务监听地址与端口，Go 二进制默认 `127.0.0.1:8765`，Docker 镜像默认 `0.0.0.0:8765` |
+| `MELOKEEP_CORS_ORIGINS` | 逗号分隔的额外 CORS 凭据白名单源（如 `http://localhost:5173,http://127.0.0.1:5173`）；生产默认仅放行 `capacitor://localhost` 与 `ionic://localhost` |
 | `MELOKEEP_DOWNLOAD_DIR` | 音乐目录；Docker 默认 `/music` |
 | `MELOKEEP_DATA_DIR` | 数据目录；Docker 默认 `/data` |
 | `MELOKEEP_CONFIG` | 引擎配置文件；Docker 默认 `/data/config.json` |

@@ -327,11 +327,12 @@ type OperationRequest struct {
 
 // DeviceToken represents a persistent bearer token issued to a mobile/desktop client.
 type DeviceToken struct {
-	ID         string `json:"id"`
-	TokenHash  string `json:"-"`
-	UserID     string `json:"user_id"`
-	DeviceName string `json:"device_name"`
-	CreatedAt  int64  `json:"created_at"`
-	LastUsedAt int64  `json:"last_used_at"`
-	ExpiresAt  int64  `json:"expires_at"`
+	ID             string `json:"id"`
+	TokenHash      string `json:"-"`
+	CredentialHash string `json:"-"`
+	UserID         string `json:"user_id"`
+	DeviceName     string `json:"device_name"`
+	CreatedAt      int64  `json:"created_at"`
+	LastUsedAt     int64  `json:"last_used_at"`
+	ExpiresAt      int64  `json:"expires_at"`
 }

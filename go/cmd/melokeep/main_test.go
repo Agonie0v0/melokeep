@@ -107,3 +107,48 @@ func TestCLIMigrationAndHelp(t *testing.T) {
 		t.Fatalf("expected clean integrity report, got: %+v", rep)
 	}
 }
+
+func TestRunServeLoadsDotEnvAndEnforcesStartupGuards(t *testing.T) {
+	tmp := t.TempDir()
+	origWD, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(tmp); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(origWD) })
+
+	// 1. Working directory .env with placeholder password must block startup.
+	if err := os.WriteFile(filepath.Join(tmp, ".env"), []byte("MELOKEEP_USER=admin\nMELOKEEP_PASS=请替换为至少16位的随机密码\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out, errBuf bytes.Buffer
+	code := run([]string{"--data-dir", filepath.Join(tmp, "d1"), "--music-root", filepath.Join(tmp, "m1")}, nil, &out, &errBuf)
+	if code == 0 || !strings.Contains(errBuf.String(), "占位符") {
+		t.Fatalf("expected non-zero exit blocking .env placeholder password, got code=%d stderr=%s", code, errBuf.String())
+	}
+
+	// 2. Working directory .env setting MELOKEEP_HOST=0.0.0.0 without auth must block startup.
+	if err := os.WriteFile(filepath.Join(tmp, ".env"), []byte("MELOKEEP_HOST=0.0.0.0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	errBuf.Reset()
+	code = run([]string{"--data-dir", filepath.Join(tmp, "d2"), "--music-root", filepath.Join(tmp, "m2")}, nil, &out, &errBuf)
+	if code == 0 || !strings.Contains(errBuf.String(), "MELOKEEP_ALLOW_INSECURE_NO_AUTH") {
+		t.Fatalf("expected non-zero exit blocking .env 0.0.0.0 without auth, got code=%d stderr=%s", code, errBuf.String())
+	}
+
+	// 3. Process environment variable must take precedence over .env (e.g. half-config in process env wins over .env).
+	if err := os.WriteFile(filepath.Join(tmp, ".env"), []byte("MELOKEEP_USER=dotenv-user\nMELOKEEP_PASS=请替换为至少16位的随机密码\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	errBuf.Reset()
+	// Override MELOKEEP_PASS to empty in process env so half-config error triggers instead of placeholder error.
+	code = run([]string{"--data-dir", filepath.Join(tmp, "d3"), "--music-root", filepath.Join(tmp, "m3")}, []string{"MELOKEEP_PASS="}, &out, &errBuf)
+	if code == 0 || !strings.Contains(errBuf.String(), "半配置") {
+		t.Fatalf("expected process env MELOKEEP_PASS= to override .env and trigger half-config error, got code=%d stderr=%s", code, errBuf.String())
+	}
+}

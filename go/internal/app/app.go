@@ -91,11 +91,22 @@ type App struct {
 // New wires all MeloKeep subsystems, enforces OS single-instance & root write locks,
 // runs startup crash recovery, and prepares the HTTP handler.
 func New(ctx context.Context, cfg Config) (*App, error) {
-	if strings.TrimSpace(cfg.ConfigError) != "" {
+	if strings.TrimSpace(cfg.Host) == "" {
+		cfg.Host = "127.0.0.1"
+	}
+	if strings.TrimSpace(cfg.ConfigError) != "" && !(cfg.AllowTestLoopback && cfg.nonLoopbackNoAuthOnly) {
 		return nil, errors.New(cfg.ConfigError)
 	}
-	if (strings.TrimSpace(cfg.AuthUser) == "") != (strings.TrimSpace(cfg.AuthPass) == "") {
+	authUserTrim := strings.TrimSpace(cfg.AuthUser)
+	authPassTrim := strings.TrimSpace(cfg.AuthPass)
+	if (authUserTrim == "") != (authPassTrim == "") {
 		return nil, errors.New("MELOKEEP_USER 与 MELOKEEP_PASS 必须同时设置；拒绝以半配置认证启动")
+	}
+	if authPassTrim != "" && IsPlaceholderPassword(authPassTrim) {
+		return nil, errors.New("MELOKEEP_PASS 不能使用示例占位符密码，请设置为至少16位的强密码后再启动")
+	}
+	if authUserTrim == "" && authPassTrim == "" && !IsLoopbackHost(cfg.Host) && !cfg.AllowInsecureNoAuth && !cfg.AllowTestLoopback {
+		return nil, fmt.Errorf("监听非回环地址 %q 时必须同时设置 MELOKEEP_USER 与 MELOKEEP_PASS；如确认仅在受信任内网运行，可显式设置 MELOKEEP_ALLOW_INSECURE_NO_AUTH=1", cfg.Host)
 	}
 	if cfg.Budgets == (config.ResourceBudgets{}) {
 		cfg.Budgets = config.DefaultResourceBudgets()
@@ -456,15 +467,22 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 		staticFS, _ = DiscoverStaticFS(cfg.StaticDir)
 	}
 	authEnabled := strings.TrimSpace(cfg.AuthUser) != "" && strings.TrimSpace(cfg.AuthPass) != ""
+	userDigest := digestCred(cfg.AuthUser)
+	passDigest := digestCred(cfg.AuthPass)
+	sessions := auth.NewSessionManagerWithStore(a.Store)
+	if authEnabled {
+		sessions.SetCredentialFingerprint(auth.ComputeCredentialFingerprint(userDigest, passDigest))
+	}
 	srv, err := httpapi.NewServer(httpapi.Dependencies{
 		Store:           a.Store,
-		Sessions:        auth.NewSessionManagerWithStore(a.Store),
+		Sessions:        sessions,
 		RateLimiter:     auth.NewLoginRateLimiter(),
 		AuthEnabled:     authEnabled,
-		AuthUserDigest:  digestCred(cfg.AuthUser),
-		AuthPassDigest:  digestCred(cfg.AuthPass),
+		AuthUserDigest:  userDigest,
+		AuthPassDigest:  passDigest,
 		CookieSecure:    cfg.CookieSecure,
 		TrustedProxies:  cfg.TrustedProxies,
+		CORSOrigins:     cfg.CORSOrigins,
 		InitialSnapshot: a.Snapshot(),
 		Budgets:         cfg.Budgets,
 		Providers:       a.Providers,

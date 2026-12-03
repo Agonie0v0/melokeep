@@ -1044,7 +1044,7 @@ func TestLibraryCoverVisibleAfterDownloadPublishAndOrganize(t *testing.T) {
 	assertCoverVisible("after auto-organize move")
 }
 
-func TestStartupToleratesInvalidStoredBotConfigAndPlaceholderPassword(t *testing.T) {
+func TestStartupToleratesInvalidStoredBotConfigAndBlocksPlaceholderPassword(t *testing.T) {
 	ctx := context.Background()
 	tmp := t.TempDir()
 	dataDir := filepath.Join(tmp, "data")
@@ -1062,19 +1062,35 @@ func TestStartupToleratesInvalidStoredBotConfigAndPlaceholderPassword(t *testing
 	}
 	_ = st.Close()
 
+	// Placeholder passwords must now trigger ConfigError and block startup.
+	for _, placeholder := range []string{"change_me_please", "请替换为至少16位的随机密码", "请改成你自己的密码", "请改成你自己的强密码"} {
+		badCfg := app.LoadConfig([]string{
+			"MELOKEEP_USER=admin",
+			"MELOKEEP_PASS=" + placeholder,
+		}, app.ConfigOverrides{
+			DataDir:   dataDir,
+			MusicRoot: musicRoot,
+		})
+		badCfg.AllowTestLoopback = true
+		if badCfg.ConfigError == "" {
+			t.Fatalf("expected placeholder password %q to trigger ConfigError", placeholder)
+		}
+		if _, err := app.New(ctx, badCfg); err == nil {
+			t.Fatalf("expected app.New to block placeholder password %q", placeholder)
+		}
+	}
+
+	// Valid strong password still tolerates and degrades invalid stored bot config gracefully.
 	cfg := app.LoadConfig([]string{
 		"MELOKEEP_USER=admin",
-		"MELOKEEP_PASS=change_me_please",
+		"MELOKEEP_PASS=StrongValidSecret!2026",
 	}, app.ConfigOverrides{
 		DataDir:   dataDir,
 		MusicRoot: musicRoot,
 	})
 	cfg.AllowTestLoopback = true
 	if cfg.ConfigError != "" {
-		t.Fatalf("expected placeholder password to warn rather than block startup, got ConfigError=%q", cfg.ConfigError)
-	}
-	if cfg.ConfigWarning == "" {
-		t.Fatal("expected non-empty ConfigWarning for placeholder password")
+		t.Fatalf("unexpected ConfigError for valid password: %q", cfg.ConfigError)
 	}
 
 	a, err := app.New(ctx, cfg)
@@ -1154,6 +1170,86 @@ func TestAppDeviceTokenAndMediaTokenAcrossRestart(t *testing.T) {
 	a2.Handler.ServeHTTP(audioRec, audioReq)
 	if audioRec.Code != http.StatusOK || !bytes.Equal(audioRec.Body.Bytes(), wavBytes) {
 		t.Fatalf("expected persisted media_token to stream audio across restart, code=%d len=%d", audioRec.Code, audioRec.Body.Len())
+	}
+	_ = a2.Close()
+
+	// Restart with rotated password: old device token and media_token must fail immediately.
+	cfgRotatedPass := app.LoadConfig([]string{
+		"MELOKEEP_USER=admin",
+		"MELOKEEP_PASS=rotated-secret-456",
+	}, app.ConfigOverrides{
+		DataDir:   dataDir,
+		MusicRoot: musicRoot,
+	})
+	a3, err := app.New(ctx, cfgRotatedPass)
+	if err != nil {
+		t.Fatalf("app.New #3 (rotated pass): %v", err)
+	}
+	rotDevRec := httptest.NewRecorder()
+	rotDevReq := httptest.NewRequest(http.MethodGet, "/api/auth/devices", nil)
+	rotDevReq.Header.Set("Authorization", "Bearer "+loginResp.Token)
+	a3.Handler.ServeHTTP(rotDevRec, rotDevReq)
+	if rotDevRec.Code != http.StatusUnauthorized {
+		_ = a3.Close()
+		t.Fatalf("expected 401 for old device token after password rotation, got %d", rotDevRec.Code)
+	}
+	rotAudioRec := httptest.NewRecorder()
+	a3.Handler.ServeHTTP(rotAudioRec, httptest.NewRequest(http.MethodGet, "/api/files/audio?path=sample.wav&media_token="+loginResp.MediaToken, nil))
+	if rotAudioRec.Code != http.StatusUnauthorized {
+		_ = a3.Close()
+		t.Fatalf("expected 401 for old media_token after password rotation, got %d", rotAudioRec.Code)
+	}
+	_ = a3.Close()
+
+	// Restart with renamed username: old tokens fail, while new admin can view & delete residual device records.
+	cfgRenamedUser := app.LoadConfig([]string{
+		"MELOKEEP_USER=newadmin",
+		"MELOKEEP_PASS=rotated-secret-456",
+	}, app.ConfigOverrides{
+		DataDir:   dataDir,
+		MusicRoot: musicRoot,
+	})
+	a4, err := app.New(ctx, cfgRenamedUser)
+	if err != nil {
+		t.Fatalf("app.New #4 (renamed user): %v", err)
+	}
+	defer a4.Close()
+
+	// Verify /api/health returns a non-empty boot_id.
+	healthRec := httptest.NewRecorder()
+	a4.Handler.ServeHTTP(healthRec, httptest.NewRequest(http.MethodGet, "/api/health", nil))
+	var healthBody map[string]any
+	if err := json.Unmarshal(healthRec.Body.Bytes(), &healthBody); err != nil || strings.TrimSpace(healthBody["boot_id"].(string)) == "" {
+		t.Fatalf("expected non-empty boot_id in /api/health, got %s", healthRec.Body.String())
+	}
+
+	newLoginReq := httptest.NewRequest(http.MethodPost, "/api/auth/login", strings.NewReader(`{"username":"newadmin","password":"rotated-secret-456","client_type":"app","device_name":"NewPhone"}`))
+	newLoginReq.Header.Set("Content-Type", "application/json")
+	newLoginReq.Header.Set(auth.CSRFHeaderName, auth.CSRFHeaderValue)
+	newLoginRec := httptest.NewRecorder()
+	a4.Handler.ServeHTTP(newLoginRec, newLoginReq)
+	if newLoginRec.Code != http.StatusOK {
+		t.Fatalf("newadmin login failed: %d %s", newLoginRec.Code, newLoginRec.Body.String())
+	}
+	var newLogin struct {
+		Token string `json:"token"`
+	}
+	_ = json.Unmarshal(newLoginRec.Body.Bytes(), &newLogin)
+
+	listReq := httptest.NewRequest(http.MethodGet, "/api/auth/devices", nil)
+	listReq.Header.Set("Authorization", "Bearer "+newLogin.Token)
+	listRec := httptest.NewRecorder()
+	a4.Handler.ServeHTTP(listRec, listReq)
+	if listRec.Code != http.StatusOK || !strings.Contains(listRec.Body.String(), loginResp.TokenID) {
+		t.Fatalf("expected residual old-user device %q visible to newadmin, got code=%d body=%s", loginResp.TokenID, listRec.Code, listRec.Body.String())
+	}
+
+	delReq := httptest.NewRequest(http.MethodDelete, "/api/auth/devices/"+loginResp.TokenID, nil)
+	delReq.Header.Set("Authorization", "Bearer "+newLogin.Token)
+	delRec := httptest.NewRecorder()
+	a4.Handler.ServeHTTP(delRec, delReq)
+	if delRec.Code != http.StatusOK {
+		t.Fatalf("expected newadmin to delete residual old-user device %q with 200, got %d %s", loginResp.TokenID, delRec.Code, delRec.Body.String())
 	}
 }
 

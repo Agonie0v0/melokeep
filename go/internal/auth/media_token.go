@@ -17,9 +17,25 @@ type mediaUserStore interface {
 	RememberAuthMediaUser(ctx context.Context, userID string) error
 }
 
+func deriveMediaSigningKey(baseSecret []byte, credFingerprint string) []byte {
+	if credFingerprint == "" {
+		return baseSecret
+	}
+	mac := hmac.New(sha256.New, baseSecret)
+	_, _ = mac.Write([]byte("melokeep-media-key-v2\x00"))
+	_, _ = mac.Write([]byte(credFingerprint))
+	return mac.Sum(nil)
+}
+
 func computeMediaHMAC(secret []byte, expUnix int64, userID string) []byte {
 	mac := hmac.New(sha256.New, secret)
 	_, _ = mac.Write([]byte(fmt.Sprintf("%d:%s", expUnix, userID)))
+	return mac.Sum(nil)
+}
+
+func computeBoundMediaHMAC(secret []byte, expUnix int64, sessionKind, sessionID, userID string) []byte {
+	mac := hmac.New(sha256.New, secret)
+	_, _ = mac.Write([]byte(fmt.Sprintf("v2:%d:%s:%s:%s", expUnix, sessionKind, sessionID, userID)))
 	return mac.Sum(nil)
 }
 
@@ -102,6 +118,29 @@ func (m *SessionManager) rememberMediaUser(ctx context.Context, userID string) {
 	}
 }
 
+// SignMediaTokenForSession generates a short-lived HMAC-SHA256 media token bound to
+// either an active web session (sessionKind=MediaSessionWeb) or a persistent device token
+// (sessionKind=MediaSessionDevice) in the format "<expUnix>.<kind><sessionID>.<hmacHex>".
+// Revoking/logging out the bound session or rotating credentials invalidates the token immediately.
+func (m *SessionManager) SignMediaTokenForSession(userID, sessionKind, sessionID string, ttl time.Duration) (string, int64) {
+	sessionKind = strings.TrimSpace(sessionKind)
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionKind == "" || sessionID == "" {
+		return m.SignMediaToken(userID, ttl)
+	}
+	if ttl <= 0 {
+		ttl = DefaultMediaTokenTTL
+	}
+	userID = strings.TrimSpace(userID)
+	ctx := context.Background()
+	baseSecret, _ := m.ensureMediaSecretAndUsers(ctx, false)
+	key := deriveMediaSigningKey(baseSecret, m.CredentialFingerprint())
+
+	expiresAt := m.currentTime().UTC().Add(ttl).Unix()
+	sig := computeBoundMediaHMAC(key, expiresAt, sessionKind, sessionID, userID)
+	return fmt.Sprintf("%d.%s%s.%s", expiresAt, sessionKind, sessionID, hex.EncodeToString(sig)), expiresAt
+}
+
 // SignMediaToken generates a short-lived HMAC-SHA256 media token in the format "<expUnix>.<hmacHex>".
 // When ttl <= 0, DefaultMediaTokenTTL (12h) is used.
 func (m *SessionManager) SignMediaToken(userID string, ttl time.Duration) (string, int64) {
@@ -110,34 +149,39 @@ func (m *SessionManager) SignMediaToken(userID string, ttl time.Duration) (strin
 	}
 	userID = strings.TrimSpace(userID)
 	ctx := context.Background()
-	secret, _ := m.ensureMediaSecretAndUsers(ctx, false)
+	baseSecret, _ := m.ensureMediaSecretAndUsers(ctx, false)
 	m.rememberMediaUser(ctx, userID)
+	key := deriveMediaSigningKey(baseSecret, m.CredentialFingerprint())
 
 	expiresAt := m.currentTime().UTC().Add(ttl).Unix()
-	sig := computeMediaHMAC(secret, expiresAt, userID)
+	sig := computeMediaHMAC(key, expiresAt, userID)
 	return fmt.Sprintf("%d.%s", expiresAt, hex.EncodeToString(sig)), expiresAt
 }
 
-// VerifyMediaToken verifies a media token formatted as "<expUnix>.<hmacHex>" and returns the signed userID.
+// VerifyMediaToken verifies a media token formatted as either
+// "<expUnix>.<kind><sessionID>.<hmacHex>" (session-bound, revocable) or
+// "<expUnix>.<hmacHex>" (legacy/unbound) and returns the signed userID.
 func (m *SessionManager) VerifyMediaToken(token string) (string, bool) {
 	token = strings.TrimSpace(token)
 	if token == "" {
 		return "", false
 	}
-	dot := strings.IndexByte(token, '.')
-	if dot <= 0 || dot >= len(token)-1 {
+	parts := strings.Split(token, ".")
+	if len(parts) != 2 && len(parts) != 3 {
 		return "", false
 	}
-	expStr := token[:dot]
-	sigHex := token[dot+1:]
-	if strings.ContainsRune(sigHex, '.') || len(sigHex) != 64 {
+	expStr := parts[0]
+	sigHex := parts[len(parts)-1]
+	if expStr == "" || len(sigHex) != 64 {
 		return "", false
 	}
 	expUnix, err := strconv.ParseInt(expStr, 10, 64)
 	if err != nil || expUnix <= 0 {
 		return "", false
 	}
-	if expUnix <= m.currentTime().UTC().Unix() {
+	nowTime := m.currentTime().UTC()
+	nowUnix := nowTime.Unix()
+	if expUnix <= nowUnix {
 		return "", false
 	}
 	sigBytes, err := hex.DecodeString(sigHex)
@@ -146,15 +190,67 @@ func (m *SessionManager) VerifyMediaToken(token string) (string, bool) {
 	}
 
 	ctx := context.Background()
-	matchUsers := func(secret []byte, users []string) (string, bool) {
+	credFP := m.CredentialFingerprint()
+
+	if len(parts) == 3 {
+		binding := parts[1]
+		if len(binding) < 2 {
+			return "", false
+		}
+		sessionKind := binding[:1]
+		sessionID := binding[1:]
+		var boundUserID string
+		switch sessionKind {
+		case MediaSessionWeb:
+			entry, ok := m.lookupWebSessionByID(sessionID, nowTime)
+			if !ok {
+				return "", false
+			}
+			boundUserID = entry.UserID
+		case MediaSessionDevice:
+			rec, ok, gErr := m.GetDeviceToken(ctx, sessionID)
+			if gErr != nil || !ok || rec.ExpiresAt <= nowUnix {
+				return "", false
+			}
+			if !credentialFingerprintMatches(credFP, rec.CredentialHash) {
+				return "", false
+			}
+			boundUserID = rec.UserID
+		default:
+			return "", false
+		}
+
+		verifyBound := func(baseSecret []byte) bool {
+			key := deriveMediaSigningKey(baseSecret, credFP)
+			expected := computeBoundMediaHMAC(key, expUnix, sessionKind, sessionID, boundUserID)
+			return hmac.Equal(expected, sigBytes)
+		}
+		baseSecret, _ := m.ensureMediaSecretAndUsers(ctx, false)
+		if verifyBound(baseSecret) {
+			return boundUserID, true
+		}
+		m.mu.RLock()
+		hasStore := m.store != nil
+		m.mu.RUnlock()
+		if hasStore {
+			baseSecret, _ = m.ensureMediaSecretAndUsers(ctx, true)
+			if verifyBound(baseSecret) {
+				return boundUserID, true
+			}
+		}
+		return "", false
+	}
+
+	matchUsers := func(baseSecret []byte, users []string) (string, bool) {
+		key := deriveMediaSigningKey(baseSecret, credFP)
 		for _, u := range users {
-			expected := computeMediaHMAC(secret, expUnix, u)
+			expected := computeMediaHMAC(key, expUnix, u)
 			if hmac.Equal(expected, sigBytes) {
 				return u, true
 			}
 		}
 		for _, fallback := range []string{"admin", "anonymous", ""} {
-			expected := computeMediaHMAC(secret, expUnix, fallback)
+			expected := computeMediaHMAC(key, expUnix, fallback)
 			if hmac.Equal(expected, sigBytes) {
 				return fallback, true
 			}
@@ -162,8 +258,8 @@ func (m *SessionManager) VerifyMediaToken(token string) (string, bool) {
 		return "", false
 	}
 
-	secret, users := m.ensureMediaSecretAndUsers(ctx, false)
-	if uid, ok := matchUsers(secret, users); ok {
+	baseSecret, users := m.ensureMediaSecretAndUsers(ctx, false)
+	if uid, ok := matchUsers(baseSecret, users); ok {
 		return uid, true
 	}
 
@@ -172,8 +268,8 @@ func (m *SessionManager) VerifyMediaToken(token string) (string, bool) {
 	hasStore := m.store != nil
 	m.mu.RUnlock()
 	if hasStore {
-		secret, users = m.ensureMediaSecretAndUsers(ctx, true)
-		if uid, ok := matchUsers(secret, users); ok {
+		baseSecret, users = m.ensureMediaSecretAndUsers(ctx, true)
+		if uid, ok := matchUsers(baseSecret, users); ok {
 			return uid, true
 		}
 	}

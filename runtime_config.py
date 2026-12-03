@@ -14,6 +14,38 @@ from dotenv import load_dotenv, dotenv_values
 # These names are read only by the migration, never by the application runtime.
 PREVIOUS_NAMES = ('melodock',)
 
+# Strict allowlist of non-privileged business tuning keys permitted in
+# /data/melokeep-runtime.json. Privileged, linker, binary-path, filesystem-root,
+# Docker socket, auth, and proxy-trust variables (such as PUID, PGID, LD_PRELOAD,
+# LD_LIBRARY_PATH, MELOKEEP_FILE_ROOT, MELOKEEP_FFMPEG, MELOKEEP_FFPROBE,
+# MELOKEEP_FPCALC, MELOKEEP_HELPER_DIR, MELOKEEP_TG_LOCAL_BINARY,
+# MELOKEEP_DOCKER_SOCKET, MELOKEEP_TRUSTED_PROXIES, etc.) MUST never be loaded
+# from application-writable runtime JSON during the root entrypoint phase.
+ALLOWED_RUNTIME_JSON_KEYS = frozenset({
+    'MELOKEEP_SEARCH_WORKERS',
+    'MELOKEEP_SEARCH_WORKER_IDLE',
+    'MELOKEEP_SEARCH_BUDGET',
+    'MELOKEEP_SEARCH_QUEUE_TIMEOUT',
+    'MELOKEEP_SEARCH_CACHE_TTL',
+    'MELOKEEP_SONG_CACHE_MB',
+    'MELOKEEP_LAZY_SEARCH',
+    'MELOKEEP_MAX_DOWNLOAD_TASKS',
+    'MELOKEEP_LINK_TTL_SECONDS',
+    'MELOKEEP_BOT_SOURCES',
+    'MELOKEEP_BOT_AI_ALLOW_ACTIONS',
+})
+
+
+def filter_runtime_json_environment(values):
+    """Return only strictly whitelisted string entries safe to load from runtime JSON."""
+    if not isinstance(values, dict):
+        return {}
+    return {
+        key: value
+        for key, value in values.items()
+        if isinstance(key, str) and key in ALLOWED_RUNTIME_JSON_KEYS and isinstance(value, str)
+    }
+
 
 def canonical_environment(values):
     result = {key: value for key, value in values.items()
@@ -132,35 +164,43 @@ def migrate_url_tokens(value, project, field=''):
 def initialize_environment(project):
     """Import a deployment once, then use persisted canonical settings only."""
     project = Path(project).resolve()
+    in_container = os.environ.get('MELOKEEP_CONTAINER') == '1'
     env_file = project / '.env'
-    load_dotenv(env_file)
+    if not in_container and env_file.exists() and not env_file.is_symlink():
+        load_dotenv(env_file)
     data = os.environ.get('MELOKEEP_DATA_DIR')
     if not data:
         data = next((os.environ[name.upper() + '_DATA_DIR'] for name in reversed(PREVIOUS_NAMES)
                      if os.environ.get(name.upper() + '_DATA_DIR')),
-                    '/data' if os.environ.get('MELOKEEP_CONTAINER') == '1' else str(project / 'data'))
+                    '/data' if in_container else str(project / 'data'))
     state = Path(data) / 'melokeep-runtime.json'
+    if state.is_symlink():
+        raise ValueError(f'{state} 不能是符号链接')
     if state.exists():
         saved = json.loads(state.read_text(encoding='utf-8'))
+        safe_environment = filter_runtime_json_environment(
+            saved.get('environment') if isinstance(saved, dict) else None
+        )
     else:
         canonical = canonical_environment(dict(os.environ))
-        imported = {key: value for key, value in canonical.items()
-                    if key.startswith('MELOKEEP_') and key not in os.environ}
+        imported = {
+            key: value
+            for key, value in canonical.items()
+            if key in ALLOWED_RUNTIME_JSON_KEYS and key not in os.environ and isinstance(value, str)
+        }
         for key in ('MELOKEEP_FILE_ROOT', 'MELOKEEP_DOWNLOAD_DIR', 'MELOKEEP_WORKDIR'):
             if canonical.get(key):
                 canonical[key] = migrated_path(canonical[key], project)
-                if canonical[key] != os.environ.get(key):
-                    imported[key] = canonical[key]
         for name in PREVIOUS_NAMES:
             move_directory(project / (name + '_outputs'), project / 'melokeep_outputs')
-        default_config = Path(data) / 'config.json' if os.environ.get('MELOKEEP_CONTAINER') == '1' else project / 'config.json'
+        default_config = Path(data) / 'config.json' if in_container else project / 'config.json'
         config = Path(canonical.get('MELOKEEP_CONFIG', default_config))
-        if config.exists():
+        if config.exists() and not config.is_symlink():
             content = json.loads(config.read_text(encoding='utf-8'))
             migrated = migrate_paths(content, project)
             if migrated != content:
                 write_private(config, json.dumps(migrated, ensure_ascii=False, indent=2) + '\n')
-        if env_file.exists():
+        if not in_container and env_file.exists() and not env_file.is_symlink():
             values = dotenv_values(env_file, interpolate=False)
             migrated = canonical_environment(values)
             if values != migrated:
@@ -180,13 +220,15 @@ def initialize_environment(project):
         for key, value in canonical.items():
             if key.startswith('MELOKEEP_'):
                 os.environ[key] = value
-    for key, value in saved['environment'].items():
+        safe_environment = imported
+    for key, value in safe_environment.items():
         os.environ.setdefault(key, value)
     for name in list(os.environ):
         if any(name.startswith(prefix.upper() + '_') for prefix in PREVIOUS_NAMES):
             del os.environ[name]
-    if os.environ.get('MELOKEEP_CONTAINER') == '1':
-        defaults = {'MELOKEEP_BIND': '0.0.0.0', 'MELOKEEP_DOWNLOAD_DIR': '/music',
+    if in_container:
+        defaults = {'MELOKEEP_HOST': '0.0.0.0', 'MELOKEEP_BIND': '0.0.0.0',
+                    'MELOKEEP_DOWNLOAD_DIR': '/music',
                     'MELOKEEP_DATA_DIR': data, 'MELOKEEP_CONFIG': str(Path(data) / 'config.json'),
                     'MELOKEEP_COOKIE_SECURE': '0'}
         for key, value in defaults.items():
