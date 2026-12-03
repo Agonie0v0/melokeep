@@ -24,7 +24,9 @@ import {
 import {
   applySystemUpdate,
   checkSystemHealth,
+  fetchSystemHealth,
   fetchSystemUpdateStatus,
+  isServerRestartRecovered,
   saveSystemUpdateSettings,
 } from "../src/api.ts";
 
@@ -628,4 +630,190 @@ test("saveSystemUpdateSettings sends PUT /api/system/update/settings and parses 
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test("fetchSystemHealth returns structured payload with boot_id and tolerates legacy or error responses", async () => {
+  const originalFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = async () =>
+      new Response(
+        JSON.stringify({
+          ok: true,
+          version: "v1.4.0",
+          commit: "abc1234",
+          boot_id: "boot-uuid-1",
+          in_container: true,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+
+    const modern = await fetchSystemHealth();
+    assert.deepEqual(modern, {
+      ok: true,
+      backend: undefined,
+      engine: undefined,
+      version: "v1.4.0",
+      commit: "abc1234",
+      ref: undefined,
+      build_time: undefined,
+      sources: undefined,
+      in_container: true,
+      boot_id: "boot-uuid-1",
+    });
+
+    globalThis.fetch = async () =>
+      new Response(JSON.stringify({ ok: true, version: "v1.3.0" }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    const legacy = await fetchSystemHealth();
+    assert.equal(legacy?.ok, true);
+    assert.equal(legacy?.boot_id, undefined);
+    assert.equal(legacy?.version, "v1.3.0");
+
+    globalThis.fetch = async () =>
+      new Response(JSON.stringify({ ok: false }), { status: 200 });
+    assert.equal(await fetchSystemHealth(), null);
+
+    globalThis.fetch = async () => new Response("bad gateway", { status: 502 });
+    assert.equal(await fetchSystemHealth(), null);
+
+    globalThis.fetch = async () => {
+      throw new TypeError("connection refused");
+    };
+    assert.equal(await fetchSystemHealth(), null);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("isServerRestartRecovered requires new boot_id when baseline boot_id is present", () => {
+  const baseline = {
+    bootId: "boot-old-1",
+    version: "v1.4.0",
+    commit: "aaaa111",
+  };
+  const state = { sawDowntime: false };
+
+  // Webhook mode: old container still responds healthy after 2.5s -> must NOT reload early.
+  assert.equal(
+    isServerRestartRecovered(
+      baseline,
+      { ok: true, boot_id: "boot-old-1", version: "v1.4.0", commit: "aaaa111" },
+      state,
+    ),
+    false,
+  );
+  assert.equal(state.sawDowntime, false);
+
+  // Transient failure followed by SAME old boot_id -> still must NOT reload.
+  assert.equal(isServerRestartRecovered(baseline, null, state), false);
+  assert.equal(state.sawDowntime, true);
+  assert.equal(
+    isServerRestartRecovered(
+      baseline,
+      { ok: true, boot_id: "boot-old-1", version: "v1.4.0", commit: "aaaa111" },
+      state,
+    ),
+    false,
+  );
+
+  // Different boot_id (even with same version/commit, e.g. force-pull) -> recovered!
+  assert.equal(
+    isServerRestartRecovered(
+      baseline,
+      { ok: true, boot_id: "boot-new-2", version: "v1.4.0", commit: "aaaa111" },
+      { sawDowntime: false },
+    ),
+    true,
+  );
+});
+
+test("isServerRestartRecovered supports legacy servers without boot_id via downtime or build change", () => {
+  const legacyBaseline = {
+    bootId: "",
+    version: "v1.3.0",
+    commit: "1111111",
+  };
+
+  // Same version/commit without observed downtime -> must NOT reload early.
+  const stateDowntime = { sawDowntime: false };
+  assert.equal(
+    isServerRestartRecovered(
+      legacyBaseline,
+      { ok: true, version: "v1.3.0", commit: "1111111" },
+      stateDowntime,
+    ),
+    false,
+  );
+  // Health check drops during container restart -> records downtime.
+  assert.equal(
+    isServerRestartRecovered(legacyBaseline, null, stateDowntime),
+    false,
+  );
+  assert.equal(stateDowntime.sawDowntime, true);
+  // Server comes back up after downtime -> recovered!
+  assert.equal(
+    isServerRestartRecovered(
+      legacyBaseline,
+      { ok: true, version: "v1.3.0", commit: "1111111" },
+      stateDowntime,
+    ),
+    true,
+  );
+
+  // Zero-downtime update where version or commit changed -> recovered!
+  assert.equal(
+    isServerRestartRecovered(
+      legacyBaseline,
+      { ok: true, version: "v1.4.0", commit: "1111111" },
+      { sawDowntime: false },
+    ),
+    true,
+  );
+  assert.equal(
+    isServerRestartRecovered(
+      legacyBaseline,
+      { ok: true, version: "v1.3.0", commit: "2222222" },
+      { sawDowntime: false },
+    ),
+    true,
+  );
+
+  // Legacy server upgraded to newer server that now exposes boot_id -> recovered!
+  assert.equal(
+    isServerRestartRecovered(
+      legacyBaseline,
+      { ok: true, version: "v1.3.0", commit: "1111111", boot_id: "boot-new-1" },
+      { sawDowntime: false },
+    ),
+    true,
+  );
+
+  // Downgrade from boot_id server to legacy server without boot_id requires downtime or build change.
+  const downgradeState = { sawDowntime: false };
+  assert.equal(
+    isServerRestartRecovered(
+      { bootId: "boot-1", version: "v1.4.0", commit: "2222222" },
+      { ok: true, version: "v1.4.0", commit: "2222222" },
+      downgradeState,
+    ),
+    false,
+  );
+  assert.equal(
+    isServerRestartRecovered(
+      { bootId: "boot-1", version: "v1.4.0", commit: "2222222" },
+      null,
+      downgradeState,
+    ),
+    false,
+  );
+  assert.equal(
+    isServerRestartRecovered(
+      { bootId: "boot-1", version: "v1.4.0", commit: "2222222" },
+      { ok: true, version: "v1.4.0", commit: "2222222" },
+      downgradeState,
+    ),
+    true,
+  );
 });

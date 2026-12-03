@@ -12,6 +12,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/agonie0v0/melokeep/internal/model"
 )
 
 func TestExtractContainerIDAndNormalizeImageRef(t *testing.T) {
@@ -95,6 +97,7 @@ func TestManagerStartUpToDateAndRecreate(t *testing.T) {
 	pulledImageSHA := "sha256:old-image"
 	var helperCreated bool
 	var helperStarted bool
+	var helperImage string
 	var helperCmd []any
 	blockPull := make(chan struct{})
 	close(blockPull)
@@ -131,6 +134,7 @@ func TestManagerStartUpToDateAndRecreate(t *testing.T) {
 			_ = json.NewDecoder(r.Body).Decode(&body)
 			mu.Lock()
 			helperCreated = true
+			helperImage, _ = body["Image"].(string)
 			helperCmd, _ = body["Cmd"].([]any)
 			mu.Unlock()
 			w.WriteHeader(http.StatusCreated)
@@ -174,7 +178,7 @@ func TestManagerStartUpToDateAndRecreate(t *testing.T) {
 	if helperCreated {
 		t.Fatalf("helper container should not be created when image is already up_to_date")
 	}
-	// Case 2: Image SHA updated -> spawns helper container and transitions to stage="restarting".
+	// Case 2: Image SHA updated -> spawns helper container using selfCont.Image and transitions to stage="restarting".
 	pulledImageSHA = "sha256:new-image"
 	gate := make(chan struct{})
 	blockPull = gate
@@ -204,6 +208,9 @@ func TestManagerStartUpToDateAndRecreate(t *testing.T) {
 	defer mu.Unlock()
 	if !helperCreated || !helperStarted || len(helperCmd) == 0 {
 		t.Fatalf("expected helper created and started, created=%v started=%v cmd=%v", helperCreated, helperStarted, helperCmd)
+	}
+	if helperImage != "sha256:old-image" {
+		t.Fatalf("expected helper container to use verified selfCont.Image %q, got %q", "sha256:old-image", helperImage)
 	}
 }
 
@@ -263,6 +270,17 @@ func TestRunHelperSwapAndRollback(t *testing.T) {
 			case r.Method == http.MethodPost && r.URL.Path == "/containers/new-container-999/start":
 				events = append(events, "start_new")
 				w.WriteHeader(http.StatusNoContent)
+			case r.Method == http.MethodGet && r.URL.Path == "/containers/new-container-999/json":
+				if len(events) == 0 || events[len(events)-1] != "inspect_new" {
+					events = append(events, "inspect_new")
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"Id": "new-container-999",
+					"State": map[string]any{
+						"Status":  "running",
+						"Running": true,
+					},
+				})
 			case r.Method == http.MethodDelete && r.URL.Path == "/containers/"+targetID:
 				events = append(events, "remove_old")
 				w.WriteHeader(http.StatusNoContent)
@@ -273,9 +291,12 @@ func TestRunHelperSwapAndRollback(t *testing.T) {
 		defer srv.Close()
 
 		err := RunHelper(ctx, HelperOptions{
-			SocketPath:  srv.URL,
-			TargetID:    targetID,
-			TargetImage: "ghcr.io/agonie0v0/melokeep:latest",
+			SocketPath:         srv.URL,
+			TargetID:           targetID,
+			TargetImage:        "ghcr.io/agonie0v0/melokeep:latest",
+			HealthWaitTimeout:  2 * time.Second,
+			HealthPollInterval: 5 * time.Millisecond,
+			StableRunningTime:  15 * time.Millisecond,
 		})
 		if err != nil {
 			t.Fatalf("RunHelper failed: %v", err)
@@ -288,6 +309,7 @@ func TestRunHelperSwapAndRollback(t *testing.T) {
 			"create_new:melokeep",
 			"connect_custom_net",
 			"start_new",
+			"inspect_new",
 			"remove_old",
 		}
 		if !slices.Equal(events, wantOrder) {
@@ -364,6 +386,653 @@ func TestRunHelperSwapAndRollback(t *testing.T) {
 		}
 		if !slices.Equal(events, wantOrder) {
 			t.Fatalf("unexpected rollback sequence:\ngot:  %v\nwant: %v", events, wantOrder)
+		}
+	})
+}
+
+func TestParseAndValidateTargetImage(t *testing.T) {
+	validDigest := "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+	t.Run("rejects malformed syntax whitespace control chars and injection", func(t *testing.T) {
+		badRefs := []string{
+			"",
+			"   ",
+			"ghcr.io/agonie0v0/melokeep:latest ",
+			" ghcr.io/agonie0v0/melokeep:latest",
+			"ghcr.io/agonie0v0/melokeep:latest\n--privileged",
+			"ghcr.io/agonie0v0/melokeep:latest\r\nX-Inject: 1",
+			"ghcr.io/agonie0v0/melokeep:latest\x00",
+			"ghcr.io/agonie0v0/melokeep:latest evil",
+			"https://ghcr.io/agonie0v0/melokeep:latest",
+			"ghcr.io\\agonie0v0\\melokeep:latest",
+			"ghcr.io/agonie0v0/../melokeep:latest",
+			"ghcr.io/agonie0v0/./melokeep:latest",
+			"ghcr.io/Agonie0v0/melokeep:latest",
+			"ghcr.io/agonie0v0/melokeep:",
+			"ghcr.io/agonie0v0/melokeep:-badtag",
+			"ghcr.io/agonie0v0/melokeep:.badtag",
+			"ghcr.io/agonie0v0/melokeep:a..b",
+			"ghcr.io/agonie0v0/melokeep:bad?query=1",
+			"ghcr.io/agonie0v0/melokeep:bad#frag",
+			"ghcr.io/agonie0v0/melokeep@",
+			"ghcr.io/agonie0v0/melokeep@sha256:short",
+			"ghcr.io/agonie0v0/melokeep@sha256:0123456789ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef",
+			"user@ghcr.io/agonie0v0/melokeep@" + validDigest,
+			"127.0.0.1:99999/melokeep:v1",
+			"127.0.0.1:/melokeep:v1",
+			"[::1]:/melokeep:v1",
+			validDigest,
+		}
+		for _, ref := range badRefs {
+			_, err := ValidateTargetImage(ref, "ghcr.io/agonie0v0/melokeep:latest")
+			if err == nil {
+				t.Fatalf("expected invalid image ref %q to be rejected", ref)
+			}
+			de, ok := model.AsDomainError(err)
+			if !ok || de.HTTPStatus() != http.StatusBadRequest {
+				t.Fatalf("expected 400 Bad Request for %q, got %v", ref, err)
+			}
+		}
+	})
+
+	t.Run("rejects third-party repositories with 403", func(t *testing.T) {
+		cases := []struct {
+			current string
+			target  string
+		}{
+			{"ghcr.io/agonie0v0/melokeep:latest", "alpine:latest"},
+			{"ghcr.io/agonie0v0/melokeep:latest", "busybox"},
+			{"ghcr.io/agonie0v0/melokeep:latest", "evil.example/attacker/pwn:latest"},
+			{"ghcr.io/agonie0v0/melokeep:latest", "ghcr.io/attacker/melokeep:latest"},
+			{"ghcr.io/agonie0v0/melokeep:latest", "ghcr.io/agonie0v0/melokeep-evil:latest"},
+			{"ghcr.io/agonie0v0/melokeep:latest", "ghcr.io/agonie0v0/melokeep/sub:latest"},
+			{"127.0.0.1:5000/ops/melokeep:v1", "127.0.0.1:5000/ops/other:v2"},
+			{"127.0.0.1:5000/ops/melokeep:v1", "127.0.0.1:5001/ops/melokeep:v2"},
+			{"", "docker.io/attacker/melokeep:latest"},
+		}
+		for _, tc := range cases {
+			_, err := ValidateTargetImage(tc.target, tc.current)
+			if err == nil {
+				t.Fatalf("expected third-party ref %q (current=%q) to be rejected", tc.target, tc.current)
+			}
+			de, ok := model.AsDomainError(err)
+			if !ok || de.HTTPStatus() != http.StatusForbidden {
+				t.Fatalf("expected 403 Forbidden for %q, got %v", tc.target, err)
+			}
+		}
+	})
+
+	t.Run("allows official whitelist and same-repository tags or digests", func(t *testing.T) {
+		cases := []struct {
+			current  string
+			target   string
+			wantNorm string
+		}{
+			{"ghcr.io/agonie0v0/melokeep:v1.0", "ghcr.io/agonie0v0/melokeep", "ghcr.io/agonie0v0/melokeep:latest"},
+			{"ghcr.io/agonie0v0/melokeep:v1.0", "ghcr.io/agonie0v0/melokeep:v2.0.1", "ghcr.io/agonie0v0/melokeep:v2.0.1"},
+			{"ghcr.io/agonie0v0/melokeep:v1.0", "GHCR.IO/agonie0v0/melokeep:v2.0.1", "ghcr.io/agonie0v0/melokeep:v2.0.1"},
+			{"ghcr.io/agonie0v0/melokeep:v1.0", "ghcr.io/agonie0v0/melokeep@" + validDigest, "ghcr.io/agonie0v0/melokeep@" + validDigest},
+			{"ghcr.io/agonie0v0/melokeep:v1.0", "ghcr.io/agonie0v0/melokeep:v2.0@" + validDigest, "ghcr.io/agonie0v0/melokeep:v2.0@" + validDigest},
+			{"127.0.0.1:5000/ops/melokeep:v1", "127.0.0.1:5000/ops/melokeep:v2", "127.0.0.1:5000/ops/melokeep:v2"},
+			{"127.0.0.1:5000/ops/melokeep:v1", "127.0.0.1:5000/ops/melokeep@" + validDigest, "127.0.0.1:5000/ops/melokeep@" + validDigest},
+			{"127.0.0.1:5000/ops/melokeep:v1", "ghcr.io/agonie0v0/melokeep:v2", "ghcr.io/agonie0v0/melokeep:v2"},
+			{"myorg/melokeep:v1", "docker.io/myorg/melokeep:v2", "docker.io/myorg/melokeep:v2"},
+			{"docker.io/myorg/melokeep:v1", "index.docker.io/myorg/melokeep:v2", "docker.io/myorg/melokeep:v2"},
+		}
+		for _, tc := range cases {
+			got, err := ValidateTargetImage(tc.target, tc.current)
+			if err != nil {
+				t.Fatalf("expected target %q (current=%q) allowed, got err: %v", tc.target, tc.current, err)
+			}
+			if got.Normalized != tc.wantNorm {
+				t.Fatalf("ValidateTargetImage(%q) normalized = %q, want %q", tc.target, got.Normalized, tc.wantNorm)
+			}
+		}
+
+		from, tag := SplitImageRef("ghcr.io/agonie0v0/melokeep:v2.0@" + validDigest)
+		if from != "ghcr.io/agonie0v0/melokeep" || tag != validDigest {
+			t.Fatalf("SplitImageRef tag+digest = (%q, %q)", from, tag)
+		}
+	})
+}
+
+func TestManagerStartRejectsUntrustedImageAndHelperPrefersSelfImage(t *testing.T) {
+	ctx := context.Background()
+	selfID := "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+
+	t.Run("rejects third-party target_image synchronously without pulling", func(t *testing.T) {
+		var pullCalled bool
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/_ping":
+				w.WriteHeader(http.StatusOK)
+			case r.Method == http.MethodGet && r.URL.Path == "/containers/"+selfID+"/json":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"Id":     selfID,
+					"Name":   "/melokeep",
+					"Image":  "sha256:verified-self",
+					"Config": map[string]any{"Image": "ghcr.io/agonie0v0/melokeep:v1"},
+				})
+			case r.Method == http.MethodPost && r.URL.Path == "/images/create":
+				pullCalled = true
+				w.WriteHeader(http.StatusOK)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+
+		mgr := NewManager(Options{
+			InContainer:     true,
+			SocketPath:      srv.URL,
+			SelfContainerID: selfID,
+		})
+
+		_, err := mgr.Start(ctx, "evil.io/pwn/root:latest")
+		if err == nil {
+			t.Fatalf("expected error for evil third-party image")
+		}
+		de, ok := model.AsDomainError(err)
+		if !ok || de.HTTPStatus() != http.StatusForbidden {
+			t.Fatalf("expected 403 Forbidden, got %v", err)
+		}
+		if pullCalled {
+			t.Fatalf("PullImage must not be called for rejected target_image")
+		}
+		if st := mgr.Status(ctx); st.InProgress {
+			t.Fatalf("manager must not remain InProgress after rejected Start: %+v", st)
+		}
+	})
+
+	t.Run("helper strictly uses selfCont.Image and never falls back to targetImage on create failure", func(t *testing.T) {
+		var mu sync.Mutex
+		var createImages []string
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/_ping":
+				w.WriteHeader(http.StatusOK)
+			case r.Method == http.MethodGet && r.URL.Path == "/containers/"+selfID+"/json":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"Id":     selfID,
+					"Name":   "/melokeep",
+					"Image":  "sha256:verified-self-only",
+					"Config": map[string]any{"Image": "ghcr.io/agonie0v0/melokeep:v1"},
+				})
+			case r.Method == http.MethodPost && r.URL.Path == "/images/create":
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`{"status":"Pull complete"}` + "\n"))
+			case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/images/"):
+				_ = json.NewEncoder(w).Encode(map[string]any{"Id": "sha256:new-pulled-image"})
+			case r.Method == http.MethodPost && r.URL.Path == "/containers/create":
+				var body map[string]any
+				_ = json.NewDecoder(r.Body).Decode(&body)
+				mu.Lock()
+				img, _ := body["Image"].(string)
+				createImages = append(createImages, img)
+				mu.Unlock()
+				w.WriteHeader(http.StatusInternalServerError)
+				_, _ = w.Write([]byte(`{"message":"create failed"}`))
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+
+		mgr := NewManager(Options{
+			InContainer:     true,
+			SocketPath:      srv.URL,
+			SelfContainerID: selfID,
+		})
+		if _, err := mgr.Start(ctx, "ghcr.io/agonie0v0/melokeep:v2"); err != nil {
+			t.Fatalf("Start failed: %v", err)
+		}
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			st := mgr.Status(ctx)
+			if !st.InProgress && st.Stage == "failed" {
+				break
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if len(createImages) != 1 || createImages[0] != "sha256:verified-self-only" {
+			t.Fatalf("expected single CreateContainer attempt with selfCont.Image only, got %v", createImages)
+		}
+	})
+
+	t.Run("selectHelperImage degrades only when selfCont.Image is empty", func(t *testing.T) {
+		img, err := selectHelperImage(ContainerInspect{
+			Image:  "sha256:running-self",
+			Config: map[string]any{"Image": "ghcr.io/agonie0v0/melokeep:v1"},
+		}, "ghcr.io/agonie0v0/melokeep:v2")
+		if err != nil || img != "sha256:running-self" {
+			t.Fatalf("selectHelperImage with self Image = (%q, %v)", img, err)
+		}
+
+		imgFallbackCfg, err := selectHelperImage(ContainerInspect{
+			Image:  "",
+			Config: map[string]any{"Image": "ghcr.io/agonie0v0/melokeep:v1"},
+		}, "ghcr.io/agonie0v0/melokeep:v2")
+		if err != nil || imgFallbackCfg != "ghcr.io/agonie0v0/melokeep:v1" {
+			t.Fatalf("selectHelperImage empty self Image fallback = (%q, %v)", imgFallbackCfg, err)
+		}
+
+		imgFallbackTarget, err := selectHelperImage(ContainerInspect{
+			Image: "",
+		}, "ghcr.io/agonie0v0/melokeep:v2")
+		if err != nil || imgFallbackTarget != "ghcr.io/agonie0v0/melokeep:v2" {
+			t.Fatalf("selectHelperImage empty self & config fallback = (%q, %v)", imgFallbackTarget, err)
+		}
+	})
+}
+
+func TestRunHelperNetworkSanitizationHealthCheckAndRollback(t *testing.T) {
+	ctx := context.Background()
+	targetID := "11223344556677889900aabbccddeeff11223344556677889900aabbccddeeff"
+
+	t.Run("skips primary NetworkMode sanitizes extra EndpointConfig and waits for healthy", func(t *testing.T) {
+		var mu sync.Mutex
+		var events []string
+		var createBody map[string]any
+		var connectedNets []string
+		var extraConnectBody map[string]any
+		inspectNewCalls := 0
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			defer mu.Unlock()
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/containers/"+targetID+"/json":
+				events = append(events, "inspect_old")
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"Id":    targetID,
+					"Name":  "/melokeep",
+					"Image": "sha256:old",
+					"Config": map[string]any{
+						"Image": "ghcr.io/agonie0v0/melokeep:v1",
+					},
+					"HostConfig": map[string]any{
+						"NetworkMode": "melokeep_default",
+					},
+					"NetworkSettings": map[string]any{
+						"Networks": map[string]any{
+							"melokeep_default": map[string]any{
+								"Aliases":    []string{"melokeep", "112233445566"},
+								"EndpointID": "old-ep-primary",
+								"NetworkID":  "old-net-primary",
+								"Gateway":    "172.18.0.1",
+								"IPAddress":  "172.18.0.2",
+								"MacAddress": "02:42:ac:12:00:02",
+							},
+							"proxy_net": map[string]any{
+								"Aliases":           []string{"melokeep-proxy", "112233445566"},
+								"Links":             []string{"nav:nav"},
+								"IPAMConfig":        map[string]any{"IPv4Address": "10.10.0.5"},
+								"DriverOpts":        map[string]any{"com.docker.network.endpoint.ifname": "eth1"},
+								"EndpointID":        "old-ep-proxy",
+								"NetworkID":         "old-net-proxy",
+								"Gateway":           "10.10.0.1",
+								"IPAddress":         "10.10.0.5",
+								"IPPrefixLen":       24,
+								"IPv6Gateway":       "fe80::1",
+								"GlobalIPv6Address": "fd00::5",
+								"MacAddress":        "02:42:0a:0a:00:05",
+								"DNSNames":          []string{"melokeep", "112233445566"},
+							},
+						},
+					},
+				})
+			case r.Method == http.MethodPost && r.URL.Path == "/containers/"+targetID+"/stop":
+				events = append(events, "stop_old")
+				w.WriteHeader(http.StatusNoContent)
+			case r.Method == http.MethodPost && r.URL.Path == "/containers/"+targetID+"/rename":
+				events = append(events, "rename_old")
+				w.WriteHeader(http.StatusNoContent)
+			case r.Method == http.MethodPost && r.URL.Path == "/containers/create":
+				events = append(events, "create_new")
+				_ = json.NewDecoder(r.Body).Decode(&createBody)
+				w.WriteHeader(http.StatusCreated)
+				_ = json.NewEncoder(w).Encode(map[string]any{"Id": "new-healthy-1"})
+			case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/networks/") && strings.HasSuffix(r.URL.Path, "/connect"):
+				netName := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/networks/"), "/connect")
+				connectedNets = append(connectedNets, netName)
+				events = append(events, "connect:"+netName)
+				_ = json.NewDecoder(r.Body).Decode(&extraConnectBody)
+				w.WriteHeader(http.StatusOK)
+			case r.Method == http.MethodPost && r.URL.Path == "/containers/new-healthy-1/start":
+				events = append(events, "start_new")
+				w.WriteHeader(http.StatusNoContent)
+			case r.Method == http.MethodGet && r.URL.Path == "/containers/new-healthy-1/json":
+				inspectNewCalls++
+				healthStatus := "starting"
+				if inspectNewCalls >= 3 {
+					healthStatus = "healthy"
+				}
+				events = append(events, "health:"+healthStatus)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"Id": "new-healthy-1",
+					"State": map[string]any{
+						"Status":  "running",
+						"Running": true,
+						"Health":  map[string]any{"Status": healthStatus},
+					},
+				})
+			case r.Method == http.MethodDelete && r.URL.Path == "/containers/"+targetID:
+				events = append(events, "remove_old")
+				w.WriteHeader(http.StatusNoContent)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+
+		err := RunHelper(ctx, HelperOptions{
+			SocketPath:         srv.URL,
+			TargetID:           targetID,
+			TargetImage:        "ghcr.io/agonie0v0/melokeep:v2",
+			HealthWaitTimeout:  2 * time.Second,
+			HealthPollInterval: 5 * time.Millisecond,
+			StableRunningTime:  15 * time.Millisecond,
+		})
+		if err != nil {
+			t.Fatalf("RunHelper failed: %v", err)
+		}
+
+		// Primary network must NOT be connected via /networks/.../connect.
+		if !slices.Equal(connectedNets, []string{"proxy_net"}) {
+			t.Fatalf("expected only extra network proxy_net connected, got %v", connectedNets)
+		}
+
+		// Primary network static alias must be preserved cleanly in NetworkingConfig without runtime fields.
+		netCfg, _ := createBody["NetworkingConfig"].(map[string]any)
+		eps, _ := netCfg["EndpointsConfig"].(map[string]any)
+		primaryEP, _ := eps["melokeep_default"].(map[string]any)
+		if primaryEP == nil {
+			t.Fatalf("expected melokeep_default static EndpointConfig in NetworkingConfig, got %v", createBody["NetworkingConfig"])
+		}
+		for _, forbidden := range []string{"EndpointID", "NetworkID", "Gateway", "IPAddress", "MacAddress"} {
+			if _, exists := primaryEP[forbidden]; exists {
+				t.Fatalf("primary EndpointConfig leaked runtime field %s: %v", forbidden, primaryEP)
+			}
+		}
+
+		// Extra network EndpointConfig must retain static fields and strip all runtime fields.
+		epCfg, _ := extraConnectBody["EndpointConfig"].(map[string]any)
+		if epCfg == nil {
+			t.Fatalf("missing EndpointConfig in ConnectNetwork request: %v", extraConnectBody)
+		}
+		for _, forbidden := range []string{
+			"EndpointID", "NetworkID", "Gateway", "IPAddress", "IPPrefixLen",
+			"IPv6Gateway", "GlobalIPv6Address", "MacAddress", "DNSNames",
+		} {
+			if _, exists := epCfg[forbidden]; exists {
+				t.Fatalf("ConnectNetwork EndpointConfig leaked runtime field %s: %v", forbidden, epCfg)
+			}
+		}
+		aliases, _ := epCfg["Aliases"].([]any)
+		if len(aliases) != 1 || aliases[0] != "melokeep-proxy" {
+			t.Fatalf("expected sanitized Aliases [melokeep-proxy] without old short ID, got %v", epCfg["Aliases"])
+		}
+		if _, ok := epCfg["Links"]; !ok {
+			t.Fatalf("expected Links preserved in EndpointConfig, got %v", epCfg)
+		}
+		if ipam, _ := epCfg["IPAMConfig"].(map[string]any); ipam["IPv4Address"] != "10.10.0.5" {
+			t.Fatalf("expected IPAMConfig preserved, got %v", epCfg["IPAMConfig"])
+		}
+		if optsMap, _ := epCfg["DriverOpts"].(map[string]any); optsMap["com.docker.network.endpoint.ifname"] != "eth1" {
+			t.Fatalf("expected DriverOpts preserved, got %v", epCfg["DriverOpts"])
+		}
+
+		// Old container must only be removed AFTER health reached healthy.
+		wantEvents := []string{
+			"inspect_old", "stop_old", "rename_old", "create_new",
+			"connect:proxy_net", "start_new",
+			"health:starting", "health:starting", "health:healthy",
+			"remove_old",
+		}
+		if !slices.Equal(events, wantEvents) {
+			t.Fatalf("unexpected events:\ngot:  %v\nwant: %v", events, wantEvents)
+		}
+	})
+
+	t.Run("ConnectNetwork failure triggers rollback without starting new container", func(t *testing.T) {
+		var mu sync.Mutex
+		var events []string
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			defer mu.Unlock()
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/containers/"+targetID+"/json":
+				events = append(events, "inspect_old")
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"Id":     targetID,
+					"Name":   "/melokeep",
+					"Config": map[string]any{"Image": "ghcr.io/agonie0v0/melokeep:v1"},
+					"NetworkSettings": map[string]any{
+						"Networks": map[string]any{
+							"extra_net": map[string]any{"Aliases": []string{"melokeep"}},
+						},
+					},
+				})
+			case r.Method == http.MethodPost && r.URL.Path == "/containers/"+targetID+"/stop":
+				events = append(events, "stop_old")
+				w.WriteHeader(http.StatusNoContent)
+			case r.Method == http.MethodPost && r.URL.Path == "/containers/"+targetID+"/rename":
+				if r.URL.Query().Get("name") == "melokeep" {
+					events = append(events, "rollback_rename_old")
+				} else {
+					events = append(events, "rename_to_rollback")
+				}
+				w.WriteHeader(http.StatusNoContent)
+			case r.Method == http.MethodPost && r.URL.Path == "/containers/create":
+				events = append(events, "create_new")
+				w.WriteHeader(http.StatusCreated)
+				_ = json.NewEncoder(w).Encode(map[string]any{"Id": "new-netfail-1"})
+			case r.Method == http.MethodPost && r.URL.Path == "/networks/extra_net/connect":
+				events = append(events, "connect_fail")
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte(`{"message":"network attach denied"}`))
+			case r.Method == http.MethodPost && r.URL.Path == "/containers/new-netfail-1/start":
+				events = append(events, "unexpected_start_new")
+				w.WriteHeader(http.StatusNoContent)
+			case r.Method == http.MethodDelete && r.URL.Path == "/containers/new-netfail-1":
+				events = append(events, "remove_new")
+				w.WriteHeader(http.StatusNoContent)
+			case r.Method == http.MethodPost && r.URL.Path == "/containers/"+targetID+"/start":
+				events = append(events, "rollback_start_old")
+				w.WriteHeader(http.StatusNoContent)
+			case r.Method == http.MethodDelete && r.URL.Path == "/containers/"+targetID:
+				events = append(events, "unexpected_remove_old")
+				w.WriteHeader(http.StatusNoContent)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+
+		err := RunHelper(ctx, HelperOptions{
+			SocketPath:         srv.URL,
+			TargetID:           targetID,
+			TargetImage:        "ghcr.io/agonie0v0/melokeep:v2",
+			HealthWaitTimeout:  500 * time.Millisecond,
+			HealthPollInterval: 5 * time.Millisecond,
+		})
+		if err == nil || !strings.Contains(err.Error(), "extra_net") {
+			t.Fatalf("expected ConnectNetwork rollback error, got %v", err)
+		}
+		want := []string{
+			"inspect_old", "stop_old", "rename_to_rollback", "create_new",
+			"connect_fail", "remove_new", "rollback_rename_old", "rollback_start_old",
+		}
+		if !slices.Equal(events, want) {
+			t.Fatalf("unexpected rollback events:\ngot:  %v\nwant: %v", events, want)
+		}
+	})
+
+	failureScenarios := []struct {
+		name       string
+		newState   func(poll int) map[string]any
+		wantErrSub string
+	}{
+		{
+			name: "unhealthy healthcheck triggers stop remove and rollback",
+			newState: func(poll int) map[string]any {
+				if poll == 1 {
+					return map[string]any{
+						"Status":  "running",
+						"Running": true,
+						"Health":  map[string]any{"Status": "starting"},
+					}
+				}
+				return map[string]any{
+					"Status":  "running",
+					"Running": true,
+					"Health":  map[string]any{"Status": "unhealthy", "FailingStreak": 3},
+				}
+			},
+			wantErrSub: "unhealthy",
+		},
+		{
+			name: "new container exits after start triggers rollback",
+			newState: func(poll int) map[string]any {
+				if poll == 1 {
+					return map[string]any{"Status": "running", "Running": true}
+				}
+				return map[string]any{"Status": "exited", "Running": false, "ExitCode": 1}
+			},
+			wantErrSub: "异常退出",
+		},
+		{
+			name: "new container restarting loop triggers rollback",
+			newState: func(poll int) map[string]any {
+				return map[string]any{"Status": "restarting", "Running": false, "Restarting": true, "ExitCode": 2}
+			},
+			wantErrSub: "重启循环",
+		},
+		{
+			name: "healthcheck starting timeout triggers rollback",
+			newState: func(poll int) map[string]any {
+				return map[string]any{
+					"Status":  "running",
+					"Running": true,
+					"Health":  map[string]any{"Status": "starting"},
+				}
+			},
+			wantErrSub: "超时",
+		},
+	}
+
+	for _, sc := range failureScenarios {
+		t.Run(sc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var events []string
+			polls := 0
+
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				switch {
+				case r.Method == http.MethodGet && r.URL.Path == "/containers/"+targetID+"/json":
+					events = append(events, "inspect_old")
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"Id":     targetID,
+						"Name":   "/melokeep",
+						"Config": map[string]any{"Image": "ghcr.io/agonie0v0/melokeep:v1"},
+					})
+				case r.Method == http.MethodPost && r.URL.Path == "/containers/"+targetID+"/stop":
+					events = append(events, "stop_old")
+					w.WriteHeader(http.StatusNoContent)
+				case r.Method == http.MethodPost && r.URL.Path == "/containers/"+targetID+"/rename":
+					if r.URL.Query().Get("name") == "melokeep" {
+						events = append(events, "rollback_rename_old")
+					} else {
+						events = append(events, "rename_to_rollback")
+					}
+					w.WriteHeader(http.StatusNoContent)
+				case r.Method == http.MethodPost && r.URL.Path == "/containers/create":
+					events = append(events, "create_new")
+					w.WriteHeader(http.StatusCreated)
+					_ = json.NewEncoder(w).Encode(map[string]any{"Id": "new-bad-1"})
+				case r.Method == http.MethodPost && r.URL.Path == "/containers/new-bad-1/start":
+					events = append(events, "start_new")
+					w.WriteHeader(http.StatusNoContent)
+				case r.Method == http.MethodGet && r.URL.Path == "/containers/new-bad-1/json":
+					polls++
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"Id":    "new-bad-1",
+						"State": sc.newState(polls),
+					})
+				case r.Method == http.MethodPost && r.URL.Path == "/containers/new-bad-1/stop":
+					events = append(events, "stop_new")
+					w.WriteHeader(http.StatusNoContent)
+				case r.Method == http.MethodDelete && r.URL.Path == "/containers/new-bad-1":
+					events = append(events, "remove_new")
+					w.WriteHeader(http.StatusNoContent)
+				case r.Method == http.MethodPost && r.URL.Path == "/containers/"+targetID+"/start":
+					events = append(events, "rollback_start_old")
+					w.WriteHeader(http.StatusNoContent)
+				case r.Method == http.MethodDelete && r.URL.Path == "/containers/"+targetID:
+					events = append(events, "unexpected_remove_old")
+					w.WriteHeader(http.StatusNoContent)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer srv.Close()
+
+			err := RunHelper(ctx, HelperOptions{
+				SocketPath:         srv.URL,
+				TargetID:           targetID,
+				TargetImage:        "ghcr.io/agonie0v0/melokeep:v2",
+				HealthWaitTimeout:  60 * time.Millisecond,
+				HealthPollInterval: 10 * time.Millisecond,
+				StableRunningTime:  40 * time.Millisecond,
+			})
+			if err == nil || !strings.Contains(err.Error(), sc.wantErrSub) {
+				t.Fatalf("expected error containing %q, got %v", sc.wantErrSub, err)
+			}
+			want := []string{
+				"inspect_old", "stop_old", "rename_to_rollback", "create_new",
+				"start_new", "stop_new", "remove_new", "rollback_rename_old", "rollback_start_old",
+			}
+			if !slices.Equal(events, want) {
+				t.Fatalf("unexpected rollback sequence:\ngot:  %v\nwant: %v", events, want)
+			}
+		})
+	}
+
+	t.Run("RunHelper refuses unauthorized third-party image before stopping old container", func(t *testing.T) {
+		stopped := false
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/containers/"+targetID+"/json":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"Id":     targetID,
+					"Name":   "/melokeep",
+					"Config": map[string]any{"Image": "ghcr.io/agonie0v0/melokeep:v1"},
+				})
+			case r.Method == http.MethodPost && r.URL.Path == "/containers/"+targetID+"/stop":
+				stopped = true
+				w.WriteHeader(http.StatusNoContent)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+
+		err := RunHelper(ctx, HelperOptions{
+			SocketPath:  srv.URL,
+			TargetID:    targetID,
+			TargetImage: "evil.io/attacker/root:latest",
+		})
+		if err == nil {
+			t.Fatalf("expected RunHelper to reject unauthorized third-party image")
+		}
+		if stopped {
+			t.Fatalf("old container must not be stopped when TargetImage is unauthorized")
 		}
 	})
 }
