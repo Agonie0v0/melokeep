@@ -1199,9 +1199,14 @@ func TestAppDeviceTokenAndMediaTokenAcrossRestart(t *testing.T) {
 		_ = a3.Close()
 		t.Fatalf("expected 401 for old media_token after password rotation, got %d", rotAudioRec.Code)
 	}
+	// Rotating credentials must physically purge historical device tokens from DB.
+	if _, ok, gErr := a3.Store.GetDeviceToken(ctx, loginResp.TokenID); gErr != nil || ok {
+		_ = a3.Close()
+		t.Fatalf("expected old device token %q physically purged after password rotation, ok=%v err=%v", loginResp.TokenID, ok, gErr)
+	}
 	_ = a3.Close()
 
-	// Restart with renamed username: old tokens fail, while new admin can view & delete residual device records.
+	// Restart with renamed username: old tokens are purged, while new admin can view & delete any residual device records.
 	cfgRenamedUser := app.LoadConfig([]string{
 		"MELOKEEP_USER=newadmin",
 		"MELOKEEP_PASS=rotated-secret-456",
@@ -1236,20 +1241,351 @@ func TestAppDeviceTokenAndMediaTokenAcrossRestart(t *testing.T) {
 	}
 	_ = json.Unmarshal(newLoginRec.Body.Bytes(), &newLogin)
 
+	// Old device from previous credentials must already be absent from /api/auth/devices.
 	listReq := httptest.NewRequest(http.MethodGet, "/api/auth/devices", nil)
 	listReq.Header.Set("Authorization", "Bearer "+newLogin.Token)
 	listRec := httptest.NewRecorder()
 	a4.Handler.ServeHTTP(listRec, listReq)
-	if listRec.Code != http.StatusOK || !strings.Contains(listRec.Body.String(), loginResp.TokenID) {
-		t.Fatalf("expected residual old-user device %q visible to newadmin, got code=%d body=%s", loginResp.TokenID, listRec.Code, listRec.Body.String())
+	if listRec.Code != http.StatusOK || strings.Contains(listRec.Body.String(), loginResp.TokenID) {
+		t.Fatalf("expected old device %q already purged from /api/auth/devices, got code=%d body=%s", loginResp.TokenID, listRec.Code, listRec.Body.String())
 	}
 
-	delReq := httptest.NewRequest(http.MethodDelete, "/api/auth/devices/"+loginResp.TokenID, nil)
+	// Single-admin cross-user cleanup: if a residual record with an old user_id exists (e.g. backup import),
+	// newadmin still sees it and can DELETE it with 200 (not 403).
+	residualID := "residual-old-user-1"
+	nowUnix := time.Now().UTC().Unix()
+	if err := a4.Store.PutDeviceToken(ctx, model.DeviceToken{
+		ID:             residualID,
+		TokenHash:      strings.Repeat("c", 64),
+		CredentialHash: "ep-stale-backup",
+		UserID:         "admin",
+		DeviceName:     "ResidualOldPhone",
+		CreatedAt:      nowUnix,
+		LastUsedAt:     nowUnix,
+		ExpiresAt:      nowUnix + 3600,
+	}); err != nil {
+		t.Fatalf("seed residual device token: %v", err)
+	}
+	listReq2 := httptest.NewRequest(http.MethodGet, "/api/auth/devices", nil)
+	listReq2.Header.Set("Authorization", "Bearer "+newLogin.Token)
+	listRec2 := httptest.NewRecorder()
+	a4.Handler.ServeHTTP(listRec2, listReq2)
+	if listRec2.Code != http.StatusOK || !strings.Contains(listRec2.Body.String(), residualID) {
+		t.Fatalf("expected residual old-user device %q visible to newadmin, got code=%d body=%s", residualID, listRec2.Code, listRec2.Body.String())
+	}
+
+	delReq := httptest.NewRequest(http.MethodDelete, "/api/auth/devices/"+residualID, nil)
 	delReq.Header.Set("Authorization", "Bearer "+newLogin.Token)
 	delRec := httptest.NewRecorder()
 	a4.Handler.ServeHTTP(delRec, delReq)
 	if delRec.Code != http.StatusOK {
-		t.Fatalf("expected newadmin to delete residual old-user device %q with 200, got %d %s", loginResp.TokenID, delRec.Code, delRec.Body.String())
+		t.Fatalf("expected newadmin to delete residual old-user device %q with 200, got %d %s", residualID, delRec.Code, delRec.Body.String())
+	}
+}
+
+func TestAppCredentialEpochUpgradeRollbackAndNoAuthCycle(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	dataDir := filepath.Join(tmp, "data")
+	musicRoot := filepath.Join(tmp, "music")
+	_ = os.MkdirAll(dataDir, 0o755)
+	_ = os.MkdirAll(musicRoot, 0o755)
+
+	wavBytes := writeMinimalWAV(t, filepath.Join(musicRoot, "epoch.wav"))
+
+	const (
+		userA = "admin"
+		passA = "StrongPassA!202601"
+		passB = "StrongPassB!202602"
+	)
+	fpA := auth.ComputeCredentialFingerprintFromStrings(userA, passA)
+	fpB := auth.ComputeCredentialFingerprintFromStrings(userA, passB)
+
+	cfgA := app.LoadConfig([]string{
+		"MELOKEEP_USER=" + userA,
+		"MELOKEEP_PASS=" + passA,
+	}, app.ConfigOverrides{DataDir: dataDir, MusicRoot: musicRoot})
+	cfgB := app.LoadConfig([]string{
+		"MELOKEEP_USER=" + userA,
+		"MELOKEEP_PASS=" + passB,
+	}, app.ConfigOverrides{DataDir: dataDir, MusicRoot: musicRoot})
+	cfgNoAuth := app.LoadConfig(nil, app.ConfigOverrides{DataDir: dataDir, MusicRoot: musicRoot})
+
+	readEpoch := func(st *store.Store) (fp, ep string) {
+		t.Helper()
+		rec, ok, err := st.GetSetting(ctx, store.NamespaceAuthCredentialEpoch)
+		if err != nil || !ok {
+			t.Fatalf("GetSetting(%s): ok=%v err=%v", store.NamespaceAuthCredentialEpoch, ok, err)
+		}
+		var p struct {
+			Fingerprint string `json:"fingerprint"`
+			Epoch       string `json:"epoch"`
+		}
+		if err := json.Unmarshal([]byte(rec.BodyJSON), &p); err != nil {
+			t.Fatalf("unmarshal epoch setting: %v", err)
+		}
+		return p.Fingerprint, p.Epoch
+	}
+
+	appLogin := func(h http.Handler, u, p, dev string) (rawTok, tokID, mediaTok string) {
+		t.Helper()
+		body, _ := json.Marshal(map[string]string{
+			"username":    u,
+			"password":    p,
+			"client_type": "app",
+			"device_name": dev,
+		})
+		req := httptest.NewRequest(http.MethodPost, "/api/auth/login", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set(auth.CSRFHeaderName, auth.CSRFHeaderValue)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("app login (%s) failed: %d %s", dev, rec.Code, rec.Body.String())
+		}
+		var resp struct {
+			Token      string `json:"token"`
+			TokenID    string `json:"token_id"`
+			MediaToken string `json:"media_token"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil || resp.Token == "" || resp.TokenID == "" || resp.MediaToken == "" {
+			t.Fatalf("unexpected login response: %s err=%v", rec.Body.String(), err)
+		}
+		return resp.Token, resp.TokenID, resp.MediaToken
+	}
+
+	checkBearer := func(h http.Handler, rawTok string) int {
+		req := httptest.NewRequest(http.MethodGet, "/api/config", nil)
+		req.Header.Set("Authorization", "Bearer "+rawTok)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec.Code
+	}
+
+	checkMedia := func(h http.Handler, mediaTok string) (int, []byte) {
+		req := httptest.NewRequest(http.MethodGet, "/api/files/audio?path=epoch.wav&media_token="+mediaTok, nil)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec.Code, rec.Body.Bytes()
+	}
+
+	// 1. Seed a v1.0.32 DB (no auth_credential_epoch row): one valid PassA device + media_token, plus one stale device.
+	preStore, err := store.Open(ctx, store.Options{Path: store.DefaultDBPath(dataDir)})
+	if err != nil {
+		t.Fatalf("preStore open: %v", err)
+	}
+	legacySM := auth.NewSessionManagerWithStore(preStore)
+	legacySM.SetCredentialFingerprint(fpA)
+	legacyRawA, legacyRecA, err := legacySM.CreateDeviceToken(ctx, userA, "LegacyPhoneA")
+	if err != nil {
+		_ = preStore.Close()
+		t.Fatalf("seed legacy token: %v", err)
+	}
+	legacyMediaA, _ := legacySM.SignMediaTokenForSession(userA, auth.MediaSessionDevice, legacyRecA.ID, time.Hour)
+	legacyUnboundMediaA, _ := legacySM.SignMediaToken(userA, time.Hour)
+	staleRec := model.DeviceToken{
+		ID:             "stale-v1032-id",
+		TokenHash:      strings.Repeat("d", 64),
+		CredentialHash: auth.ComputeCredentialFingerprintFromStrings(userA, "older-pass"),
+		UserID:         userA,
+		DeviceName:     "StaleDevice",
+		CreatedAt:      legacyRecA.CreatedAt,
+		LastUsedAt:     legacyRecA.LastUsedAt,
+		ExpiresAt:      legacyRecA.ExpiresAt,
+	}
+	if err := preStore.PutDeviceToken(ctx, staleRec); err != nil {
+		_ = preStore.Close()
+		t.Fatal(err)
+	}
+	_ = preStore.Close()
+
+	// 2. First v1.0.33 startup with PassA: v1.0.32 tokens continue working seamlessly, stale token purged.
+	a1, err := app.New(ctx, cfgA)
+	if err != nil {
+		t.Fatalf("app.New v1.0.33 upgrade: %v", err)
+	}
+	if fp, ep := readEpoch(a1.Store); fp != fpA || ep != fpA {
+		_ = a1.Close()
+		t.Fatalf("expected v1.0.32 upgrade epoch seeded to fpA, got fp=%q ep=%q", fp, ep)
+	}
+	if code := checkBearer(a1.Handler, legacyRawA); code != http.StatusOK {
+		_ = a1.Close()
+		t.Fatalf("expected v1.0.32 device token valid on upgrade, got %d", code)
+	}
+	if code, body := checkMedia(a1.Handler, legacyMediaA); code != http.StatusOK || !bytes.Equal(body, wavBytes) {
+		_ = a1.Close()
+		t.Fatalf("expected v1.0.32 device media_token valid on upgrade, got code=%d len=%d", code, len(body))
+	}
+	if code, body := checkMedia(a1.Handler, legacyUnboundMediaA); code != http.StatusOK || !bytes.Equal(body, wavBytes) {
+		_ = a1.Close()
+		t.Fatalf("expected v1.0.32 unbound media_token valid on upgrade, got code=%d len=%d", code, len(body))
+	}
+	if _, ok, err := a1.Store.GetDeviceToken(ctx, staleRec.ID); err != nil || ok {
+		_ = a1.Close()
+		t.Fatalf("expected stale v1.0.32 token purged on upgrade, ok=%v err=%v", ok, err)
+	}
+	_ = a1.Close()
+
+	// 3. Normal restart without credential change: epoch unchanged and tokens stay valid.
+	aRestart, err := app.New(ctx, cfgA)
+	if err != nil {
+		t.Fatalf("app.New same-cred restart: %v", err)
+	}
+	if fp, ep := readEpoch(aRestart.Store); fp != fpA || ep != fpA {
+		_ = aRestart.Close()
+		t.Fatalf("normal restart changed epoch unexpectedly: fp=%q ep=%q", fp, ep)
+	}
+	if code := checkBearer(aRestart.Handler, legacyRawA); code != http.StatusOK {
+		_ = aRestart.Close()
+		t.Fatalf("expected device token valid after normal restart, got %d", code)
+	}
+	if code, _ := checkMedia(aRestart.Handler, legacyMediaA); code != http.StatusOK {
+		_ = aRestart.Close()
+		t.Fatalf("expected media_token valid after normal restart, got %d", code)
+	}
+	_ = aRestart.Close()
+
+	// 4. PassA -> PassB: rotates epoch to random ep-..., physically purges PassA token,
+	// and ensures httpapi.NewServer did NOT overwrite epoch with deterministic fpB.
+	aB, err := app.New(ctx, cfgB)
+	if err != nil {
+		t.Fatalf("app.New PassB: %v", err)
+	}
+	fpGotB, epB := readEpoch(aB.Store)
+	if fpGotB != fpB || !strings.HasPrefix(epB, "ep-") || epB == fpA || epB == fpB {
+		_ = aB.Close()
+		t.Fatalf("unexpected PassB epoch: fp=%q ep=%q", fpGotB, epB)
+	}
+	if list, err := aB.Store.ListDeviceTokens(ctx, ""); err != nil || len(list) != 0 {
+		_ = aB.Close()
+		t.Fatalf("expected PassA tokens physically purged on PassB start, got %+v err=%v", list, err)
+	}
+	if code := checkBearer(aB.Handler, legacyRawA); code != http.StatusUnauthorized {
+		_ = aB.Close()
+		t.Fatalf("expected 401 for PassA bearer under PassB, got %d", code)
+	}
+	if code, _ := checkMedia(aB.Handler, legacyMediaA); code != http.StatusUnauthorized {
+		_ = aB.Close()
+		t.Fatalf("expected 401 for PassA device media_token under PassB, got %d", code)
+	}
+	if code, _ := checkMedia(aB.Handler, legacyUnboundMediaA); code != http.StatusUnauthorized {
+		_ = aB.Close()
+		t.Fatalf("expected 401 for PassA unbound media_token under PassB, got %d", code)
+	}
+
+	rawTokB, tokIDB, mediaTokB := appLogin(aB.Handler, userA, passB, "PhoneB")
+	recB, ok, err := aB.Store.GetDeviceToken(ctx, tokIDB)
+	if err != nil || !ok || recB.CredentialHash != epB {
+		_ = aB.Close()
+		t.Fatalf("expected PassB token bound to persisted epB=%q (not overwritten by deterministic fpB), got rec=%+v ok=%v err=%v", epB, recB, ok, err)
+	}
+	if code := checkBearer(aB.Handler, rawTokB); code != http.StatusOK {
+		_ = aB.Close()
+		t.Fatalf("expected PassB token valid, got %d", code)
+	}
+	_ = aB.Close()
+
+	// 5. PassB -> PassA rollback: rotates AGAIN to brand-new epA2 != fpA && != epB;
+	// PassB tokens are purged, and even re-inserting legacyRecA into DB cannot resurrect PassA tokens.
+	aRollback, err := app.New(ctx, cfgA)
+	if err != nil {
+		t.Fatalf("app.New PassA rollback: %v", err)
+	}
+	fpGotA2, epA2 := readEpoch(aRollback.Store)
+	if fpGotA2 != fpA || !strings.HasPrefix(epA2, "ep-") || epA2 == fpA || epA2 == epB {
+		_ = aRollback.Close()
+		t.Fatalf("unexpected rollback epoch: fp=%q ep=%q (fpA=%q epB=%q)", fpGotA2, epA2, fpA, epB)
+	}
+	if list, err := aRollback.Store.ListDeviceTokens(ctx, ""); err != nil || len(list) != 0 {
+		_ = aRollback.Close()
+		t.Fatalf("expected PassB tokens physically purged on rollback, got %+v err=%v", list, err)
+	}
+	// Simulate partial DB backup restore re-inserting the original PassA device token record.
+	if err := aRollback.Store.PutDeviceToken(ctx, legacyRecA); err != nil {
+		_ = aRollback.Close()
+		t.Fatalf("manual re-insert legacyRecA: %v", err)
+	}
+	if code := checkBearer(aRollback.Handler, legacyRawA); code != http.StatusUnauthorized {
+		_ = aRollback.Close()
+		t.Fatalf("expected re-inserted PassA device token permanently rejected after rollback, got %d", code)
+	}
+	if code, _ := checkMedia(aRollback.Handler, legacyMediaA); code != http.StatusUnauthorized {
+		_ = aRollback.Close()
+		t.Fatalf("expected old PassA device media_token permanently rejected after rollback, got %d", code)
+	}
+	if code, _ := checkMedia(aRollback.Handler, legacyUnboundMediaA); code != http.StatusUnauthorized {
+		_ = aRollback.Close()
+		t.Fatalf("expected old PassA unbound media_token permanently rejected after rollback, got %d", code)
+	}
+	if code := checkBearer(aRollback.Handler, rawTokB); code != http.StatusUnauthorized {
+		_ = aRollback.Close()
+		t.Fatalf("expected PassB token rejected after rollback, got %d", code)
+	}
+	if code, _ := checkMedia(aRollback.Handler, mediaTokB); code != http.StatusUnauthorized {
+		_ = aRollback.Close()
+		t.Fatalf("expected PassB media_token rejected after rollback, got %d", code)
+	}
+
+	// New PassA login after rollback binds to epA2 (not deterministic fpA) and works cleanly.
+	rawTokA2, tokIDA2, mediaTokA2 := appLogin(aRollback.Handler, userA, passA, "PhoneA2")
+	recA2, ok, err := aRollback.Store.GetDeviceToken(ctx, tokIDA2)
+	if err != nil || !ok || recA2.CredentialHash != epA2 {
+		_ = aRollback.Close()
+		t.Fatalf("expected post-rollback PassA token bound to epA2=%q, got rec=%+v ok=%v err=%v", epA2, recA2, ok, err)
+	}
+	if code := checkBearer(aRollback.Handler, rawTokA2); code != http.StatusOK {
+		_ = aRollback.Close()
+		t.Fatalf("expected fresh post-rollback PassA token valid, got %d", code)
+	}
+	if code, body := checkMedia(aRollback.Handler, mediaTokA2); code != http.StatusOK || !bytes.Equal(body, wavBytes) {
+		_ = aRollback.Close()
+		t.Fatalf("expected fresh post-rollback PassA media_token valid, got code=%d len=%d", code, len(body))
+	}
+	_ = aRollback.Close()
+
+	// 6. PassA -> NoAuth -> PassA: disabling auth rotates epoch & purges tokens; re-enabling PassA
+	// mints a brand-new epoch so prior PassA device & media tokens can never resurrect.
+	aNoAuth, err := app.New(ctx, cfgNoAuth)
+	if err != nil {
+		t.Fatalf("app.New NoAuth: %v", err)
+	}
+	fpNoAuth, epNoAuth := readEpoch(aNoAuth.Store)
+	if fpNoAuth != "" || !strings.HasPrefix(epNoAuth, "ep-") || epNoAuth == epA2 {
+		_ = aNoAuth.Close()
+		t.Fatalf("unexpected NoAuth epoch: fp=%q ep=%q", fpNoAuth, epNoAuth)
+	}
+	if list, err := aNoAuth.Store.ListDeviceTokens(ctx, ""); err != nil || len(list) != 0 {
+		_ = aNoAuth.Close()
+		t.Fatalf("expected all device tokens purged when auth disabled, got %+v err=%v", list, err)
+	}
+	_ = aNoAuth.Close()
+
+	aReenable, err := app.New(ctx, cfgA)
+	if err != nil {
+		t.Fatalf("app.New re-enable PassA: %v", err)
+	}
+	defer aReenable.Close()
+
+	fpGotA3, epA3 := readEpoch(aReenable.Store)
+	if fpGotA3 != fpA || !strings.HasPrefix(epA3, "ep-") || epA3 == fpA || epA3 == epA2 || epA3 == epNoAuth {
+		t.Fatalf("unexpected re-enabled PassA epoch: fp=%q ep=%q", fpGotA3, epA3)
+	}
+	if err := aReenable.Store.PutDeviceToken(ctx, recA2); err != nil {
+		t.Fatalf("manual re-insert recA2: %v", err)
+	}
+	if code := checkBearer(aReenable.Handler, rawTokA2); code != http.StatusUnauthorized {
+		t.Fatalf("expected PassA device token permanently rejected after NoAuth cycle, got %d", code)
+	}
+	if code, _ := checkMedia(aReenable.Handler, mediaTokA2); code != http.StatusUnauthorized {
+		t.Fatalf("expected PassA media_token permanently rejected after NoAuth cycle, got %d", code)
+	}
+	rawTokA3, tokIDA3, _ := appLogin(aReenable.Handler, userA, passA, "PhoneA3")
+	recA3, ok, err := aReenable.Store.GetDeviceToken(ctx, tokIDA3)
+	if err != nil || !ok || recA3.CredentialHash != epA3 {
+		t.Fatalf("expected re-enabled PassA token bound to epA3=%q, got rec=%+v ok=%v err=%v", epA3, recA3, ok, err)
+	}
+	if code := checkBearer(aReenable.Handler, rawTokA3); code != http.StatusOK {
+		t.Fatalf("expected fresh re-enabled PassA token valid, got %d", code)
 	}
 }
 

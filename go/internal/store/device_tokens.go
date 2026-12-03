@@ -16,7 +16,10 @@ import (
 	"github.com/agonie0v0/melokeep/internal/model"
 )
 
-const NamespaceAuthDeviceToken = "auth_device_token"
+const (
+	NamespaceAuthDeviceToken     = "auth_device_token"
+	NamespaceAuthCredentialEpoch = "auth_credential_epoch"
+)
 
 type storedDeviceToken struct {
 	ID             string `json:"id"`
@@ -336,4 +339,268 @@ func (s *Store) RememberAuthMediaUser(ctx context.Context, userID string) error 
 		`, string(raw), nowMS, NamespaceAuthMediaSecret)
 		return err
 	})
+}
+
+type authCredentialEpochPayload struct {
+	Fingerprint string `json:"fingerprint"`
+	Epoch       string `json:"epoch"`
+}
+
+func parseAuthCredentialEpochPayload(bodyJSON string) (authCredentialEpochPayload, bool) {
+	var p authCredentialEpochPayload
+	if json.Unmarshal([]byte(bodyJSON), &p) != nil {
+		return authCredentialEpochPayload{}, false
+	}
+	p.Fingerprint = strings.TrimSpace(p.Fingerprint)
+	p.Epoch = strings.TrimSpace(p.Epoch)
+	if p.Epoch == "" {
+		return authCredentialEpochPayload{}, false
+	}
+	return p, true
+}
+
+func constantTimeEqual(a, b string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
+}
+
+func generateCredentialEpoch() (string, error) {
+	var buf [16]byte
+	if _, err := rand.Read(buf[:]); err != nil {
+		return "", err
+	}
+	return "ep-" + hex.EncodeToString(buf[:]), nil
+}
+
+func upsertAuthCredentialEpochTx(ctx context.Context, tx *sql.Tx, payload authCredentialEpochPayload, nowMS int64) error {
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `
+		INSERT INTO settings(namespace, body_json, revision, updated_at)
+		VALUES(?, ?, 1, ?)
+		ON CONFLICT(namespace) DO UPDATE SET
+			body_json = excluded.body_json,
+			revision = settings.revision + 1,
+			updated_at = excluded.updated_at
+	`, NamespaceAuthCredentialEpoch, string(raw), nowMS)
+	return err
+}
+
+func (s *Store) hasLegacyAuthState(ctx context.Context) (bool, error) {
+	var count int
+	if err := s.reader.QueryRowContext(ctx, `
+		SELECT COUNT(1) FROM durable_records WHERE namespace = ?
+	`, NamespaceAuthDeviceToken).Scan(&count); err != nil {
+		return false, err
+	}
+	if count > 0 {
+		return true, nil
+	}
+	var dummy int
+	err := s.reader.QueryRowContext(ctx, `
+		SELECT 1 FROM settings WHERE namespace = ?
+	`, NamespaceAuthMediaSecret).Scan(&dummy)
+	if err == nil {
+		return true, nil
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return false, err
+}
+
+func hasLegacyAuthStateTx(ctx context.Context, tx *sql.Tx) (bool, error) {
+	var count int
+	if err := tx.QueryRowContext(ctx, `
+		SELECT COUNT(1) FROM durable_records WHERE namespace = ?
+	`, NamespaceAuthDeviceToken).Scan(&count); err != nil {
+		return false, err
+	}
+	if count > 0 {
+		return true, nil
+	}
+	var dummy int
+	err := tx.QueryRowContext(ctx, `
+		SELECT 1 FROM settings WHERE namespace = ?
+	`, NamespaceAuthMediaSecret).Scan(&dummy)
+	if err == nil {
+		return true, nil
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return false, err
+}
+
+func purgeMismatchedDeviceTokensTx(ctx context.Context, tx *sql.Tx, keepEpoch string) (int, error) {
+	rows, err := tx.QueryContext(ctx, `
+		SELECT id, body_json FROM durable_records WHERE namespace = ?
+	`, NamespaceAuthDeviceToken)
+	if err != nil {
+		return 0, err
+	}
+	var idsToDelete []string
+	for rows.Next() {
+		var id, bodyJSON string
+		if scanErr := rows.Scan(&id, &bodyJSON); scanErr != nil {
+			_ = rows.Close()
+			return 0, scanErr
+		}
+		var stored storedDeviceToken
+		if json.Unmarshal([]byte(bodyJSON), &stored) != nil || keepEpoch == "" || !constantTimeEqual(stored.CredentialHash, keepEpoch) {
+			idsToDelete = append(idsToDelete, id)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return 0, err
+	}
+	if err := rows.Close(); err != nil {
+		return 0, err
+	}
+
+	purged := 0
+	for _, id := range idsToDelete {
+		res, delErr := tx.ExecContext(ctx, `
+			DELETE FROM durable_records WHERE namespace = ? AND id = ?
+		`, NamespaceAuthDeviceToken, id)
+		if delErr != nil {
+			return purged, delErr
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			purged += int(n)
+		}
+	}
+	return purged, nil
+}
+
+// SyncAuthCredentialEpoch reconciles the current credential fingerprint against the persisted
+// credential epoch in settings["auth_credential_epoch"].
+//
+// Rules:
+//   - No persisted record & currentFingerprint != "": seed {fingerprint: fp, epoch: fp} for
+//     seamless upgrades from v1.0.32 while purging any stale tokens whose CredentialHash != fp.
+//   - No persisted record & currentFingerprint == "": no-op when no legacy auth state exists;
+//     otherwise mint a random epoch with fingerprint "" and purge all historical device tokens.
+//   - Persisted record matches currentFingerprint: reuse stored.Epoch without touching tokens.
+//   - Persisted record differs from currentFingerprint (password/username change, rollback to
+//     prior credentials, disabling auth, or re-enabling auth) or is corrupted: atomically mint a
+//     fresh non-deterministic random epoch ("ep-" + 16 random bytes hex), persist it, and
+//     physically purge all auth_device_token rows that do not belong to the new epoch.
+func (s *Store) SyncAuthCredentialEpoch(ctx context.Context, currentFingerprint string) (epoch string, rotated bool, purged int, err error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	currentFingerprint = strings.TrimSpace(currentFingerprint)
+
+	// Fast read-only path avoids acquiring a write transaction on normal restarts.
+	if rec, ok, gErr := s.GetSetting(ctx, NamespaceAuthCredentialEpoch); gErr != nil {
+		return "", false, 0, gErr
+	} else if ok {
+		if stored, valid := parseAuthCredentialEpochPayload(rec.BodyJSON); valid && constantTimeEqual(stored.Fingerprint, currentFingerprint) {
+			return stored.Epoch, false, 0, nil
+		}
+	} else if currentFingerprint == "" {
+		hasLegacy, lErr := s.hasLegacyAuthState(ctx)
+		if lErr != nil {
+			return "", false, 0, lErr
+		}
+		if !hasLegacy {
+			return "", false, 0, nil
+		}
+	}
+
+	nowMS := time.Now().UTC().UnixMilli()
+	err = s.WithTx(ctx, func(tx *sql.Tx) error {
+		var existingJSON string
+		qErr := tx.QueryRowContext(ctx, `
+			SELECT body_json FROM settings WHERE namespace = ?
+		`, NamespaceAuthCredentialEpoch).Scan(&existingJSON)
+
+		switch {
+		case errors.Is(qErr, sql.ErrNoRows):
+			if currentFingerprint == "" {
+				hasLegacy, lErr := hasLegacyAuthStateTx(ctx, tx)
+				if lErr != nil {
+					return lErr
+				}
+				if !hasLegacy {
+					return nil
+				}
+				newEpoch, rErr := generateCredentialEpoch()
+				if rErr != nil {
+					return rErr
+				}
+				if wErr := upsertAuthCredentialEpochTx(ctx, tx, authCredentialEpochPayload{
+					Fingerprint: "",
+					Epoch:       newEpoch,
+				}, nowMS); wErr != nil {
+					return wErr
+				}
+				n, pErr := purgeMismatchedDeviceTokensTx(ctx, tx, newEpoch)
+				if pErr != nil {
+					return pErr
+				}
+				epoch = newEpoch
+				rotated = true
+				purged = n
+				return nil
+			}
+			if wErr := upsertAuthCredentialEpochTx(ctx, tx, authCredentialEpochPayload{
+				Fingerprint: currentFingerprint,
+				Epoch:       currentFingerprint,
+			}, nowMS); wErr != nil {
+				return wErr
+			}
+			n, pErr := purgeMismatchedDeviceTokensTx(ctx, tx, currentFingerprint)
+			if pErr != nil {
+				return pErr
+			}
+			epoch = currentFingerprint
+			rotated = false
+			purged = n
+			return nil
+
+		case qErr != nil:
+			return qErr
+
+		default:
+			stored, valid := parseAuthCredentialEpochPayload(existingJSON)
+			if valid && constantTimeEqual(stored.Fingerprint, currentFingerprint) {
+				epoch = stored.Epoch
+				rotated = false
+				purged = 0
+				return nil
+			}
+			newEpoch, rErr := generateCredentialEpoch()
+			if rErr != nil {
+				return rErr
+			}
+			for newEpoch == stored.Epoch || (currentFingerprint != "" && newEpoch == currentFingerprint) {
+				newEpoch, rErr = generateCredentialEpoch()
+				if rErr != nil {
+					return rErr
+				}
+			}
+			if wErr := upsertAuthCredentialEpochTx(ctx, tx, authCredentialEpochPayload{
+				Fingerprint: currentFingerprint,
+				Epoch:       newEpoch,
+			}, nowMS); wErr != nil {
+				return wErr
+			}
+			n, pErr := purgeMismatchedDeviceTokensTx(ctx, tx, newEpoch)
+			if pErr != nil {
+				return pErr
+			}
+			epoch = newEpoch
+			rotated = true
+			purged = n
+			return nil
+		}
+	})
+	return epoch, rotated, purged, err
 }

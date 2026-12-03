@@ -104,9 +104,21 @@ func NewServer(deps Dependencies) (*Server, error) {
 	} else if tokenStore != nil {
 		deps.Sessions.SetStoreIfNil(tokenStore)
 	}
-	if deps.AuthEnabled {
-		if fp := auth.ComputeCredentialFingerprint(deps.AuthUserDigest, deps.AuthPassDigest); fp != "" {
-			deps.Sessions.SetCredentialFingerprint(fp)
+	if deps.Sessions.CredentialEpoch() == "" {
+		var fp string
+		if deps.AuthEnabled {
+			fp = auth.ComputeCredentialFingerprint(deps.AuthUserDigest, deps.AuthPassDigest)
+		}
+		if deps.Store != nil {
+			epoch, _, _, err := deps.Store.SyncAuthCredentialEpoch(context.Background(), fp)
+			if err != nil {
+				return nil, fmt.Errorf("sync auth credential epoch: %w", err)
+			}
+			if epoch != "" {
+				deps.Sessions.SetCredentialEpoch(epoch)
+			}
+		} else if fp != "" {
+			deps.Sessions.SetCredentialEpoch(fp)
 		}
 	}
 	if deps.RateLimiter == nil {

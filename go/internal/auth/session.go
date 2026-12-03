@@ -77,15 +77,15 @@ type sessionEntry struct {
 // SessionManager tracks active web sessions in memory and manages persistent device tokens
 // plus HMAC-SHA256 media tokens with an optional durable store.
 type SessionManager struct {
-	mu              sync.RWMutex
-	sessions        map[string]sessionEntry
-	sessionsByID    map[string]string
-	deviceTokens    map[string]model.DeviceToken
-	store           DeviceTokenStore
-	credFingerprint string
-	mediaSecret     []byte
-	mediaUsers      []string
-	now             func() time.Time
+	mu           sync.RWMutex
+	sessions     map[string]sessionEntry
+	sessionsByID map[string]string
+	deviceTokens map[string]model.DeviceToken
+	store        DeviceTokenStore
+	credEpoch    string
+	mediaSecret  []byte
+	mediaUsers   []string
+	now          func() time.Time
 }
 
 func NewSessionManager() *SessionManager {
@@ -114,27 +114,37 @@ func NewSessionManagerWithStore(st DeviceTokenStore) *SessionManager {
 	}
 }
 
-// SetCredentialFingerprint binds this SessionManager to the current admin credential epoch.
-// Changing the username or password changes the fingerprint, immediately invalidating old
-// device tokens and media tokens.
-func (m *SessionManager) SetCredentialFingerprint(fp string) {
+// SetCredentialEpoch binds this SessionManager to the current persisted credential epoch.
+// Changing the epoch immediately invalidates old device tokens and media tokens, even if
+// admin credentials are later rolled back to an earlier username/password.
+func (m *SessionManager) SetCredentialEpoch(epoch string) {
 	if m == nil {
 		return
 	}
 	m.mu.Lock()
-	m.credFingerprint = strings.TrimSpace(fp)
+	m.credEpoch = strings.TrimSpace(epoch)
 	m.mu.Unlock()
 }
 
-// CredentialFingerprint returns the configured credential epoch hash (empty if unbound).
-func (m *SessionManager) CredentialFingerprint() string {
+// CredentialEpoch returns the configured credential epoch identifier (empty if unbound).
+func (m *SessionManager) CredentialEpoch() string {
 	if m == nil {
 		return ""
 	}
 	m.mu.RLock()
-	fp := m.credFingerprint
+	epoch := m.credEpoch
 	m.mu.RUnlock()
-	return fp
+	return epoch
+}
+
+// SetCredentialFingerprint is a backward-compatible alias for SetCredentialEpoch.
+func (m *SessionManager) SetCredentialFingerprint(fp string) {
+	m.SetCredentialEpoch(fp)
+}
+
+// CredentialFingerprint is a backward-compatible alias for CredentialEpoch.
+func (m *SessionManager) CredentialFingerprint() string {
+	return m.CredentialEpoch()
 }
 
 // SetClock overrides the clock used for token issuance and expiry checks (nil restores time.Now).
@@ -316,13 +326,13 @@ func (m *SessionManager) CreateDeviceToken(ctx context.Context, userID, deviceNa
 	now := m.currentTime().UTC().Unix()
 	m.mu.RLock()
 	st := m.store
-	credFP := m.credFingerprint
+	credEpoch := m.credEpoch
 	m.mu.RUnlock()
 
 	rec := model.DeviceToken{
 		ID:             hex.EncodeToString(idBytes[:]),
 		TokenHash:      hashTokenHex(rawToken),
-		CredentialHash: credFP,
+		CredentialHash: credEpoch,
 		UserID:         strings.TrimSpace(userID),
 		DeviceName:     normalizeDeviceName(deviceName),
 		CreatedAt:      now,
@@ -343,7 +353,7 @@ func (m *SessionManager) CreateDeviceToken(ctx context.Context, userID, deviceNa
 	return rawToken, rec, nil
 }
 
-func credentialFingerprintMatches(expected, actual string) bool {
+func credentialEpochMatches(expected, actual string) bool {
 	if expected == "" {
 		return true
 	}
@@ -365,7 +375,7 @@ func (m *SessionManager) ValidateBearerToken(ctx context.Context, rawToken strin
 
 	m.mu.RLock()
 	st := m.store
-	credFP := m.credFingerprint
+	credEpoch := m.credEpoch
 	m.mu.RUnlock()
 
 	if st != nil {
@@ -377,7 +387,7 @@ func (m *SessionManager) ValidateBearerToken(ctx context.Context, rawToken strin
 			_, _ = st.DeleteDeviceToken(ctx, rec.ID)
 			return model.DeviceToken{}, false, nil
 		}
-		if !credentialFingerprintMatches(credFP, rec.CredentialHash) {
+		if !credentialEpochMatches(credEpoch, rec.CredentialHash) {
 			return model.DeviceToken{}, false, nil
 		}
 		if now > rec.LastUsedAt {
@@ -396,7 +406,7 @@ func (m *SessionManager) ValidateBearerToken(ctx context.Context, rawToken strin
 				delete(m.deviceTokens, id)
 				return model.DeviceToken{}, false, nil
 			}
-			if !credentialFingerprintMatches(credFP, rec.CredentialHash) {
+			if !credentialEpochMatches(credEpoch, rec.CredentialHash) {
 				return model.DeviceToken{}, false, nil
 			}
 			if now > rec.LastUsedAt {

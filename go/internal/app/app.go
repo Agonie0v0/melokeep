@@ -469,9 +469,22 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 	authEnabled := strings.TrimSpace(cfg.AuthUser) != "" && strings.TrimSpace(cfg.AuthPass) != ""
 	userDigest := digestCred(cfg.AuthUser)
 	passDigest := digestCred(cfg.AuthPass)
-	sessions := auth.NewSessionManagerWithStore(a.Store)
+	var currentCredFP string
 	if authEnabled {
-		sessions.SetCredentialFingerprint(auth.ComputeCredentialFingerprint(userDigest, passDigest))
+		currentCredFP = auth.ComputeCredentialFingerprint(userDigest, passDigest)
+	}
+	credEpoch, rotated, purged, err := a.Store.SyncAuthCredentialEpoch(ctx, currentCredFP)
+	if err != nil {
+		return nil, fmt.Errorf("sync auth credential epoch: %w", err)
+	}
+	if rotated && a.Logs != nil {
+		a.Logs.Push("info", fmt.Sprintf("检测到认证凭据配置变更，已轮换凭据版本并清理 %d 条历史设备令牌", purged), "system", "")
+	} else if purged > 0 && a.Logs != nil {
+		a.Logs.Push("info", fmt.Sprintf("启动时已清理 %d 条失效的历史设备令牌", purged), "system", "")
+	}
+	sessions := auth.NewSessionManagerWithStore(a.Store)
+	if credEpoch != "" {
+		sessions.SetCredentialEpoch(credEpoch)
 	}
 	srv, err := httpapi.NewServer(httpapi.Dependencies{
 		Store:           a.Store,
