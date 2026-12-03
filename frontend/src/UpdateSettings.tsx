@@ -13,10 +13,10 @@ import {
 import { AIMarkdown } from "./AIMarkdown";
 import { Modal } from "./components";
 import {
-  ApiError,
   applySystemUpdate,
   fetchSystemHealth,
   fetchSystemUpdateStatus,
+  isDowntimeStatusError,
   isServerRestartRecovered,
   saveSystemUpdateSettings,
   type RestartRecoveryBaseline,
@@ -153,6 +153,8 @@ export function UpdateSettings({
   const sawDowntimeBeforeWaitRef = useRef(false);
   const currentBuildRef = useRef(info?.current);
   currentBuildRef.current = info?.current;
+  const onCheckRef = useRef(onCheck);
+  onCheckRef.current = onCheck;
   const [tokenInput, setTokenInput] = useState("");
   const [showToken, setShowToken] = useState(false);
   const [tokenBusy, setTokenBusy] = useState<"save" | "clear" | null>(null);
@@ -200,7 +202,7 @@ export function UpdateSettings({
 
   useEffect(() => {
     if (healthPhase !== "idle") return;
-    if (restartBaselineRef.current?.bootId) return;
+    if (restartBaselineRef.current?.hasHealthBaseline) return;
     let cancelled = false;
     void fetchSystemHealth().then((health) => {
       if (cancelled || !health) return;
@@ -216,6 +218,7 @@ export function UpdateSettings({
           currentBuildRef.current?.short_commit ||
           restartBaselineRef.current?.commit ||
           "",
+        hasHealthBaseline: true,
       };
     });
     return () => {
@@ -240,6 +243,7 @@ export function UpdateSettings({
             version: health.version || currentBuildRef.current?.version || "",
             commit:
               health.commit || currentBuildRef.current?.short_commit || "",
+            hasHealthBaseline: true,
           };
         } else {
           sawDowntimeBeforeWaitRef.current = true;
@@ -247,6 +251,7 @@ export function UpdateSettings({
             bootId: "",
             version: currentBuildRef.current?.version || "",
             commit: currentBuildRef.current?.short_commit || "",
+            hasHealthBaseline: false,
           };
         }
         setHealthPhase("waiting_restart");
@@ -264,16 +269,26 @@ export function UpdateSettings({
           if (next.stage === "restarting" && restartBaselineRef.current) {
             setHealthPhase("waiting_restart");
           } else if (next.stage === "up_to_date") {
-            void onCheck(true);
+            void onCheckRef.current(true);
           }
         })
         .catch((err: unknown) => {
-          if (!cancelled) {
-            if (!(err instanceof ApiError)) {
-              sawDowntimeBeforeWaitRef.current = true;
-            }
+          if (cancelled) return;
+          if (isDowntimeStatusError(err)) {
+            sawDowntimeBeforeWaitRef.current = true;
             setHealthPhase("waiting_restart");
+            return;
           }
+          const detail =
+            err instanceof Error && err.message
+              ? err.message
+              : "查询系统更新状态失败";
+          setActionError(detail);
+          setSelfUpdate((prev) =>
+            prev
+              ? { ...prev, in_progress: false, stage: "failed", error: detail }
+              : null,
+          );
         });
     }, 1000);
     return () => {
@@ -285,7 +300,6 @@ export function UpdateSettings({
     selfState.isRunning,
     selfState.isRestarting,
     healthPhase,
-    onCheck,
   ]);
 
   useEffect(() => {
@@ -303,6 +317,7 @@ export function UpdateSettings({
         restartBaselineRef.current?.commit ||
         currentBuildRef.current?.short_commit ||
         "",
+      hasHealthBaseline: Boolean(restartBaselineRef.current?.hasHealthBaseline),
     };
     const recoveryState: RestartRecoveryState = {
       sawDowntime: sawDowntimeBeforeWaitRef.current,
@@ -314,11 +329,6 @@ export function UpdateSettings({
       if (cancelled) return;
       if (isServerRestartRecovered(baseline, health, recoveryState)) {
         setHealthPhase("ready_reloading");
-        await onCheck(true).catch(() => {});
-        if (cancelled) return;
-        timer = window.setTimeout(() => {
-          window.location.reload();
-        }, 900);
         return;
       }
       if (Date.now() - startedAt >= 120_000) {
@@ -338,7 +348,28 @@ export function UpdateSettings({
       cancelled = true;
       if (timer !== undefined) window.clearTimeout(timer);
     };
-  }, [healthPhase, onCheck]);
+  }, [healthPhase]);
+
+  useEffect(() => {
+    if (healthPhase !== "ready_reloading") return;
+    let cancelled = false;
+    let timer: number | undefined;
+
+    void onCheckRef
+      .current(true)
+      .catch(() => {})
+      .finally(() => {
+        if (cancelled) return;
+        timer = window.setTimeout(() => {
+          window.location.reload();
+        }, 900);
+      });
+
+    return () => {
+      cancelled = true;
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
+  }, [healthPhase]);
 
   const current = info?.current;
   const issue = error || info?.error || "";
@@ -384,19 +415,22 @@ export function UpdateSettings({
     try {
       sawDowntimeBeforeWaitRef.current = false;
       const baselineHealth = await fetchSystemHealth();
+      const prevBaseline = restartBaselineRef.current;
       restartBaselineRef.current = {
-        bootId:
-          baselineHealth?.boot_id || restartBaselineRef.current?.bootId || "",
+        bootId: baselineHealth?.boot_id || prevBaseline?.bootId || "",
         version:
           baselineHealth?.version ||
           currentBuildRef.current?.version ||
-          restartBaselineRef.current?.version ||
+          prevBaseline?.version ||
           "",
         commit:
           baselineHealth?.commit ||
           currentBuildRef.current?.short_commit ||
-          restartBaselineRef.current?.commit ||
+          prevBaseline?.commit ||
           "",
+        hasHealthBaseline: Boolean(
+          baselineHealth || prevBaseline?.hasHealthBaseline,
+        ),
       };
       const next = await applySystemUpdate();
       setSelfUpdate(next);

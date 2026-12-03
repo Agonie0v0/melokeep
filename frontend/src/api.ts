@@ -240,10 +240,19 @@ export interface RestartRecoveryBaseline {
   bootId?: string;
   version?: string;
   commit?: string;
+  hasHealthBaseline?: boolean;
 }
 
 export interface RestartRecoveryState {
   sawDowntime: boolean;
+  observedBootId?: string;
+}
+
+export function isDowntimeStatusError(err: unknown): boolean {
+  if (err instanceof ApiError) {
+    return err.status >= 500;
+  }
+  return true;
 }
 
 function hasHealthBuildChanged(
@@ -282,11 +291,32 @@ export function isServerRestartRecovered(
     return state.sawDowntime || hasHealthBuildChanged(baseline, health);
   }
 
-  if (nextBootId) {
-    return true;
+  if (baseline?.hasHealthBaseline) {
+    if (nextBootId) {
+      return true;
+    }
+    if (hasHealthBuildChanged(baseline, health)) {
+      return true;
+    }
+    return state.sawDowntime;
   }
+
   if (hasHealthBuildChanged(baseline, health)) {
     return true;
+  }
+  const observedBootId = (state.observedBootId || "").trim();
+  if (nextBootId) {
+    if (observedBootId) {
+      return nextBootId !== observedBootId;
+    }
+    if (state.sawDowntime) {
+      return true;
+    }
+    state.observedBootId = nextBootId;
+    return false;
+  }
+  if (observedBootId) {
+    return state.sawDowntime;
   }
   return state.sawDowntime;
 }
