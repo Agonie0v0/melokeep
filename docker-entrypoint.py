@@ -1,4 +1,5 @@
 """Prepare bind-mounted storage, then run MeloKeep as the configured UID/GID."""
+import errno
 import os
 from pathlib import Path
 import stat
@@ -25,25 +26,69 @@ def runtime_ids():
     return uid, gid
 
 
+def safe_chmod(path, target_mode, *, is_dir=False):
+    path = Path(path)
+    if path.is_symlink():
+        return
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return
+    if stat.S_ISLNK(info.st_mode):
+        return
+    if is_dir and not stat.S_ISDIR(info.st_mode):
+        return
+    if not is_dir and not stat.S_ISREG(info.st_mode):
+        return
+    if hasattr(os, 'chmod') and os.chmod in getattr(os, 'supports_follow_symlinks', set()):
+        os.chmod(path, target_mode, follow_symlinks=False)
+        return
+    if hasattr(os, 'O_NOFOLLOW') and hasattr(os, 'fchmod'):
+        flags = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, 'O_CLOEXEC', 0)
+        if is_dir and hasattr(os, 'O_DIRECTORY'):
+            flags |= os.O_DIRECTORY
+        try:
+            fd = os.open(path, flags)
+        except OSError as error:
+            if error.errno in (errno.ELOOP, errno.ENOTDIR, errno.ENOENT):
+                return
+            raise
+        try:
+            fd_info = os.fstat(fd)
+            if stat.S_ISLNK(fd_info.st_mode):
+                return
+            if is_dir and not stat.S_ISDIR(fd_info.st_mode):
+                return
+            if not is_dir and not stat.S_ISREG(fd_info.st_mode):
+                return
+            os.fchmod(fd, target_mode)
+        finally:
+            os.close(fd)
+        return
+    if path.is_symlink() or stat.S_ISLNK(path.lstat().st_mode):
+        return
+    os.chmod(path, target_mode)
+
+
 def repair_owner(path, uid, gid):
+    path = Path(path)
+    if path.is_symlink():
+        return
     info = path.lstat()
     if stat.S_ISLNK(info.st_mode):
+        return
+    is_dir = stat.S_ISDIR(info.st_mode)
+    is_reg = stat.S_ISREG(info.st_mode)
+    if not (is_dir or is_reg):
         return
     if (info.st_uid, info.st_gid) != (uid, gid):
         os.chown(path, uid, gid, follow_symlinks=False)
     # Changing ownership alone does not restore write/search bits on restrictive
     # NAS mounts. Repair only owner permissions, keeping group/other bits intact.
-    required = 0o700 if stat.S_ISDIR(info.st_mode) else 0o600
+    required = 0o700 if is_dir else 0o600
     mode = stat.S_IMODE(info.st_mode)
     if mode & required != required:
-        if hasattr(os, 'chmod'):
-            try:
-                os.chmod(path, mode | required, follow_symlinks=False)
-            except (NotImplementedError, TypeError):
-                if not path.is_symlink():
-                    path.chmod(mode | required)
-        else:
-            path.chmod(mode | required)
+        safe_chmod(path, mode | required, is_dir=is_dir)
 
 
 def check_writable(directory):
@@ -85,7 +130,9 @@ def main():
                 if not item.is_symlink() and item.is_file():
                     repair_owner(item, uid, gid)
             repair_owner(private, uid, gid)
-            private.chmod(0o700)
+            if private.is_symlink():
+                raise SystemExit(f'{private} 不能是符号链接，请使用数据目录内的真实文件夹。')
+            safe_chmod(private, 0o700, is_dir=True)
             if (uid, gid) != (0, 0):
                 groups = []
                 allow_self_update = os.environ.get('MELOKEEP_ALLOW_DOCKER_SELF_UPDATE', '1').strip().lower()

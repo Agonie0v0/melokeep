@@ -162,13 +162,16 @@ function Show-LanUrls {
 }
 
 function Start-Backend {
+    if ([string]::IsNullOrWhiteSpace($env:MELOKEEP_CORS_ORIGINS)) {
+        $env:MELOKEEP_CORS_ORIGINS = 'http://127.0.0.1:5173,http://localhost:5173'
+    }
     $backendArgs = @(
         '--host', $ListenHost,
         '--port', "$Port",
         '--data-dir', $resolvedDataDir,
         '--music-root', $resolvedMusicRoot
     )
-    Write-Host "[dev] 启动后端: http://${ListenHost}:${Port}" -ForegroundColor Green
+    Write-Host "[dev] 启动后端: http://${ListenHost}:${Port} (CORS=${env:MELOKEEP_CORS_ORIGINS})" -ForegroundColor Green
     Show-LanUrls
     return Start-Process -FilePath $exePath -ArgumentList $backendArgs -WorkingDirectory $repoRoot -NoNewWindow -PassThru
 }

@@ -110,6 +110,7 @@ func runServe(args []string, environ []string, stdout, stderr io.Writer) int {
 			readOnlyPtr = &v
 		}
 	})
+	environ = app.MergeDotEnv(environ, ".env")
 	cfg := app.LoadConfig(environ, app.ConfigOverrides{
 		Host:      *hostFlag,
 		Port:      *portFlag,
@@ -151,6 +152,7 @@ type migrateOutput struct {
 }
 
 func runMigrate(args []string, environ []string, stdout, stderr io.Writer) int {
+	environ = app.MergeDotEnv(environ, ".env")
 	baseCfg := app.LoadConfig(environ, app.ConfigOverrides{})
 	fs := flag.NewFlagSet("melokeep migrate", flag.ContinueOnError)
 	fs.SetOutput(stderr)

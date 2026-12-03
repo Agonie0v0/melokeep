@@ -23,6 +23,7 @@ type ActorKind string
 const (
 	ActorSystem    ActorKind = "system"
 	ActorWebAdmin  ActorKind = "web_admin"
+	ActorMediaRead ActorKind = "media_read"
 	ActorChannel   ActorKind = "channel"
 	ActorAnonymous ActorKind = "anonymous"
 )
@@ -32,6 +33,8 @@ type Actor struct {
 	Kind          ActorKind
 	UserID        string
 	Channel       string
+	SessionKind   string
+	SessionID     string
 	Permissions   map[Permission]bool
 	Authenticated bool
 	ReadOnlyAI    bool
@@ -73,6 +76,19 @@ func WebAdminActor(userID string) Actor {
 		Authenticated: true,
 		Permissions: map[Permission]bool{
 			PermRead: true, PermLocalWrite: true, PermExternalWrite: true, PermMaintenance: true, PermAdmin: true,
+		},
+	}
+}
+
+// MediaReadActor returns a least-privilege actor granted only PermRead for media streaming endpoints.
+func MediaReadActor(userID string) Actor {
+	return Actor{
+		Kind:          ActorMediaRead,
+		UserID:        userID,
+		Channel:       "media",
+		Authenticated: true,
+		Permissions: map[Permission]bool{
+			PermRead: true,
 		},
 	}
 }

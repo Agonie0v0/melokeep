@@ -36,7 +36,7 @@ LABEL org.opencontainers.image.title="MeloKeep" \
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates ffmpeg libchromaprint-tools curl libssl3 zlib1g libstdc++6 tzdata \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 10001 melokeep && useradd --uid 10001 --gid melokeep --create-home melokeep \
-    && mkdir -p /music /data /app/frontend /app/helpers /licenses && chown -R melokeep:melokeep /music /data /app
+    && mkdir -p /music /data /app/frontend /app/helpers /licenses && chown -R melokeep:melokeep /music /data
 WORKDIR /app
 ENV HOME=/home/melokeep
 RUN pip install --no-cache-dir "mutagen>=1.47,<2" "requests[socks]>=2.32,<3" "python-dotenv>=1,<2"
@@ -48,7 +48,7 @@ COPY LICENSE NOTICE.md /licenses/
 COPY --from=telegram-api /opt/telegram/bin/telegram-bot-api /usr/local/bin/telegram-bot-api
 COPY --from=telegram-api /src/LICENSE_1_0.txt /licenses/LICENSE-telegram-bot-api
 RUN telegram-bot-api --version
-ENV HOME=/data/home TZ=Asia/Shanghai MELOKEEP_CONTAINER=1 MELOKEEP_STATIC_DIR=/app/frontend/dist MELOKEEP_PYTHON=/usr/local/bin/python3 MELOKEEP_PYTHON_BIN=/usr/local/bin/python3
+ENV HOME=/data/home TZ=Asia/Shanghai MELOKEEP_CONTAINER=1 MELOKEEP_HOST=0.0.0.0 MELOKEEP_STATIC_DIR=/app/frontend/dist MELOKEEP_PYTHON=/usr/local/bin/python3 MELOKEEP_PYTHON_BIN=/usr/local/bin/python3
 EXPOSE 8765
 VOLUME ["/music", "/data"]
 ENTRYPOINT ["python", "/app/docker-entrypoint.py"]

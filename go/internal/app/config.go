@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"io/fs"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -21,21 +22,23 @@ const DefaultVersion = "1.0.0-go"
 
 // Config defines all assembly options for running a single MeloKeep instance.
 type Config struct {
-	Host           string
-	Port           int
-	DataDir        string
-	MusicRoots     []string
-	StaticDir      string
-	FrontendFS     fs.FS
-	ReadOnly       bool
-	EngineVersion  string
-	BuildInfo      model.BuildInfoDTO
-	AuthUser       string
-	AuthPass       string
-	CookieSecure   bool
-	TrustedProxies []string
-	ConfigError    string
-	ConfigWarning  string
+	Host                string
+	Port                int
+	DataDir             string
+	MusicRoots          []string
+	StaticDir           string
+	FrontendFS          fs.FS
+	ReadOnly            bool
+	EngineVersion       string
+	BuildInfo           model.BuildInfoDTO
+	AuthUser            string
+	AuthPass            string
+	CookieSecure        bool
+	TrustedProxies      []string
+	CORSOrigins         []string
+	AllowInsecureNoAuth bool
+	ConfigError         string
+	ConfigWarning       string
 
 	PythonPath        string
 	HelperDir         string
@@ -47,6 +50,8 @@ type Config struct {
 	ProviderEndpoints map[string]string
 	WatchTickInterval time.Duration
 	Budgets           config.ResourceBudgets
+
+	nonLoopbackNoAuthOnly bool
 }
 
 // ConfigOverrides supplies explicit CLI flag overrides on top of environment variables.
@@ -86,31 +91,35 @@ func LoadConfig(environ []string, ov ConfigOverrides) Config {
 
 	buildInfo := CurrentBuildInfo()
 	cfg := Config{
-		Host:          firstNonEmpty(ov.Host, env["MELOKEEP_HOST"], env["MELOKEEP_BIND"], "0.0.0.0"),
-		Port:          8765,
-		DataDir:       firstNonEmpty(ov.DataDir, env["MELOKEEP_DATA_DIR"], "data"),
-		StaticDir:     firstNonEmpty(ov.StaticDir, env["MELOKEEP_STATIC_DIR"]),
-		EngineVersion: buildInfo.Version,
-		BuildInfo:     buildInfo,
-		AuthUser:      firstNonEmpty(ov.AuthUser, authUser),
-		AuthPass:      firstNonEmpty(ov.AuthPass, authPass),
-		CookieSecure:  parseBool(env["MELOKEEP_COOKIE_SECURE"]),
-		PythonPath:    firstNonEmpty(env["MELOKEEP_PYTHON"], env["PYTHON_BIN"]),
-		HelperDir:     firstNonEmpty(env["MELOKEEP_HELPER_DIR"]),
-		FFmpegPath:    firstNonEmpty(env["MELOKEEP_FFMPEG"], env["FFMPEG_BIN"]),
-		FFprobePath:   firstNonEmpty(env["MELOKEEP_FFPROBE"], env["FFPROBE_BIN"]),
-		FpcalcPath:    firstNonEmpty(env["MELOKEEP_FPCALC"], env["FPCALC_BIN"]),
-		ReadOnly:      parseBool(env["MELOKEEP_READ_ONLY"]),
-		Budgets:       config.DefaultResourceBudgets(),
+		Host:                firstNonEmpty(ov.Host, env["MELOKEEP_HOST"], env["MELOKEEP_BIND"], "127.0.0.1"),
+		Port:                8765,
+		DataDir:             firstNonEmpty(ov.DataDir, env["MELOKEEP_DATA_DIR"], "data"),
+		StaticDir:           firstNonEmpty(ov.StaticDir, env["MELOKEEP_STATIC_DIR"]),
+		EngineVersion:       buildInfo.Version,
+		BuildInfo:           buildInfo,
+		AuthUser:            firstNonEmpty(ov.AuthUser, authUser),
+		AuthPass:            firstNonEmpty(ov.AuthPass, authPass),
+		CookieSecure:        parseBool(env["MELOKEEP_COOKIE_SECURE"]),
+		AllowInsecureNoAuth: parseBool(env["MELOKEEP_ALLOW_INSECURE_NO_AUTH"]),
+		PythonPath:          firstNonEmpty(env["MELOKEEP_PYTHON"], env["PYTHON_BIN"]),
+		HelperDir:           firstNonEmpty(env["MELOKEEP_HELPER_DIR"]),
+		FFmpegPath:          firstNonEmpty(env["MELOKEEP_FFMPEG"], env["FFMPEG_BIN"]),
+		FFprobePath:         firstNonEmpty(env["MELOKEEP_FFPROBE"], env["FFPROBE_BIN"]),
+		FpcalcPath:          firstNonEmpty(env["MELOKEEP_FPCALC"], env["FPCALC_BIN"]),
+		ReadOnly:            parseBool(env["MELOKEEP_READ_ONLY"]),
+		Budgets:             config.DefaultResourceBudgets(),
 	}
-	if len(cfgErrors) == 0 && ((strings.TrimSpace(cfg.AuthUser) == "") != (strings.TrimSpace(cfg.AuthPass) == "")) {
+	authUserTrim := strings.TrimSpace(cfg.AuthUser)
+	authPassTrim := strings.TrimSpace(cfg.AuthPass)
+	if len(cfgErrors) == 0 && ((authUserTrim == "") != (authPassTrim == "")) {
 		cfgErrors = append(cfgErrors, "MELOKEEP_USER 与 MELOKEEP_PASS 必须同时设置；拒绝以半配置认证启动")
 	}
-	if len(cfgErrors) == 0 {
-		switch strings.TrimSpace(cfg.AuthPass) {
-		case "请改成你自己的密码", "请改成你自己的强密码", "change_me_please":
-			cfg.ConfigWarning = "当前 MELOKEEP_PASS 仍为示例占位符密码，安全性较低，建议尽快修改为你自己的强密码"
-		}
+	if len(cfgErrors) == 0 && authPassTrim != "" && IsPlaceholderPassword(authPassTrim) {
+		cfgErrors = append(cfgErrors, "MELOKEEP_PASS 不能使用示例占位符密码，请设置为至少16位的强密码后再启动")
+	}
+	if len(cfgErrors) == 0 && authUserTrim == "" && authPassTrim == "" && !IsLoopbackHost(cfg.Host) && !cfg.AllowInsecureNoAuth {
+		cfgErrors = append(cfgErrors, fmt.Sprintf("监听非回环地址 %q 时必须同时设置 MELOKEEP_USER 与 MELOKEEP_PASS；如确认仅在受信任内网运行，可显式设置 MELOKEEP_ALLOW_INSECURE_NO_AUTH=1", cfg.Host))
+		cfg.nonLoopbackNoAuthOnly = true
 	}
 	if len(cfgErrors) > 0 {
 		cfg.ConfigError = strings.Join(cfgErrors, "; ")
@@ -139,6 +148,13 @@ func LoadConfig(environ []string, ov ConfigOverrides) Config {
 		for _, part := range strings.Split(tp, ",") {
 			if p := strings.TrimSpace(part); p != "" {
 				cfg.TrustedProxies = append(cfg.TrustedProxies, p)
+			}
+		}
+	}
+	if co := strings.TrimSpace(env["MELOKEEP_CORS_ORIGINS"]); co != "" {
+		for _, part := range strings.Split(co, ",") {
+			if p := strings.TrimSpace(part); p != "" {
+				cfg.CORSOrigins = append(cfg.CORSOrigins, p)
 			}
 		}
 	}
@@ -371,4 +387,186 @@ func parseBool(v string) bool {
 	default:
 		return false
 	}
+}
+
+// IsPlaceholderPassword reports whether pass matches any publicly shipped placeholder password.
+func IsPlaceholderPassword(pass string) bool {
+	trimmed := strings.TrimSpace(pass)
+	switch trimmed {
+	case "请改成你自己的密码", "请改成你自己的强密码", "请替换为至少16位的随机密码":
+		return true
+	}
+	return strings.EqualFold(trimmed, "change_me_please")
+}
+
+// IsLoopbackHost reports whether host refers to a local loopback interface (localhost, 127.0.0.0/8, ::1).
+func IsLoopbackHost(host string) bool {
+	h := strings.TrimSpace(host)
+	h = strings.TrimPrefix(h, "[")
+	h = strings.TrimSuffix(h, "]")
+	if idx := strings.IndexByte(h, '%'); idx >= 0 {
+		h = h[:idx]
+	}
+	if h == "" {
+		return true
+	}
+	if strings.EqualFold(h, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsLoopback()
+}
+
+const maxDotEnvBytes = 1 << 20
+
+// MergeDotEnv reads a lightweight dotenv file at dotenvPath and appends unset
+// MELOKEEP_* variables to a copy of environ without overriding any existing process variable.
+func MergeDotEnv(environ []string, dotenvPath string) []string {
+	out := make([]string, len(environ))
+	copy(out, environ)
+	if strings.TrimSpace(dotenvPath) == "" {
+		return out
+	}
+	info, err := os.Stat(dotenvPath)
+	if err != nil || info.IsDir() || info.Size() > maxDotEnvBytes {
+		return out
+	}
+	raw, err := os.ReadFile(dotenvPath)
+	if err != nil {
+		return out
+	}
+
+	existing := make(map[string]string, len(environ))
+	for _, kv := range environ {
+		idx := strings.IndexByte(kv, '=')
+		if idx <= 0 {
+			continue
+		}
+		existing[strings.ToUpper(kv[:idx])] = kv[idx+1:]
+	}
+
+	parsed := parseDotEnv(string(raw))
+	for _, kv := range parsed {
+		key := kv.key
+		upper := strings.ToUpper(key)
+		if !strings.HasPrefix(key, "MELOKEEP_") {
+			continue
+		}
+		if _, exists := existing[upper]; exists {
+			continue
+		}
+		// Avoid shadowing host alias already set in process environment.
+		if upper == "MELOKEEP_HOST" && strings.TrimSpace(existing["MELOKEEP_BIND"]) != "" {
+			continue
+		}
+		if upper == "MELOKEEP_BIND" && strings.TrimSpace(existing["MELOKEEP_HOST"]) != "" {
+			continue
+		}
+		// Avoid creating a SECRET vs SECRET_FILE conflict with an explicit process env var.
+		if strings.HasSuffix(upper, "_FILE") {
+			base := strings.TrimSuffix(upper, "_FILE")
+			if strings.TrimSpace(existing[base]) != "" {
+				continue
+			}
+		} else if strings.TrimSpace(existing[upper+"_FILE"]) != "" {
+			continue
+		}
+		existing[upper] = kv.val
+		out = append(out, key+"="+kv.val)
+	}
+	return out
+}
+
+type dotEnvEntry struct {
+	key string
+	val string
+}
+
+func isValidEnvKey(key string) bool {
+	if key == "" {
+		return false
+	}
+	for i := 0; i < len(key); i++ {
+		c := key[i]
+		ok := (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
+func parseDotEnv(content string) []dotEnvEntry {
+	content = strings.TrimPrefix(content, "\ufeff")
+	lines := strings.Split(content, "\n")
+	out := make([]dotEnvEntry, 0, len(lines))
+	for _, rawLine := range lines {
+		line := strings.TrimSpace(strings.TrimSuffix(rawLine, "\r"))
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if strings.HasPrefix(line, "export ") || strings.HasPrefix(line, "export\t") {
+			line = strings.TrimSpace(line[len("export"):])
+		}
+		eq := strings.IndexByte(line, '=')
+		if eq <= 0 {
+			continue
+		}
+		key := strings.TrimSpace(line[:eq])
+		if !isValidEnvKey(key) {
+			continue
+		}
+		rawVal := strings.TrimSpace(line[eq+1:])
+		val := parseDotEnvValue(rawVal)
+		out = append(out, dotEnvEntry{key: key, val: val})
+	}
+	return out
+}
+
+func parseDotEnvValue(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	if raw[0] == '"' {
+		var b strings.Builder
+		for i := 1; i < len(raw); i++ {
+			c := raw[i]
+			if c == '\\' && i+1 < len(raw) {
+				i++
+				switch raw[i] {
+				case 'n':
+					b.WriteByte('\n')
+				case 'r':
+					b.WriteByte('\r')
+				case 't':
+					b.WriteByte('\t')
+				case '"':
+					b.WriteByte('"')
+				case '\\':
+					b.WriteByte('\\')
+				default:
+					b.WriteByte('\\')
+					b.WriteByte(raw[i])
+				}
+				continue
+			}
+			if c == '"' {
+				return b.String()
+			}
+			b.WriteByte(c)
+		}
+		return b.String()
+	}
+	if raw[0] == '\'' {
+		if end := strings.IndexByte(raw[1:], '\''); end >= 0 {
+			return raw[1 : 1+end]
+		}
+		return raw[1:]
+	}
+	for i := 0; i < len(raw); i++ {
+		if raw[i] == '#' && i > 0 && (raw[i-1] == ' ' || raw[i-1] == '\t') {
+			return strings.TrimSpace(raw[:i])
+		}
+	}
+	return strings.TrimSpace(raw)
 }

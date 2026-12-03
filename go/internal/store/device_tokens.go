@@ -19,36 +19,39 @@ import (
 const NamespaceAuthDeviceToken = "auth_device_token"
 
 type storedDeviceToken struct {
-	ID         string `json:"id"`
-	TokenHash  string `json:"token_hash"`
-	UserID     string `json:"user_id"`
-	DeviceName string `json:"device_name"`
-	CreatedAt  int64  `json:"created_at"`
-	LastUsedAt int64  `json:"last_used_at"`
-	ExpiresAt  int64  `json:"expires_at"`
+	ID             string `json:"id"`
+	TokenHash      string `json:"token_hash"`
+	CredentialHash string `json:"credential_hash,omitempty"`
+	UserID         string `json:"user_id"`
+	DeviceName     string `json:"device_name"`
+	CreatedAt      int64  `json:"created_at"`
+	LastUsedAt     int64  `json:"last_used_at"`
+	ExpiresAt      int64  `json:"expires_at"`
 }
 
 func (r storedDeviceToken) toModel() model.DeviceToken {
 	return model.DeviceToken{
-		ID:         r.ID,
-		TokenHash:  r.TokenHash,
-		UserID:     r.UserID,
-		DeviceName: r.DeviceName,
-		CreatedAt:  r.CreatedAt,
-		LastUsedAt: r.LastUsedAt,
-		ExpiresAt:  r.ExpiresAt,
+		ID:             r.ID,
+		TokenHash:      r.TokenHash,
+		CredentialHash: r.CredentialHash,
+		UserID:         r.UserID,
+		DeviceName:     r.DeviceName,
+		CreatedAt:      r.CreatedAt,
+		LastUsedAt:     r.LastUsedAt,
+		ExpiresAt:      r.ExpiresAt,
 	}
 }
 
 func storedDeviceTokenFromModel(rec model.DeviceToken) storedDeviceToken {
 	return storedDeviceToken{
-		ID:         rec.ID,
-		TokenHash:  rec.TokenHash,
-		UserID:     rec.UserID,
-		DeviceName: rec.DeviceName,
-		CreatedAt:  rec.CreatedAt,
-		LastUsedAt: rec.LastUsedAt,
-		ExpiresAt:  rec.ExpiresAt,
+		ID:             rec.ID,
+		TokenHash:      rec.TokenHash,
+		CredentialHash: rec.CredentialHash,
+		UserID:         rec.UserID,
+		DeviceName:     rec.DeviceName,
+		CreatedAt:      rec.CreatedAt,
+		LastUsedAt:     rec.LastUsedAt,
+		ExpiresAt:      rec.ExpiresAt,
 	}
 }
 

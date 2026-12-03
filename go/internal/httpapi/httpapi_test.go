@@ -219,11 +219,34 @@ func TestHealthMetaAuthCSRFTrustedProxyAndJSON422(t *testing.T) {
 		d.TrustedProxies = []string{"10.0.0.1"}
 	})
 
-	// Health & auth status unauthenticated.
+	// Health & auth status unauthenticated; health must return a stable per-server boot_id.
 	rec := httptest.NewRecorder()
 	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/health", nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("health status = %d", rec.Code)
+	}
+	var health1 map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &health1); err != nil {
+		t.Fatalf("decode /api/health: %v", err)
+	}
+	bootID1, _ := health1["boot_id"].(string)
+	if len(bootID1) < 16 {
+		t.Fatalf("expected non-empty random boot_id in /api/health, got %q", bootID1)
+	}
+	rec2 := httptest.NewRecorder()
+	srv.ServeHTTP(rec2, httptest.NewRequest(http.MethodGet, "/api/health", nil))
+	var health2 map[string]any
+	_ = json.Unmarshal(rec2.Body.Bytes(), &health2)
+	if health2["boot_id"] != bootID1 {
+		t.Fatalf("expected stable boot_id on same Server, got %v vs %q", health2["boot_id"], bootID1)
+	}
+	srvOther, _, _ := newTestServer(t, nil)
+	recOther := httptest.NewRecorder()
+	srvOther.ServeHTTP(recOther, httptest.NewRequest(http.MethodGet, "/api/health", nil))
+	var healthOther map[string]any
+	_ = json.Unmarshal(recOther.Body.Bytes(), &healthOther)
+	if bootOther, _ := healthOther["boot_id"].(string); bootOther == "" || bootOther == bootID1 {
+		t.Fatalf("expected distinct boot_id across server instances, got %q vs %q", bootOther, bootID1)
 	}
 
 	rec = httptest.NewRecorder()

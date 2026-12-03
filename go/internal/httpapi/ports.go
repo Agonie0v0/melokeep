@@ -185,6 +185,7 @@ type Dependencies struct {
 	AuthPassDigest [32]byte
 	CookieSecure   bool
 	TrustedProxies []string
+	CORSOrigins    []string
 
 	InitialSnapshot config.Snapshot
 	Budgets         config.ResourceBudgets

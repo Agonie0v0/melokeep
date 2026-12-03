@@ -88,6 +88,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"backend":      "melokeep",
 		"engine":       "melokeep-native",
 		"version":      bi.Version,
+		"boot_id":      s.bootID,
 		"sources":      count,
 		"in_container": bi.InContainer,
 	}
@@ -148,11 +149,11 @@ func (s *Server) handleMeta(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 	authenticated := !s.deps.AuthEnabled
-	var userID string
+	var authedActor auth.Actor
 	if s.deps.AuthEnabled && s.deps.Sessions != nil {
 		if a, err := s.deps.Sessions.ValidateRequest(r); err == nil {
 			authenticated = true
-			userID = a.UserID
+			authedActor = a
 		}
 	}
 	payload := map[string]any{
@@ -160,7 +161,12 @@ func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 		"authenticated": authenticated,
 	}
 	if authenticated && s.deps.AuthEnabled && s.deps.Sessions != nil {
-		mediaTok, mediaExp := s.deps.Sessions.SignMediaToken(userID, auth.DefaultMediaTokenTTL)
+		mediaTok, mediaExp := s.deps.Sessions.SignMediaTokenForSession(
+			authedActor.UserID,
+			authedActor.SessionKind,
+			authedActor.SessionID,
+			auth.DefaultMediaTokenTTL,
+		)
 		payload["media_token"] = mediaTok
 		payload["media_token_expires_at"] = mediaExp
 	}
@@ -248,7 +254,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, "创建设备令牌失败")
 			return
 		}
-		mediaTok, mediaExp := s.deps.Sessions.SignMediaToken(req.Username, auth.DefaultMediaTokenTTL)
+		mediaTok, mediaExp := s.deps.Sessions.SignMediaTokenForSession(req.Username, auth.MediaSessionDevice, rec.ID, auth.DefaultMediaTokenTTL)
 		s.pushLog("info", fmt.Sprintf("App 设备登录成功：%s (%s)", rec.DeviceName, ip), "system", "")
 		writeJSON(w, http.StatusOK, map[string]any{
 			"success":                true,
@@ -293,7 +299,11 @@ func (s *Server) handleAuthMediaToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	actor := actorFromRequest(r)
-	tok, exp := s.deps.Sessions.SignMediaToken(actor.UserID, auth.DefaultMediaTokenTTL)
+	if s.deps.AuthEnabled && (!actor.Authenticated || !actor.Has(auth.PermAdmin)) {
+		writeError(w, http.StatusForbidden, "无权签发媒体令牌")
+		return
+	}
+	tok, exp := s.deps.Sessions.SignMediaTokenForSession(actor.UserID, actor.SessionKind, actor.SessionID, auth.DefaultMediaTokenTTL)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"media_token": tok,
 		"expires_at":  exp,
@@ -306,17 +316,21 @@ func (s *Server) handleAuthDevices(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	actor := actorFromRequest(r)
-	userFilter := ""
-	if s.deps.AuthEnabled {
-		userFilter = actor.UserID
+	if s.deps.AuthEnabled && (!actor.Authenticated || !actor.Has(auth.PermAdmin)) {
+		writeError(w, http.StatusForbidden, "无权查看设备令牌列表")
+		return
 	}
-	records, err := s.deps.Sessions.ListDeviceTokens(r.Context(), userFilter)
+	// Single-admin model: list all non-expired device records so residual devices from
+	// a previous MELOKEEP_USER remain visible and cleanable after credential rotation.
+	records, err := s.deps.Sessions.ListDeviceTokens(r.Context(), "")
 	if err != nil {
 		writeDomainError(w, err)
 		return
 	}
 	var currentID string
-	if bearer, ok := auth.ExtractBearerToken(r); ok {
+	if actor.SessionKind == auth.MediaSessionDevice && actor.SessionID != "" {
+		currentID = actor.SessionID
+	} else if bearer, ok := auth.ExtractBearerToken(r); ok {
 		if curRec, valid, vErr := s.deps.Sessions.ValidateBearerToken(r.Context(), bearer); vErr == nil && valid {
 			currentID = curRec.ID
 		}
@@ -341,6 +355,11 @@ func (s *Server) handleAuthDeviceDelete(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusServiceUnavailable, "会话服务未初始化")
 		return
 	}
+	actor := actorFromRequest(r)
+	if s.deps.AuthEnabled && (!actor.Authenticated || !actor.Has(auth.PermAdmin)) {
+		writeError(w, http.StatusForbidden, "无权吊销设备令牌")
+		return
+	}
 	ident := strings.TrimSpace(r.PathValue("ident"))
 	if ident == "" {
 		writeError(w, http.StatusBadRequest, "设备 ID 不能为空")
@@ -353,11 +372,6 @@ func (s *Server) handleAuthDeviceDelete(w http.ResponseWriter, r *http.Request) 
 	}
 	if !ok {
 		writeError(w, http.StatusNotFound, "设备令牌不存在")
-		return
-	}
-	actor := actorFromRequest(r)
-	if s.deps.AuthEnabled && actor.UserID != "" && rec.UserID != actor.UserID {
-		writeError(w, http.StatusForbidden, "无权吊销其他用户的设备令牌")
 		return
 	}
 	deleted, err := s.deps.Sessions.DeleteDeviceToken(r.Context(), ident)

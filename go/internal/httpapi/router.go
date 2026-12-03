@@ -3,6 +3,8 @@ package httpapi
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -50,10 +52,12 @@ type legacyTaskEntry struct {
 }
 
 type Server struct {
-	deps           Dependencies
-	mux            *http.ServeMux
-	routes         []RouteDef
-	trustedProxies trustedProxyMatcher
+	deps               Dependencies
+	mux                *http.ServeMux
+	routes             []RouteDef
+	bootID             string
+	trustedProxies     trustedProxyMatcher
+	allowedCORSOrigins map[string]struct{}
 
 	snapshotMu sync.RWMutex
 	snapshot   config.Snapshot
@@ -100,6 +104,11 @@ func NewServer(deps Dependencies) (*Server, error) {
 	} else if tokenStore != nil {
 		deps.Sessions.SetStoreIfNil(tokenStore)
 	}
+	if deps.AuthEnabled {
+		if fp := auth.ComputeCredentialFingerprint(deps.AuthUserDigest, deps.AuthPassDigest); fp != "" {
+			deps.Sessions.SetCredentialFingerprint(fp)
+		}
+	}
 	if deps.RateLimiter == nil {
 		deps.RateLimiter = auth.NewLoginRateLimiter()
 	}
@@ -113,17 +122,27 @@ func NewServer(deps Dependencies) (*Server, error) {
 	}
 
 	s := &Server{
-		deps:           deps,
-		mux:            http.NewServeMux(),
-		trustedProxies: parseTrustedProxies(deps.TrustedProxies),
-		snapshot:       deps.InitialSnapshot,
-		resolveCache:   make(map[string]resolvedCacheEntry),
-		playbackReport: make(map[playbackDedupeKey]time.Time),
-		legacyTasks:    make(map[string]*legacyTaskEntry),
-		appUpdateCache: make(map[string]appUpdateCacheEntry),
+		deps:               deps,
+		mux:                http.NewServeMux(),
+		bootID:             generateBootID(),
+		trustedProxies:     parseTrustedProxies(deps.TrustedProxies),
+		allowedCORSOrigins: parseAllowedCORSOrigins(deps.CORSOrigins),
+		snapshot:           deps.InitialSnapshot,
+		resolveCache:       make(map[string]resolvedCacheEntry),
+		playbackReport:     make(map[playbackDedupeKey]time.Time),
+		legacyTasks:        make(map[string]*legacyTaskEntry),
+		appUpdateCache:     make(map[string]appUpdateCacheEntry),
 	}
 	s.registerRoutes()
 	return s, nil
+}
+
+func generateBootID() string {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err == nil {
+		return hex.EncodeToString(b[:])
+	}
+	return fmt.Sprintf("boot-%d", time.Now().UTC().UnixNano())
 }
 
 func (s *Server) Routes() []RouteDef {

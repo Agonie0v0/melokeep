@@ -13,8 +13,8 @@ services:
       - ./music:/music
       - ./data:/data
     environment:
-      MELOKEEP_USER: admin
-      MELOKEEP_PASS: '请改成你自己的强密码'
+      MELOKEEP_USER: "${MELOKEEP_USER:-admin}"
+      MELOKEEP_PASS: "${MELOKEEP_PASS:?请先通过 .env 或环境变量设置至少16位强密码}"
       # 默认时区为 Asia/Shanghai；如需调整可取消注释并修改：
       # TZ: Asia/Shanghai
       # 默认以 10001:10001 运行；若 NAS 有专用读写用户或需以 root (0:0) 运行，取消注释并填入对应 UID/GID：
