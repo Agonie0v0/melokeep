@@ -321,18 +321,53 @@ export function isServerRestartRecovered(
   return state.sawDowntime;
 }
 
-export async function fetchSystemHealth(): Promise<SystemHealthResponse | null> {
+export interface FetchSystemHealthOptions {
+  timeoutMs?: number;
+  signal?: AbortSignal;
+}
+
+const DEFAULT_HEALTH_TIMEOUT_MS = 5000;
+
+export async function fetchSystemHealth(
+  options?: FetchSystemHealthOptions,
+): Promise<SystemHealthResponse | null> {
+  const rawTimeoutMs = options?.timeoutMs;
+  const timeoutMs =
+    rawTimeoutMs === undefined || !Number.isFinite(rawTimeoutMs)
+      ? DEFAULT_HEALTH_TIMEOUT_MS
+      : rawTimeoutMs;
+  const externalSignal = options?.signal;
+  if (externalSignal?.aborted || timeoutMs <= 0) {
+    return null;
+  }
+
+  const controller = new AbortController();
+  const onExternalAbort = () => {
+    controller.abort();
+  };
+  if (externalSignal) {
+    externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+    if (externalSignal.aborted) {
+      externalSignal.removeEventListener("abort", onExternalAbort);
+      return null;
+    }
+  }
+  const timer = setTimeout(() => {
+    controller.abort();
+  }, timeoutMs);
+
   try {
     const response = await fetch("/api/health", {
       method: "GET",
       cache: "no-store",
       credentials: "same-origin",
       headers: { "X-MeloKeep-Request": "1" },
+      signal: controller.signal,
     });
-    if (!response.ok) return null;
+    if (!response.ok || controller.signal.aborted) return null;
     const data = (await response.json().catch(() => null)) as
       (Partial<SystemHealthResponse> & { ok?: unknown }) | null;
-    if (!data || data.ok !== true) return null;
+    if (controller.signal.aborted || !data || data.ok !== true) return null;
     return {
       ok: true,
       backend: typeof data.backend === "string" ? data.backend : undefined,
@@ -352,11 +387,18 @@ export async function fetchSystemHealth(): Promise<SystemHealthResponse | null> 
     };
   } catch {
     return null;
+  } finally {
+    clearTimeout(timer);
+    if (externalSignal) {
+      externalSignal.removeEventListener("abort", onExternalAbort);
+    }
   }
 }
 
-export async function checkSystemHealth(): Promise<boolean> {
-  const health = await fetchSystemHealth();
+export async function checkSystemHealth(
+  options?: FetchSystemHealthOptions,
+): Promise<boolean> {
+  const health = await fetchSystemHealth(options);
   return health?.ok === true;
 }
 

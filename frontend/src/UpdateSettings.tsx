@@ -204,7 +204,8 @@ export function UpdateSettings({
     if (healthPhase !== "idle") return;
     if (restartBaselineRef.current?.hasHealthBaseline) return;
     let cancelled = false;
-    void fetchSystemHealth().then((health) => {
+    const controller = new AbortController();
+    void fetchSystemHealth({ signal: controller.signal }).then((health) => {
       if (cancelled || !health) return;
       restartBaselineRef.current = {
         bootId: health.boot_id || restartBaselineRef.current?.bootId || "",
@@ -223,6 +224,7 @@ export function UpdateSettings({
     });
     return () => {
       cancelled = true;
+      controller.abort();
     };
   }, [healthPhase]);
 
@@ -235,7 +237,11 @@ export function UpdateSettings({
         return;
       }
       let cancelled = false;
-      void fetchSystemHealth().then((health) => {
+      const controller = new AbortController();
+      void fetchSystemHealth({
+        timeoutMs: 3000,
+        signal: controller.signal,
+      }).then((health) => {
         if (cancelled) return;
         if (health) {
           restartBaselineRef.current = {
@@ -258,6 +264,7 @@ export function UpdateSettings({
       });
       return () => {
         cancelled = true;
+        controller.abort();
       };
     }
     let cancelled = false;
@@ -306,6 +313,7 @@ export function UpdateSettings({
     if (healthPhase !== "waiting_restart") return;
     let cancelled = false;
     let timer: number | undefined;
+    const controller = new AbortController();
     const startedAt = Date.now();
     const baseline: RestartRecoveryBaseline = {
       bootId: restartBaselineRef.current?.bootId || "",
@@ -325,7 +333,16 @@ export function UpdateSettings({
 
     const probe = async () => {
       if (cancelled) return;
-      const health = await fetchSystemHealth();
+      const remainingMs = 120_000 - (Date.now() - startedAt);
+      if (remainingMs <= 0) {
+        setHealthPhase("timeout");
+        return;
+      }
+      const timeoutMs = Math.max(1000, Math.min(5000, remainingMs));
+      const health = await fetchSystemHealth({
+        timeoutMs,
+        signal: controller.signal,
+      });
       if (cancelled) return;
       if (isServerRestartRecovered(baseline, health, recoveryState)) {
         setHealthPhase("ready_reloading");
@@ -346,6 +363,7 @@ export function UpdateSettings({
 
     return () => {
       cancelled = true;
+      controller.abort();
       if (timer !== undefined) window.clearTimeout(timer);
     };
   }, [healthPhase]);
@@ -414,7 +432,7 @@ export function UpdateSettings({
     }
     try {
       sawDowntimeBeforeWaitRef.current = false;
-      const baselineHealth = await fetchSystemHealth();
+      const baselineHealth = await fetchSystemHealth({ timeoutMs: 3000 });
       const prevBaseline = restartBaselineRef.current;
       restartBaselineRef.current = {
         bootId: baselineHealth?.boot_id || prevBaseline?.bootId || "",

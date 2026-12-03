@@ -1522,8 +1522,12 @@ func RunHelper(ctx context.Context, opts HelperOptions) error {
 
 	rollbackName := fmt.Sprintf("%s-rollback-%d", origName, time.Now().Unix())
 	if err := client.RenameContainer(ctx, orig.ID, rollbackName); err != nil {
-		_ = client.StartContainer(ctx, orig.ID)
-		return fmt.Errorf("重命名旧容器为回滚备份失败: %w", err)
+		rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		if startErr := client.StartContainer(rollbackCtx, orig.ID); startErr != nil {
+			return fmt.Errorf("重命名旧容器为回滚备份失败，且回滚恢复旧容器失败（服务可能已停机，启动错误：%v）: %w", startErr, err)
+		}
+		return fmt.Errorf("重命名旧容器为回滚备份失败，已重新启动旧容器: %w", err)
 	}
 
 	createBody := make(map[string]any, len(orig.Config)+3)
@@ -1593,14 +1597,28 @@ func RunHelper(ctx context.Context, opts HelperOptions) error {
 	if runErr != nil {
 		rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer cancel()
+		var rollbackErrs []string
 		if newID != "" {
 			if newStarted {
-				_ = client.StopContainer(rollbackCtx, newID, 10)
+				if stopErr := client.StopContainer(rollbackCtx, newID, 10); stopErr != nil {
+					rollbackErrs = append(rollbackErrs, fmt.Sprintf("停止新容器失败: %v", stopErr))
+				}
 			}
-			_ = client.RemoveContainer(rollbackCtx, newID, true)
+			if rmErr := client.RemoveContainer(rollbackCtx, newID, true); rmErr != nil {
+				rollbackErrs = append(rollbackErrs, fmt.Sprintf("删除新容器失败: %v", rmErr))
+			}
 		}
-		_ = client.RenameContainer(rollbackCtx, orig.ID, origName)
-		_ = client.StartContainer(rollbackCtx, orig.ID)
+		if renameErr := client.RenameContainer(rollbackCtx, orig.ID, origName); renameErr != nil {
+			rollbackErrs = append(rollbackErrs, fmt.Sprintf("恢复旧容器名称 %s 失败: %v", origName, renameErr))
+		}
+		startErr := client.StartContainer(rollbackCtx, orig.ID)
+		if startErr != nil {
+			rollbackErrs = append(rollbackErrs, fmt.Sprintf("启动旧容器失败: %v", startErr))
+			return fmt.Errorf("新容器启动或健康校验失败，且回滚恢复旧容器失败（服务可能已停机，回滚错误：%s）: %w", strings.Join(rollbackErrs, "; "), runErr)
+		}
+		if len(rollbackErrs) > 0 {
+			return fmt.Errorf("新容器启动或健康校验失败，旧容器已重新启动但回滚清理/重命名存在异常（%s）: %w", strings.Join(rollbackErrs, "; "), runErr)
+		}
 		return fmt.Errorf("新容器启动或健康校验失败，已回滚恢复旧容器: %w", runErr)
 	}
 

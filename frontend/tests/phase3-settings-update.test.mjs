@@ -908,3 +908,130 @@ test("isDowntimeStatusError treats network errors and 5xx proxy errors as downti
   assert.equal(isDowntimeStatusError(new ApiError("Not Found", 404)), false);
   assert.equal(isDowntimeStatusError(new ApiError("Conflict", 409)), false);
 });
+
+test("fetchSystemHealth aborts hanging fetch after timeoutMs and returns null", async () => {
+  const originalFetch = globalThis.fetch;
+  let capturedSignal = null;
+  let abortedInFetch = false;
+  try {
+    globalThis.fetch = (_url, init = {}) =>
+      new Promise((_resolve, reject) => {
+        capturedSignal = init.signal ?? null;
+        assert.ok(
+          capturedSignal,
+          "fetchSystemHealth must pass AbortSignal to fetch",
+        );
+        const onAbort = () => {
+          abortedInFetch = true;
+          reject(new DOMException("The operation was aborted.", "AbortError"));
+        };
+        if (capturedSignal.aborted) {
+          onAbort();
+          return;
+        }
+        capturedSignal.addEventListener("abort", onAbort, { once: true });
+      });
+
+    const startedAt = Date.now();
+    const result = await fetchSystemHealth({ timeoutMs: 40 });
+    const elapsedMs = Date.now() - startedAt;
+
+    assert.equal(result, null);
+    assert.equal(abortedInFetch, true);
+    assert.equal(capturedSignal?.aborted, true);
+    assert.ok(
+      elapsedMs < 1000,
+      `expected prompt abort around 40ms, took ${elapsedMs}ms`,
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("fetchSystemHealth respects external AbortSignal and cleans up abort listeners", async () => {
+  const originalFetch = globalThis.fetch;
+  try {
+    // 1. Mid-flight abort via external AbortController aborts well before timeoutMs.
+    let innerSignal = null;
+    let fetchAborted = false;
+    globalThis.fetch = (_url, init = {}) =>
+      new Promise((_resolve, reject) => {
+        innerSignal = init.signal ?? null;
+        innerSignal?.addEventListener(
+          "abort",
+          () => {
+            fetchAborted = true;
+            reject(
+              new DOMException("The operation was aborted.", "AbortError"),
+            );
+          },
+          { once: true },
+        );
+      });
+
+    const external = new AbortController();
+    let removedCount = 0;
+    const origRemove = external.signal.removeEventListener.bind(
+      external.signal,
+    );
+    external.signal.removeEventListener = (...args) => {
+      removedCount += 1;
+      return origRemove(...args);
+    };
+
+    const startedAt = Date.now();
+    setTimeout(() => external.abort(), 25);
+    const abortedResult = await fetchSystemHealth({
+      timeoutMs: 5000,
+      signal: external.signal,
+    });
+    const elapsedMs = Date.now() - startedAt;
+
+    assert.equal(abortedResult, null);
+    assert.equal(fetchAborted, true);
+    assert.equal(innerSignal?.aborted, true);
+    assert.ok(
+      elapsedMs < 1000,
+      `expected external abort around 25ms, took ${elapsedMs}ms`,
+    );
+    assert.equal(removedCount, 1);
+
+    // 2. Pre-aborted external signal returns null immediately without calling fetch.
+    let fetchCalls = 0;
+    globalThis.fetch = async () => {
+      fetchCalls += 1;
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    };
+    const alreadyAborted = new AbortController();
+    alreadyAborted.abort();
+    assert.equal(
+      await fetchSystemHealth({ signal: alreadyAborted.signal }),
+      null,
+    );
+    assert.equal(fetchCalls, 0);
+
+    // 3. Successful fetch cleans up external signal listener and does not leak timer.
+    const liveExternal = new AbortController();
+    let liveRemovedCount = 0;
+    const origLiveRemove = liveExternal.signal.removeEventListener.bind(
+      liveExternal.signal,
+    );
+    liveExternal.signal.removeEventListener = (...args) => {
+      liveRemovedCount += 1;
+      return origLiveRemove(...args);
+    };
+    const okHealth = await fetchSystemHealth({
+      timeoutMs: 5000,
+      signal: liveExternal.signal,
+    });
+    assert.equal(okHealth?.ok, true);
+    assert.equal(liveRemovedCount, 1);
+
+    // 4. Non-positive timeoutMs returns null immediately without issuing fetch.
+    const callsBeforeZero = fetchCalls;
+    assert.equal(await fetchSystemHealth({ timeoutMs: 0 }), null);
+    assert.equal(fetchCalls, callsBeforeZero);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

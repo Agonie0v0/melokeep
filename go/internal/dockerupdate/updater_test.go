@@ -3,6 +3,7 @@ package dockerupdate
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1033,6 +1034,248 @@ func TestRunHelperNetworkSanitizationHealthCheckAndRollback(t *testing.T) {
 		}
 		if stopped {
 			t.Fatalf("old container must not be stopped when TargetImage is unauthorized")
+		}
+	})
+}
+
+func TestRunHelperRollbackErrorReporting(t *testing.T) {
+	ctx := context.Background()
+	targetID := "11223344556677889900aabbccddeeff11223344556677889900aabbccddeeff"
+
+	type rollbackFailureConfig struct {
+		failStopNew       bool
+		failRemoveNew     bool
+		failRollbackName  bool
+		failRollbackStart bool
+	}
+
+	runWithRollbackConfig := func(t *testing.T, cfg rollbackFailureConfig) (error, []string) {
+		t.Helper()
+		var mu sync.Mutex
+		var events []string
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			defer mu.Unlock()
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/containers/"+targetID+"/json":
+				events = append(events, "inspect_old")
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"Id":     targetID,
+					"Name":   "/melokeep",
+					"Config": map[string]any{"Image": "ghcr.io/agonie0v0/melokeep:v1"},
+				})
+			case r.Method == http.MethodPost && r.URL.Path == "/containers/"+targetID+"/stop":
+				events = append(events, "stop_old")
+				w.WriteHeader(http.StatusNoContent)
+			case r.Method == http.MethodPost && r.URL.Path == "/containers/"+targetID+"/rename":
+				if r.URL.Query().Get("name") == "melokeep" {
+					if cfg.failRollbackName {
+						events = append(events, "rollback_rename_fail")
+						w.WriteHeader(http.StatusConflict)
+						_, _ = w.Write([]byte(`{"message":"name melokeep already in use"}`))
+						return
+					}
+					events = append(events, "rollback_rename_old")
+				} else {
+					events = append(events, "rename_to_rollback")
+				}
+				w.WriteHeader(http.StatusNoContent)
+			case r.Method == http.MethodPost && r.URL.Path == "/containers/create":
+				events = append(events, "create_new")
+				w.WriteHeader(http.StatusCreated)
+				_ = json.NewEncoder(w).Encode(map[string]any{"Id": "new-unhealthy-1"})
+			case r.Method == http.MethodPost && r.URL.Path == "/containers/new-unhealthy-1/start":
+				events = append(events, "start_new")
+				w.WriteHeader(http.StatusNoContent)
+			case r.Method == http.MethodGet && r.URL.Path == "/containers/new-unhealthy-1/json":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"Id": "new-unhealthy-1",
+					"State": map[string]any{
+						"Status":  "running",
+						"Running": true,
+						"Health":  map[string]any{"Status": "unhealthy", "FailingStreak": 2},
+					},
+				})
+			case r.Method == http.MethodPost && r.URL.Path == "/containers/new-unhealthy-1/stop":
+				if cfg.failStopNew {
+					events = append(events, "stop_new_fail")
+					w.WriteHeader(http.StatusInternalServerError)
+					_, _ = w.Write([]byte(`{"message":"stop new timeout"}`))
+					return
+				}
+				events = append(events, "stop_new")
+				w.WriteHeader(http.StatusNoContent)
+			case r.Method == http.MethodDelete && r.URL.Path == "/containers/new-unhealthy-1":
+				if cfg.failRemoveNew {
+					events = append(events, "remove_new_fail")
+					w.WriteHeader(http.StatusInternalServerError)
+					_, _ = w.Write([]byte(`{"message":"remove device busy"}`))
+					return
+				}
+				events = append(events, "remove_new")
+				w.WriteHeader(http.StatusNoContent)
+			case r.Method == http.MethodPost && r.URL.Path == "/containers/"+targetID+"/start":
+				if cfg.failRollbackStart {
+					events = append(events, "rollback_start_fail")
+					w.WriteHeader(http.StatusInternalServerError)
+					_, _ = w.Write([]byte(`{"message":"old container start failed"}`))
+					return
+				}
+				events = append(events, "rollback_start_old")
+				w.WriteHeader(http.StatusNoContent)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+
+		err := RunHelper(ctx, HelperOptions{
+			SocketPath:         srv.URL,
+			TargetID:           targetID,
+			TargetImage:        "ghcr.io/agonie0v0/melokeep:v2",
+			HealthWaitTimeout:  200 * time.Millisecond,
+			HealthPollInterval: 5 * time.Millisecond,
+		})
+		return err, events
+	}
+
+	t.Run("clean rollback reports old container restored", func(t *testing.T) {
+		err, events := runWithRollbackConfig(t, rollbackFailureConfig{})
+		if err == nil {
+			t.Fatalf("expected error after unhealthy new container")
+		}
+		if errors.Unwrap(err) == nil {
+			t.Fatalf("expected wrapped runErr, got %v", err)
+		}
+		msg := err.Error()
+		if !strings.Contains(msg, "新容器启动或健康校验失败，已回滚恢复旧容器") {
+			t.Fatalf("expected clean rollback message, got %q", msg)
+		}
+		if !strings.Contains(msg, "unhealthy") {
+			t.Fatalf("expected original unhealthy cause preserved, got %q", msg)
+		}
+		want := []string{
+			"inspect_old", "stop_old", "rename_to_rollback", "create_new",
+			"start_new", "stop_new", "remove_new", "rollback_rename_old", "rollback_start_old",
+		}
+		if !slices.Equal(events, want) {
+			t.Fatalf("unexpected events:\ngot:  %v\nwant: %v", events, want)
+		}
+	})
+
+	t.Run("old container StartContainer failure reports both update and rollback errors without claiming recovery", func(t *testing.T) {
+		err, events := runWithRollbackConfig(t, rollbackFailureConfig{
+			failRollbackStart: true,
+		})
+		if err == nil {
+			t.Fatalf("expected error when rollback StartContainer fails")
+		}
+		if errors.Unwrap(err) == nil {
+			t.Fatalf("expected wrapped runErr, got %v", err)
+		}
+		msg := err.Error()
+		for _, wantSub := range []string{
+			"新容器启动或健康校验失败，且回滚恢复旧容器失败",
+			"服务可能已停机",
+			"old container start failed",
+			"unhealthy",
+		} {
+			if !strings.Contains(msg, wantSub) {
+				t.Fatalf("expected error %q to contain %q", msg, wantSub)
+			}
+		}
+		for _, forbidden := range []string{"已回滚恢复旧容器", "旧容器已重新启动"} {
+			if strings.Contains(msg, forbidden) {
+				t.Fatalf("error %q must NOT falsely claim %q", msg, forbidden)
+			}
+		}
+		want := []string{
+			"inspect_old", "stop_old", "rename_to_rollback", "create_new",
+			"start_new", "stop_new", "remove_new", "rollback_rename_old", "rollback_start_fail",
+		}
+		if !slices.Equal(events, want) {
+			t.Fatalf("unexpected events:\ngot:  %v\nwant: %v", events, want)
+		}
+	})
+
+	t.Run("RemoveContainer and RenameContainer failures still start old container and report anomalies", func(t *testing.T) {
+		err, events := runWithRollbackConfig(t, rollbackFailureConfig{
+			failStopNew:      true,
+			failRemoveNew:    true,
+			failRollbackName: true,
+		})
+		if err == nil {
+			t.Fatalf("expected error when cleanup/rename fail during rollback")
+		}
+		if errors.Unwrap(err) == nil {
+			t.Fatalf("expected wrapped runErr, got %v", err)
+		}
+		msg := err.Error()
+		for _, wantSub := range []string{
+			"旧容器已重新启动但回滚清理/重命名存在异常",
+			"stop new timeout",
+			"remove device busy",
+			"name melokeep already in use",
+			"unhealthy",
+		} {
+			if !strings.Contains(msg, wantSub) {
+				t.Fatalf("expected error %q to contain %q", msg, wantSub)
+			}
+		}
+		for _, forbidden := range []string{"已回滚恢复旧容器", "回滚恢复旧容器失败"} {
+			if strings.Contains(msg, forbidden) {
+				t.Fatalf("error %q must NOT contain %q", msg, forbidden)
+			}
+		}
+		want := []string{
+			"inspect_old", "stop_old", "rename_to_rollback", "create_new",
+			"start_new", "stop_new_fail", "remove_new_fail", "rollback_rename_fail", "rollback_start_old",
+		}
+		if !slices.Equal(events, want) {
+			t.Fatalf("unexpected events:\ngot:  %v\nwant: %v", events, want)
+		}
+	})
+
+	t.Run("rename to rollback failure reports when restarting old container also fails", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/containers/"+targetID+"/json":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"Id":     targetID,
+					"Name":   "/melokeep",
+					"Config": map[string]any{"Image": "ghcr.io/agonie0v0/melokeep:v1"},
+				})
+			case r.Method == http.MethodPost && r.URL.Path == "/containers/"+targetID+"/stop":
+				w.WriteHeader(http.StatusNoContent)
+			case r.Method == http.MethodPost && r.URL.Path == "/containers/"+targetID+"/rename":
+				w.WriteHeader(http.StatusInternalServerError)
+				_, _ = w.Write([]byte(`{"message":"rename locked"}`))
+			case r.Method == http.MethodPost && r.URL.Path == "/containers/"+targetID+"/start":
+				w.WriteHeader(http.StatusInternalServerError)
+				_, _ = w.Write([]byte(`{"message":"restart old denied"}`))
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+
+		err := RunHelper(ctx, HelperOptions{
+			SocketPath:  srv.URL,
+			TargetID:    targetID,
+			TargetImage: "ghcr.io/agonie0v0/melokeep:v2",
+		})
+		if err == nil {
+			t.Fatalf("expected error when rename to rollback and restart both fail")
+		}
+		msg := err.Error()
+		for _, wantSub := range []string{"重命名旧容器为回滚备份失败", "回滚恢复旧容器失败", "restart old denied", "rename locked"} {
+			if !strings.Contains(msg, wantSub) {
+				t.Fatalf("expected error %q to contain %q", msg, wantSub)
+			}
+		}
+		if strings.Contains(msg, "已重新启动旧容器") {
+			t.Fatalf("error %q must NOT claim old container was restarted", msg)
 		}
 	})
 }
