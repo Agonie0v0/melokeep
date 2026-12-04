@@ -70,24 +70,27 @@ type OperationRequest struct {
 	SourcePath       string
 	TargetPath       string
 	BackupDays       int
-	DisableBackup    bool
-	JobID            string
-	ItemID           string
-	ItemOrdinal      *int
-	JobStatus        model.LibraryJobStatus
-	ItemStatus       model.LibraryItemStatus
-	NewMetadata      map[string]string
-	NewTitle         string
-	NewArtist        string
-	NewAlbum         string
-	AllowEmptyMeta   bool
-	NewDurationMS    int64
-	NewLockedFields  []string
-	Editable         bool
-	Outbox           *store.OutboxEnqueueParams
-	Mutator          StageMutator
-	DownloadPublish  *DownloadPublishSpec
-	HookAfterPhase   func(phase string) error
+	// DisableBackup asks for no *retained* backup: a verified backup is still
+	// always made before the source is touched (so the operation itself is
+	// crash-recoverable) and is removed right after a successful commit.
+	DisableBackup   bool
+	JobID           string
+	ItemID          string
+	ItemOrdinal     *int
+	JobStatus       model.LibraryJobStatus
+	ItemStatus      model.LibraryItemStatus
+	NewMetadata     map[string]string
+	NewTitle        string
+	NewArtist       string
+	NewAlbum        string
+	AllowEmptyMeta  bool
+	NewDurationMS   int64
+	NewLockedFields []string
+	Editable        bool
+	Outbox          *store.OutboxEnqueueParams
+	Mutator         StageMutator
+	DownloadPublish *DownloadPublishSpec
+	HookAfterPhase  func(phase string) error
 }
 
 type DownloadPublishSpec struct {
@@ -252,14 +255,8 @@ func (c *Coordinator) executeEditOrMove(ctx context.Context, req OperationReques
 	}
 
 	opID := model.NewUUID()
-	skipBackupCopy := req.DisableBackup && !samePath
-	transientBackup := req.DisableBackup && samePath
+	transientBackup := req.DisableBackup
 	backupDir, backupAudio, backupAudioRef := c.resolveBackupTarget(srcVal.Root, opID, srcVal.Name)
-	if skipBackupCopy {
-		backupDir = ""
-		backupAudio = ""
-		backupAudioRef = "{}"
-	}
 	stageAudio := filepath.Join(filepath.Dir(dstVal.AbsPath), ".melokeep-stage-"+opID+filepath.Ext(dstVal.AbsPath))
 
 	srcHash, _, err := HashFileSHA256(srcVal.AbsPath)
@@ -303,12 +300,7 @@ func (c *Coordinator) executeEditOrMove(ctx context.Context, req OperationReques
 				return OperationResult{}, model.NewError(model.ErrConflict, http.StatusConflict, "目标附属文件已存在，请重新预览")
 			}
 		}
-		var bComp, bCompRef string
-		if skipBackupCopy {
-			bCompRef = "{}"
-		} else {
-			_, bComp, bCompRef = c.resolveBackupTarget(srcVal.Root, opID, filepath.Base(compPath))
-		}
+		_, bComp, bCompRef := c.resolveBackupTarget(srcVal.Root, opID, filepath.Base(compPath))
 		sComp := filepath.Join(filepath.Dir(dstComp), ".melokeep-stage-"+opID+"-"+fmt.Sprintf("%d", i+1)+ext)
 		role := "sidecar_cover"
 		if strings.EqualFold(ext, ".lrc") {
@@ -365,28 +357,26 @@ func (c *Coordinator) executeEditOrMove(ctx context.Context, req OperationReques
 		return OperationResult{}, err
 	}
 
-	if !skipBackupCopy {
-		if bHash, _, err := CopyFileDurable(srcVal.AbsPath, backupAudio); err != nil || bHash != srcHash {
+	if bHash, _, err := CopyFileDurable(srcVal.AbsPath, backupAudio); err != nil || bHash != srcHash {
+		_ = os.RemoveAll(backupDir)
+		_ = c.store.SetFileOperationState(ctx, opID, "rolled_back", errJSON("backup failed"))
+		if err != nil {
+			return OperationResult{}, err
+		}
+		return OperationResult{}, model.NewError(model.ErrInternal, http.StatusInternalServerError, "备份校验失败，已保留原文件")
+	}
+	for _, cp := range compPlans {
+		if bHash, _, err := CopyFileDurable(cp.srcPath, cp.backupPath); err != nil || bHash != cp.beforeHash {
 			_ = os.RemoveAll(backupDir)
-			_ = c.store.SetFileOperationState(ctx, opID, "rolled_back", errJSON("backup failed"))
+			_ = c.store.SetFileOperationState(ctx, opID, "rolled_back", errJSON("companion backup failed"))
 			if err != nil {
 				return OperationResult{}, err
 			}
-			return OperationResult{}, model.NewError(model.ErrInternal, http.StatusInternalServerError, "备份校验失败，已保留原文件")
+			return OperationResult{}, model.NewError(model.ErrInternal, http.StatusInternalServerError, "附属文件备份校验失败，已保留原文件")
 		}
-		for _, cp := range compPlans {
-			if bHash, _, err := CopyFileDurable(cp.srcPath, cp.backupPath); err != nil || bHash != cp.beforeHash {
-				_ = os.RemoveAll(backupDir)
-				_ = c.store.SetFileOperationState(ctx, opID, "rolled_back", errJSON("companion backup failed"))
-				if err != nil {
-					return OperationResult{}, err
-				}
-				return OperationResult{}, model.NewError(model.ErrInternal, http.StatusInternalServerError, "附属文件备份校验失败，已保留原文件")
-			}
-		}
-		if err := callHook(req.HookAfterPhase, "backed_up"); err != nil {
-			return OperationResult{}, err
-		}
+	}
+	if err := callHook(req.HookAfterPhase, "backed_up"); err != nil {
+		return OperationResult{}, err
 	}
 
 	defer func() {
@@ -659,6 +649,12 @@ func (c *Coordinator) executeEditOrMove(ctx context.Context, req OperationReques
 	}
 	if transientBackup && backupDir != "" {
 		_ = os.RemoveAll(backupDir)
+		if c.HistoryDir() == "" {
+			// Keep the "no retained backup" promise artifact-free: drop the
+			// legacy in-root history container too when it is now empty
+			// (os.Remove is a no-op for a non-empty directory).
+			_ = os.Remove(filepath.Join(srcVal.Root.CanonicalPath, ".melokeep-history"))
+		}
 	}
 	if len(warnings) == 0 {
 		_ = c.store.SetFileOperationState(ctx, opID, "cleaned", "{}")
