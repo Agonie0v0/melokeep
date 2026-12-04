@@ -866,3 +866,83 @@ func TestCheckDirWritableAndNearestAncestor(t *testing.T) {
 		assertPermErr("WriteFileDurable(0o500)", writeErr, roDir)
 	}
 }
+
+func TestCoordinatorDeleteBackupRevisionAndRestore(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	rootDir := filepath.Join(tmp, "music")
+	historyDir := filepath.Join(tmp, "data", "go", "history")
+	if err := os.MkdirAll(rootDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	st := openTestStore(t)
+	root := registerTestRoot(t, st, rootDir)
+	coord := NewCoordinator(st, NewAssetLockManager(2*time.Second), []Root{root})
+	coord.SetHistoryDir(historyDir)
+
+	srcPath := filepath.Join(root.CanonicalPath, "Inbox", "gone.flac")
+	lrcPath := filepath.Join(root.CanonicalPath, "Inbox", "gone.lrc")
+	if err := os.MkdirAll(filepath.Dir(srcPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(srcPath, []byte("DELETE_ME_AUDIO"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(lrcPath, []byte("[00:01.00]gone"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	asset, err := st.UpsertAsset(ctx, store.AssetRecord{
+		RootID: root.ID, RelPath: "Inbox/gone.flac", PathKey: ComputePathKey(root.CaseMode, "Inbox/gone.flac"),
+		Folder: "Inbox", Name: "gone.flac", Status: "active", Editable: true, Size: 15, Title: "Gone",
+	}, 0, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Stale revision must be rejected and the file left untouched.
+	if _, err := coord.Execute(ctx, OperationRequest{
+		Kind: "delete", AssetID: asset.ID, ExpectedRevision: asset.Revision + 9, SourcePath: srcPath,
+	}); err == nil {
+		t.Fatalf("expected revision conflict on delete")
+	} else if de, ok := model.AsDomainError(err); !ok || de.Code != model.ErrConflict {
+		t.Fatalf("expected ErrConflict on stale revision delete, got %v", err)
+	}
+	if _, err := os.Lstat(srcPath); err != nil {
+		t.Fatalf("file must survive rejected delete: %v", err)
+	}
+
+	res, err := coord.Execute(ctx, OperationRequest{
+		Kind: "delete", AssetID: asset.ID, ExpectedRevision: asset.Revision, SourcePath: srcPath,
+	})
+	if err != nil {
+		t.Fatalf("delete failed: %v", err)
+	}
+	for _, p := range []string{srcPath, lrcPath} {
+		if _, err := os.Lstat(p); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("expected %s removed after delete", p)
+		}
+	}
+	// Verified backups of audio + sidecar must exist in the history dir.
+	for _, name := range []string{"gone.flac", "gone.lrc"} {
+		if _, err := os.Stat(filepath.Join(historyDir, res.OperationID, name)); err != nil {
+			t.Fatalf("expected delete backup %s in history: %v", name, err)
+		}
+	}
+	if got, ok, _ := st.GetAsset(ctx, asset.ID); !ok || got.Status != "deleted" {
+		t.Fatalf("expected asset soft-deleted, got %+v ok=%v", got, ok)
+	}
+
+	// Restore brings back file + sidecar with original bytes and reactivates the asset.
+	if _, err := coord.Restore(ctx, res.OperationID); err != nil {
+		t.Fatalf("restore of delete failed: %v", err)
+	}
+	if got, _ := os.ReadFile(srcPath); string(got) != "DELETE_ME_AUDIO" {
+		t.Fatalf("restored audio mismatch: %q", string(got))
+	}
+	if got, _ := os.ReadFile(lrcPath); string(got) != "[00:01.00]gone" {
+		t.Fatalf("restored sidecar mismatch: %q", string(got))
+	}
+	if got, ok, _ := st.GetAsset(ctx, asset.ID); !ok || got.Status != "active" || got.RelPath != "Inbox/gone.flac" {
+		t.Fatalf("expected asset reactivated at original path, got %+v ok=%v", got, ok)
+	}
+}
