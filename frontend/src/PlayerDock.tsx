@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 import { Button, Cover } from "./components";
 import {
+  PlaybackBufferStatus,
   PlaybackRateControl,
   PlaybackTimeline,
   SyncedLyrics,
@@ -248,13 +249,16 @@ export function PlayerDock({
                   <div className="dock-title-row">
                     <strong>{activeTrack.title}</strong>
                   </div>
-                  <span>
-                    {isStandby
-                      ? `${activeTrack.artist} · 待播 ${playlistCount} 首`
-                      : playbackLabel && playbackLabel !== "尚未播放"
-                        ? `${activeTrack.artist} · ${playbackLabel}`
-                        : `${activeTrack.artist} · ${activeTrack.album || "未知专辑"}`}
-                  </span>
+                  <div className="dock-subline">
+                    <span className="dock-subline-text">
+                      {isStandby
+                        ? `${activeTrack.artist} · 待播 ${playlistCount} 首`
+                        : playbackLabel && playbackLabel !== "尚未播放"
+                          ? `${activeTrack.artist} · ${playbackLabel}`
+                          : `${activeTrack.artist} · ${activeTrack.album || "未知专辑"}`}
+                    </span>
+                    {!isStandby && <PlaybackBufferStatus compact />}
+                  </div>
                 </div>
               </button>
               {current && isWideDock && (

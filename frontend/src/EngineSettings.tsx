@@ -1,7 +1,21 @@
-import { useEffect, useMemo, useState } from "react";
-import { Check, Search } from "lucide-react";
+import { useEffect, useMemo, useState, type CSSProperties } from "react";
+import { Check, Gauge, Search } from "lucide-react";
 import { api } from "./api";
 import { PluginSettings } from "./PluginSettings";
+import {
+  DEFAULT_PRELOAD_MODE,
+  DEFAULT_PRELOAD_PERCENT,
+  DEFAULT_PRELOAD_SIZE_MB,
+  PRELOAD_PERCENT_MAX,
+  PRELOAD_PERCENT_MIN,
+  PRELOAD_SIZE_MB_MAX,
+  PRELOAD_SIZE_MB_MIN,
+  sanitizePreloadMode,
+  sanitizePreloadPercent,
+  sanitizePreloadSizeMb,
+  type LocalPlayerState,
+  type PreloadMode,
+} from "./preferences";
 import {
   SOURCE_FILTER_ALL,
   SOURCE_FILTER_SELECTED,
@@ -29,12 +43,281 @@ interface EngineConfig {
   cookies: Record<string, string | JsonObject>;
 }
 
+const PRELOAD_MODE_OPTIONS: ReadonlyArray<{
+  id: PreloadMode;
+  title: string;
+  badge?: string;
+  desc: string;
+}> = [
+  {
+    id: "auto",
+    title: "自动",
+    badge: "推荐",
+    desc: "上限 25 MB，兼顾秒播与省流",
+  },
+  {
+    id: "fixed_mb",
+    title: "固定大小 MB",
+    desc: "按固定兆字节预拉下一首",
+  },
+  {
+    id: "percent",
+    title: "曲目百分比",
+    desc: "按曲目大小比例预拉下一首",
+  },
+  {
+    id: "metadata",
+    title: "仅元数据省流",
+    desc: "不后台预拉下一首音频",
+  },
+];
+
+const PRELOAD_SIZE_MB_PRESETS = [5, 10, 20, 50, 100] as const;
+const PRELOAD_PERCENT_PRESETS = [15, 30, 50, 100] as const;
+
+function PreloadBudgetControl({
+  inputId,
+  label,
+  sliderAriaLabel,
+  numberAriaLabel,
+  presetGroupLabel,
+  unit,
+  min,
+  max,
+  value,
+  presets,
+  sanitize,
+  onCommit,
+}: {
+  inputId: string;
+  label: string;
+  sliderAriaLabel: string;
+  numberAriaLabel: string;
+  presetGroupLabel: string;
+  unit: string;
+  min: number;
+  max: number;
+  value: number;
+  presets: readonly number[];
+  sanitize: (raw: unknown) => number;
+  onCommit: (next: number, debounceMs: number) => void;
+}) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const rangePct = ((value - min) / (max - min)) * 100;
+  const displayUnitValue = unit === "%" ? `${value}%` : `${value} ${unit}`;
+
+  return (
+    <div className="preload-budget-panel">
+      <div className="preload-budget-head">
+        <label htmlFor={inputId}>{label}</label>
+        <strong>{displayUnitValue}</strong>
+      </div>
+      <div className="preload-budget-controls">
+        <input
+          type="range"
+          aria-label={sliderAriaLabel}
+          min={min}
+          max={max}
+          step={1}
+          value={value}
+          style={{ "--progress": `${rangePct}%` } as CSSProperties}
+          onChange={(e) => {
+            setDraft(null);
+            onCommit(sanitize(e.target.value), 180);
+          }}
+        />
+        <div className="preload-budget-number">
+          <input
+            id={inputId}
+            type="number"
+            aria-label={numberAriaLabel}
+            min={min}
+            max={max}
+            step={1}
+            value={draft ?? String(value)}
+            onChange={(e) => {
+              const raw = e.target.value;
+              setDraft(raw);
+              if (raw.trim() === "") return;
+              const num = Number(raw);
+              if (Number.isFinite(num) && num >= min && num <= max) {
+                onCommit(sanitize(num), 180);
+              }
+            }}
+            onBlur={() => {
+              if (draft === null) return;
+              const committed = draft.trim() === "" ? value : sanitize(draft);
+              setDraft(null);
+              onCommit(committed, 0);
+            }}
+          />
+          <span>{unit}</span>
+        </div>
+      </div>
+      <div
+        className="preload-presets"
+        role="group"
+        aria-label={presetGroupLabel}
+      >
+        {presets.map((preset) => (
+          <button
+            key={preset}
+            type="button"
+            className={`preload-preset-chip ${value === preset ? "active" : ""}`}
+            aria-pressed={value === preset}
+            onClick={() => {
+              setDraft(null);
+              onCommit(preset, 0);
+            }}
+          >
+            {unit === "%" ? `${preset}%` : `${preset} ${unit}`}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function PreloadSettingsSection({
+  preloadMode,
+  preloadSizeMb,
+  preloadPercent,
+  onChangePreloadPrefs,
+}: {
+  preloadMode: PreloadMode;
+  preloadSizeMb: number;
+  preloadPercent: number;
+  onChangePreloadPrefs?: (
+    patch: Partial<
+      Pick<LocalPlayerState, "preloadMode" | "preloadSizeMb" | "preloadPercent">
+    >,
+    options?: { debounceMs?: number },
+  ) => void;
+}) {
+  const cleanMode = sanitizePreloadMode(preloadMode);
+  const cleanSizeMb = sanitizePreloadSizeMb(preloadSizeMb);
+  const cleanPercent = sanitizePreloadPercent(preloadPercent);
+
+  return (
+    <section
+      className="settings-section settings-preload"
+      aria-labelledby="preload-settings-title"
+    >
+      <div className="preload-settings-head">
+        <div>
+          <h2 id="preload-settings-title">
+            <Gauge size={17} aria-hidden="true" />
+            <span>播放器预加载</span>
+            <small>即时生效</small>
+          </h2>
+          <p className="setting-help">
+            当前曲目稳定缓冲后在后台预拉下一首音频，切歌更流畅且绝不重复下载当前正在播放的曲目。
+          </p>
+        </div>
+      </div>
+
+      <div
+        className="preload-mode-grid"
+        role="group"
+        aria-label="播放器预加载模式"
+      >
+        {PRELOAD_MODE_OPTIONS.map((option) => {
+          const active = cleanMode === option.id;
+          return (
+            <button
+              key={option.id}
+              type="button"
+              className={`preload-mode-card ${active ? "active" : ""}`}
+              aria-pressed={active}
+              onClick={() =>
+                onChangePreloadPrefs?.(
+                  { preloadMode: option.id },
+                  { debounceMs: 0 },
+                )
+              }
+            >
+              <div className="preload-mode-card-top">
+                <strong>{option.title}</strong>
+                {option.badge && (
+                  <span className="preload-mode-badge">{option.badge}</span>
+                )}
+              </div>
+              <span>{option.desc}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {cleanMode === "fixed_mb" && (
+        <PreloadBudgetControl
+          inputId="preload-size-mb-input"
+          label="每首下一曲预加载上限"
+          sliderAriaLabel="预加载大小滑块"
+          numberAriaLabel="预加载大小（MB）"
+          presetGroupLabel="常用大小预设"
+          unit="MB"
+          min={PRELOAD_SIZE_MB_MIN}
+          max={PRELOAD_SIZE_MB_MAX}
+          value={cleanSizeMb}
+          presets={PRELOAD_SIZE_MB_PRESETS}
+          sanitize={sanitizePreloadSizeMb}
+          onCommit={(next, debounceMs) =>
+            onChangePreloadPrefs?.({ preloadSizeMb: next }, { debounceMs })
+          }
+        />
+      )}
+
+      {cleanMode === "percent" && (
+        <PreloadBudgetControl
+          inputId="preload-percent-input"
+          label="每首下一曲预加载比例"
+          sliderAriaLabel="预加载百分比滑块"
+          numberAriaLabel="预加载百分比（%）"
+          presetGroupLabel="常用比例预设"
+          unit="%"
+          min={PRELOAD_PERCENT_MIN}
+          max={PRELOAD_PERCENT_MAX}
+          value={cleanPercent}
+          presets={PRELOAD_PERCENT_PRESETS}
+          sanitize={sanitizePreloadPercent}
+          onCommit={(next, debounceMs) =>
+            onChangePreloadPrefs?.({ preloadPercent: next }, { debounceMs })
+          }
+        />
+      )}
+
+      <p className="setting-help preload-mode-note">
+        {cleanMode === "auto"
+          ? "当前曲目超前缓冲 ≥ 15 秒或 ≥ 95% 且播放稳定时，自动后台预拉下一首（上限 25 MB）；完整读取后缓存为本地 Blob 地址以秒播（最多保留 1 首），发生卡顿立即中止让出带宽。"
+          : cleanMode === "fixed_mb"
+            ? `每次最多预拉 ${cleanSizeMb} MB（范围 1–500 MB）；若下一曲整曲小于该上限将完整缓存，切歌时可直接本地秒播。`
+            : cleanMode === "percent"
+              ? `按下一曲实际或估算大小的 ${cleanPercent}% 预拉片段（范围 5%–100%）；设为 100% 时可尽量完整缓存整首音频。`
+              : '省流模式下播放器仅预读取音频时长等基础元数据（preload="metadata"），不会在后台拉取下一首音频。'}
+      </p>
+    </section>
+  );
+}
+
 export function EngineSettings({
   sources,
   saved,
+  preloadMode = DEFAULT_PRELOAD_MODE,
+  preloadSizeMb = DEFAULT_PRELOAD_SIZE_MB,
+  preloadPercent = DEFAULT_PRELOAD_PERCENT,
+  onChangePreloadPrefs,
 }: {
   sources: AvailableSource[];
   saved: () => Promise<void>;
+  preloadMode?: PreloadMode;
+  preloadSizeMb?: number;
+  preloadPercent?: number;
+  onChangePreloadPrefs?: (
+    patch: Partial<
+      Pick<LocalPlayerState, "preloadMode" | "preloadSizeMb" | "preloadPercent">
+    >,
+    options?: { debounceMs?: number },
+  ) => void;
 }) {
   const [config, setConfig] = useState<EngineConfig | null>(null);
   const [error, setError] = useState("");
@@ -167,6 +450,12 @@ export function EngineSettings({
             </button>
           )}
         </section>
+        <PreloadSettingsSection
+          preloadMode={preloadMode}
+          preloadSizeMb={preloadSizeMb}
+          preloadPercent={preloadPercent}
+          onChangePreloadPrefs={onChangePreloadPrefs}
+        />
         <PluginSettings onChanged={saved} />
       </div>
     );
@@ -631,6 +920,12 @@ export function EngineSettings({
           )}
         </div>
       </form>
+      <PreloadSettingsSection
+        preloadMode={preloadMode}
+        preloadSizeMb={preloadSizeMb}
+        preloadPercent={preloadPercent}
+        onChangePreloadPrefs={onChangePreloadPrefs}
+      />
       <PluginSettings onChanged={saved} />
     </div>
   );

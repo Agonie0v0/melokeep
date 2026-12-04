@@ -38,6 +38,7 @@ import {
 } from "./ContinueListeningBar";
 import { type LyricLine } from "./lyrics";
 import {
+  PlaybackBufferStatus,
   PlaybackRateControl,
   PlaybackTimeline,
   SyncedLyrics,
@@ -769,11 +770,16 @@ export function NowPlayingStage({
                       </button>
                     </>
                   )}
+                  <PlaybackBufferStatus
+                    compact
+                    className="np-mobile-buffer-badge"
+                  />
                 </p>
                 {(sourceName || playbackLabel) && (
                   <div className="album-metadata np-tech-tags">
                     {sourceName && <span>{sourceName}</span>}
                     {playbackLabel && <span>{playbackLabel}</span>}
+                    <PlaybackBufferStatus />
                   </div>
                 )}
               </div>

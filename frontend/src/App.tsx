@@ -10,7 +10,9 @@ import { processingLabels } from "./LibrarySettings";
 import { PlaylistLibrary } from "./PlaylistLibrary";
 import { PlayerDock } from "./PlayerDock";
 import { NowPlayingStage, type SleepTimerState } from "./NowPlayingStage";
+import { playbackBuffer } from "./playback-buffer";
 import { playbackClock } from "./playback-clock";
+import { playbackPreloader } from "./playback-preload";
 import { useAppearance } from "./theme";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -97,6 +99,7 @@ import {
   formatFriendlyQuality,
   resolveTrackDisplaySize,
   selectResults,
+  trackSize,
 } from "./results";
 import { parseLrc, clock, type LyricLine } from "./lyrics";
 import {
@@ -206,6 +209,26 @@ type PitchAudioElement = HTMLAudioElement & {
   mozPreservesPitch?: boolean;
   webkitPreservesPitch?: boolean;
 };
+
+const AUDIO_MEDIA_TYPES: Record<string, string> = {
+  flac: "audio/flac",
+  mp3: "audio/mpeg",
+  m4a: "audio/mp4",
+  ogg: "audio/ogg",
+  wav: "audio/wav",
+  opus: "audio/ogg;codecs=opus",
+  aac: "audio/aac",
+  mp4: "audio/mp4",
+};
+
+function canPlayAudioCodec(
+  element: HTMLAudioElement | null,
+  codec: string | null | undefined,
+): boolean {
+  if (!codec) return true;
+  if (!element) return true;
+  return Boolean(element.canPlayType(AUDIO_MEDIA_TYPES[codec] || ""));
+}
 
 function applyAudioPlaybackRate(
   element: HTMLAudioElement | null,
@@ -573,7 +596,12 @@ export function App() {
     [lyricsInactiveOpacity, setLyricsInactiveOpacity] = useState(
       initialPlayer.lyricsInactiveOpacity,
     ),
-    [lyricsAlign, setLyricsAlign] = useState(initialPlayer.lyricsAlign);
+    [lyricsAlign, setLyricsAlign] = useState(initialPlayer.lyricsAlign),
+    [preloadMode, setPreloadMode] = useState(initialPlayer.preloadMode),
+    [preloadSizeMb, setPreloadSizeMb] = useState(initialPlayer.preloadSizeMb),
+    [preloadPercent, setPreloadPercent] = useState(
+      initialPlayer.preloadPercent,
+    );
   const playerPrefsRef = useRef<LocalPlayerState>(initialPlayer);
   const lastLocalPrefAtRef = useRef(0);
   playerPrefsRef.current = {
@@ -588,6 +616,9 @@ export function App() {
     lyricsActiveColor,
     lyricsInactiveOpacity,
     lyricsAlign,
+    preloadMode,
+    preloadSizeMb,
+    preloadPercent,
   };
   useEffect(() => {
     return subscribePreferencesPatch((patch) => {
@@ -652,6 +683,15 @@ export function App() {
       if (patch.lyricsAlign !== undefined) {
         setLyricsAlign(next.lyricsAlign);
       }
+      if (patch.preloadMode !== undefined) {
+        setPreloadMode(next.preloadMode);
+      }
+      if (patch.preloadSizeMb !== undefined) {
+        setPreloadSizeMb(next.preloadSizeMb);
+      }
+      if (patch.preloadPercent !== undefined) {
+        setPreloadPercent(next.preloadPercent);
+      }
       saveLocalPlayerPrefs(next);
       lastLocalPrefAtRef.current = Date.now();
       const defaultDebounce =
@@ -659,7 +699,9 @@ export function App() {
         patch.playbackRate !== undefined ||
         patch.lyricsFontSize !== undefined ||
         patch.lyricsInactiveOpacity !== undefined ||
-        patch.lyricsActiveColor !== undefined
+        patch.lyricsActiveColor !== undefined ||
+        patch.preloadSizeMb !== undefined ||
+        patch.preloadPercent !== undefined
           ? 180
           : 0;
       scheduleSavePreferences(
@@ -722,6 +764,7 @@ export function App() {
       cursor: -1,
     }),
     bufferingRef = useRef(false),
+    activeAudioUrlRef = useRef<string | null>(null),
     historyReportedRef = useRef<string | null>(null),
     nextRef = useRef<() => void>(() => {}),
     draggedQueueIdRef = useRef<string | null>(null),
@@ -950,6 +993,9 @@ export function App() {
           setLyricsActiveColor(nextPlayer.lyricsActiveColor);
           setLyricsInactiveOpacity(nextPlayer.lyricsInactiveOpacity);
           setLyricsAlign(nextPlayer.lyricsAlign);
+          setPreloadMode(nextPlayer.preloadMode);
+          setPreloadSizeMb(nextPlayer.preloadSizeMb);
+          setPreloadPercent(nextPlayer.preloadPercent);
           saveLocalPlayerPrefs(nextPlayer);
         }
         if (
@@ -1042,7 +1088,10 @@ export function App() {
               DEFAULT_PLAYER_PREFS.lyricsActiveColor ||
             curPlayer.lyricsInactiveOpacity !==
               DEFAULT_PLAYER_PREFS.lyricsInactiveOpacity ||
-            curPlayer.lyricsAlign !== DEFAULT_PLAYER_PREFS.lyricsAlign)
+            curPlayer.lyricsAlign !== DEFAULT_PLAYER_PREFS.lyricsAlign ||
+            curPlayer.preloadMode !== DEFAULT_PLAYER_PREFS.preloadMode ||
+            curPlayer.preloadSizeMb !== DEFAULT_PLAYER_PREFS.preloadSizeMb ||
+            curPlayer.preloadPercent !== DEFAULT_PLAYER_PREFS.preloadPercent)
         ) {
           patch.player = toPlayerPreferences(curPlayer);
         }
@@ -1117,6 +1166,7 @@ export function App() {
         seekReportTimerRef.current = null;
       }
       loginRequiredRef.current = true;
+      playbackPreloader.abortInFlight();
       setContinueListening([]);
       setSearching(false);
       setAuthEnabled(true);
@@ -1133,10 +1183,14 @@ export function App() {
         }
       })
       .catch(fail);
+    const stopBufferObserver = playbackBuffer.startObserver();
     return () => {
       window.removeEventListener("melokeep-login", login);
       eventSource.current?.close();
       batchDownloadAbortRef.current?.abort();
+      stopBufferObserver();
+      playbackBuffer.reset();
+      playbackPreloader.destroy();
       if (searchJob.current)
         void api(`/search/jobs/${searchJob.current}`, "DELETE").catch(() => {});
     };
@@ -1857,10 +1911,14 @@ export function App() {
       completedReported: false,
     };
     audio.current?.pause();
+    playbackPreloader.abortInFlight();
+    activeAudioUrlRef.current = null;
     // load() can discard the queued pause event; keep failed preparation in sync.
     setPlaying(false);
     audio.current?.removeAttribute("src");
     audio.current?.load();
+    playbackPreloader.releaseActiveBlob();
+    playbackBuffer.reset();
     currentRef.current = track;
     bufferingRef.current = false;
     setCurrent(track);
@@ -1934,26 +1992,25 @@ export function App() {
         );
       const element = audio.current!;
       stage = "format";
-      const mediaType: { [key: string]: string } = {
-        flac: "audio/flac",
-        mp3: "audio/mpeg",
-        m4a: "audio/mp4",
-        ogg: "audio/ogg",
-        wav: "audio/wav",
-        opus: "audio/ogg;codecs=opus",
-        aac: "audio/aac",
-        mp4: "audio/mp4",
-      };
-      if (
-        prepared.playback.codec &&
-        !element.canPlayType(mediaType[prepared.playback.codec] || "")
-      )
+      if (!canPlayAudioCodec(element, prepared.playback.codec))
         throw new Error(
           prepared.source === "local"
             ? "浏览器不支持该音频格式，可以下载到本机后播放"
             : "浏览器不支持该试听格式，请选择其他音源",
         );
-      element.src = prepared.playback.url;
+      const cached = playbackPreloader.claimCachedBlob(
+        prepared.id,
+        prepared.playback.url,
+      );
+      activeAudioUrlRef.current = prepared.playback.url;
+      playbackBuffer.setActiveAudio({
+        url: prepared.playback.url,
+        isLocalCached: Boolean(cached),
+        bitrateKbps: prepared.playback.bitrate,
+        totalSizeBytes: trackSize(prepared),
+        durationSec: prepared.duration,
+      });
+      element.src = cached ? cached.blobUrl : prepared.playback.url;
       element.load();
       applyAudioPlaybackRate(element, playerPrefsRef.current.playbackRate);
       stage = "play";
@@ -2114,6 +2171,90 @@ export function App() {
     );
   }
   nextRef.current = () => step(1, { auto: true });
+  const preloadRuntimeRef = useRef({
+    playlist,
+    repeat,
+    shuffle,
+    preloadMode,
+    preloadSizeMb,
+    preloadPercent,
+    duration,
+  });
+  preloadRuntimeRef.current = {
+    playlist,
+    repeat,
+    shuffle,
+    preloadMode,
+    preloadSizeMb,
+    preloadPercent,
+    duration,
+  };
+  const evaluateNextTrackPreload = useCallback(() => {
+    const rt = preloadRuntimeRef.current;
+    const activeTrack = currentRef.current;
+    if (!activeTrack || rt.preloadMode === "metadata") {
+      playbackPreloader.abortInFlight();
+      return;
+    }
+    const resolution = resolvePlaybackStep({
+      direction: 1,
+      autoAdvance: true,
+      current: activeTrack,
+      fromQueue: playingFromQueue.current,
+      contextTracks: playbackQueue.current,
+      playlistTracks: rt.playlist,
+      repeat: rt.repeat,
+      shuffle: rt.shuffle,
+      shuffleState: shuffleOrderRef.current,
+    });
+    const isReshuffleWrap = Boolean(
+      rt.shuffle &&
+      resolution?.nextShuffleState?.cursor === 0 &&
+      shuffleOrderRef.current.signature ===
+        playbackSignature(
+          resolution.canonicalList ?? resolution.list,
+          resolution.fromQueue,
+        ) &&
+      shuffleOrderRef.current.cursor >= 0,
+    );
+    const nextTrack =
+      !resolution || isReshuffleWrap
+        ? null
+        : (resolution.list[resolution.index] ?? null);
+    const element = audio.current;
+    const dur =
+      Number.isFinite(element?.duration) && (element?.duration ?? 0) > 0
+        ? element!.duration
+        : activeTrack.duration || rt.duration || 0;
+    playbackPreloader.schedule({
+      preloadMode: rt.preloadMode,
+      preloadSizeMb: rt.preloadSizeMb,
+      preloadPercent: rt.preloadPercent,
+      currentTrack: activeTrack,
+      activeAudioUrl: activeAudioUrlRef.current,
+      nextTrack,
+      bufferState: playbackBuffer.get(),
+      currentTimeSec: element?.currentTime || 0,
+      durationSec: dur,
+      canPlayCodec: (codec) => canPlayAudioCodec(audio.current, codec),
+    });
+  }, []);
+  useEffect(() => {
+    if (preloadMode === "metadata") {
+      playbackPreloader.abortInFlight();
+    } else {
+      evaluateNextTrackPreload();
+    }
+  }, [
+    preloadMode,
+    preloadSizeMb,
+    preloadPercent,
+    current,
+    playlist,
+    shuffle,
+    repeat,
+    evaluateNextTrackPreload,
+  ]);
   async function favorite(track: Track) {
     try {
       const exists = favIds.has(track.id);
@@ -4238,7 +4379,62 @@ export function App() {
     <>
       <audio
         ref={audio}
-        preload="none"
+        preload={preloadMode === "metadata" ? "metadata" : "auto"}
+        onProgress={() => {
+          const element = audio.current;
+          const dur =
+            Number.isFinite(element?.duration) && element!.duration > 0
+              ? element!.duration
+              : currentRef.current?.duration || 0;
+          playbackBuffer.syncFromAudio(element, {
+            event: "progress",
+            durationSec: dur,
+          });
+          evaluateNextTrackPreload();
+        }}
+        onLoadedData={() => {
+          const element = audio.current;
+          const dur =
+            Number.isFinite(element?.duration) && element!.duration > 0
+              ? element!.duration
+              : currentRef.current?.duration || 0;
+          playbackBuffer.syncFromAudio(element, {
+            event: "loadeddata",
+            durationSec: dur,
+          });
+          evaluateNextTrackPreload();
+        }}
+        onCanPlay={() => {
+          const element = audio.current;
+          const dur =
+            Number.isFinite(element?.duration) && element!.duration > 0
+              ? element!.duration
+              : currentRef.current?.duration || 0;
+          playbackBuffer.syncFromAudio(element, {
+            event: "canplay",
+            durationSec: dur,
+          });
+          evaluateNextTrackPreload();
+        }}
+        onSeeked={() => {
+          const element = audio.current;
+          const dur =
+            Number.isFinite(element?.duration) && element!.duration > 0
+              ? element!.duration
+              : currentRef.current?.duration || 0;
+          playbackBuffer.syncFromAudio(element, {
+            event: "seeked",
+            durationSec: dur,
+          });
+          evaluateNextTrackPreload();
+        }}
+        onEmptied={() => {
+          if (!audio.current?.getAttribute("src")) {
+            activeAudioUrlRef.current = null;
+            playbackBuffer.reset();
+            playbackPreloader.releaseActiveBlob();
+          }
+        }}
         onTimeUpdate={() => {
           const element = audio.current;
           const pos = element?.currentTime || 0;
@@ -4247,6 +4443,11 @@ export function App() {
             Number.isFinite(element?.duration) && element!.duration > 0
               ? element!.duration
               : currentRef.current?.duration || 0;
+          playbackBuffer.syncFromAudio(element, {
+            event: "timeupdate",
+            durationSec: dur,
+          });
+          evaluateNextTrackPreload();
           maybeReportListeningHistory(pos, dur);
           maybeReportPlaybackProgress(pos, dur);
         }}
@@ -4283,8 +4484,24 @@ export function App() {
               bufferingRef.current ? "buffer" : "play",
             );
           bufferingRef.current = false;
+          const element = audio.current;
+          const dur =
+            Number.isFinite(element?.duration) && element!.duration > 0
+              ? element!.duration
+              : currentRef.current?.duration || 0;
+          playbackBuffer.syncFromAudio(element, {
+            event: "playing",
+            durationSec: dur,
+          });
+          evaluateNextTrackPreload();
+        }}
+        onWaiting={() => {
+          playbackBuffer.markBuffering(audio.current);
+          playbackPreloader.abortInFlight();
         }}
         onStalled={() => {
+          playbackBuffer.markBuffering(audio.current);
+          playbackPreloader.abortInFlight();
           if (
             currentRef.current &&
             audio.current?.getAttribute("src") &&
@@ -4358,6 +4575,8 @@ export function App() {
         onError={() => {
           if (!audio.current?.getAttribute("src") || !currentRef.current)
             return;
+          playbackPreloader.abortInFlight();
+          playbackBuffer.reset();
           const code = audio.current.error?.code || 0;
           const reason =
             (
@@ -5465,6 +5684,10 @@ export function App() {
               onCheckUpdate={checkSystemUpdate}
               appearance={appearanceCtrl}
               hasUpdate={hasActiveUpdate}
+              preloadMode={preloadMode}
+              preloadSizeMb={preloadSizeMb}
+              preloadPercent={preloadPercent}
+              onChangePreloadPrefs={updatePlayerPrefs}
             />
           )}
           {view === "logs" && <RuntimeLogs active={!loginRequired} />}

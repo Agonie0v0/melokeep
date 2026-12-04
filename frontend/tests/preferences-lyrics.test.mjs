@@ -3,20 +3,33 @@ import assert from "node:assert/strict";
 import {
   DEFAULT_PLAYER_PREFS,
   DEFAULT_PLAYBACK_RATE,
+  DEFAULT_PRELOAD_MODE,
+  DEFAULT_PRELOAD_PERCENT,
+  DEFAULT_PRELOAD_SIZE_MB,
   LARGE_LYRICS_FONT_SIZE,
   LYRICS_ACTIVE_COLOR_PRESETS,
   PLAYBACK_RATE_MAX,
   PLAYBACK_RATE_MIN,
   PLAYBACK_RATE_STEP,
+  PRELOAD_PERCENT_MAX,
+  PRELOAD_PERCENT_MIN,
+  PRELOAD_SIZE_MB_MAX,
+  PRELOAD_SIZE_MB_MIN,
   formatPlaybackRate,
   loadInitialPlayerPrefs,
   normalizePlayerPrefs,
   parsePlayerPreferences,
+  playerPrefsFromDTO,
+  playerPrefsToDTO,
+  sanitizeLocalPlayer,
   sanitizeLyricsActiveColor,
   sanitizeLyricsAlign,
   sanitizeLyricsFontSize,
   sanitizeLyricsInactiveOpacity,
   sanitizePlaybackRate,
+  sanitizePreloadMode,
+  sanitizePreloadPercent,
+  sanitizePreloadSizeMb,
   saveLocalPlayerPrefs,
   toPlayerPreferences,
 } from "../src/preferences.ts";
@@ -28,6 +41,16 @@ test("player preferences defaults and lyric color presets match specification", 
   assert.equal(DEFAULT_PLAYER_PREFS.lyricsAlign, "center");
   assert.equal(DEFAULT_PLAYER_PREFS.playbackRate, 1);
   assert.equal(DEFAULT_PLAYER_PREFS.resumeMinDurationSec, 0);
+  assert.equal(DEFAULT_PLAYER_PREFS.preloadMode, "auto");
+  assert.equal(DEFAULT_PLAYER_PREFS.preloadSizeMb, 20);
+  assert.equal(DEFAULT_PLAYER_PREFS.preloadPercent, 30);
+  assert.equal(DEFAULT_PRELOAD_MODE, "auto");
+  assert.equal(DEFAULT_PRELOAD_SIZE_MB, 20);
+  assert.equal(PRELOAD_SIZE_MB_MIN, 1);
+  assert.equal(PRELOAD_SIZE_MB_MAX, 500);
+  assert.equal(DEFAULT_PRELOAD_PERCENT, 30);
+  assert.equal(PRELOAD_PERCENT_MIN, 5);
+  assert.equal(PRELOAD_PERCENT_MAX, 100);
   assert.equal(DEFAULT_PLAYBACK_RATE, 1);
   assert.equal(PLAYBACK_RATE_MIN, 0.5);
   assert.equal(PLAYBACK_RATE_MAX, 3);
@@ -96,6 +119,9 @@ test("parsePlayerPreferences and toPlayerPreferences handle DTO round-trip and l
     lyricsActiveColor: "#F59E0B",
     lyricsInactiveOpacity: 0.72,
     lyricsAlign: "left",
+    preloadMode: "auto",
+    preloadSizeMb: 20,
+    preloadPercent: 30,
   });
 
   assert.deepEqual(toPlayerPreferences(customized), {
@@ -110,6 +136,9 @@ test("parsePlayerPreferences and toPlayerPreferences handle DTO round-trip and l
     lyrics_active_color: "#F59E0B",
     lyrics_inactive_opacity: 0.72,
     lyrics_align: "left",
+    preload_mode: "auto",
+    preload_size_mb: 20,
+    preload_percent: 30,
   });
 
   const customSpeed = parsePlayerPreferences({
@@ -123,6 +152,9 @@ test("parsePlayerPreferences and toPlayerPreferences handle DTO round-trip and l
     lyrics_active_color: " #F59E0B ",
     lyrics_inactive_opacity: 0.72,
     lyrics_align: "left",
+    preload_mode: "fixed_mb",
+    preload_size_mb: 64,
+    preload_percent: 45,
   });
   assert.deepEqual(customSpeed, {
     volume: 0.5,
@@ -136,6 +168,9 @@ test("parsePlayerPreferences and toPlayerPreferences handle DTO round-trip and l
     lyricsActiveColor: "#F59E0B",
     lyricsInactiveOpacity: 0.72,
     lyricsAlign: "left",
+    preloadMode: "fixed_mb",
+    preloadSizeMb: 64,
+    preloadPercent: 45,
   });
   assert.deepEqual(toPlayerPreferences(customSpeed), {
     volume: 0.5,
@@ -149,6 +184,9 @@ test("parsePlayerPreferences and toPlayerPreferences handle DTO round-trip and l
     lyrics_active_color: "#F59E0B",
     lyrics_inactive_opacity: 0.72,
     lyrics_align: "left",
+    preload_mode: "fixed_mb",
+    preload_size_mb: 64,
+    preload_percent: 45,
   });
 
   // Explicit empty color from server clears previously selected custom color.
@@ -305,4 +343,59 @@ test("resume_min_duration_sec DTO round-trip preserves -1 and clamps out-of-rang
   const clampedHigh = parsePlayerPreferences({ resume_min_duration_sec: 9999 });
   assert.equal(clampedHigh.resumeMinDurationSec, 3600);
   assert.equal(toPlayerPreferences(clampedHigh).resume_min_duration_sec, 3600);
+});
+
+test("preload preference sanitizers and DTO helpers clamp, normalize, and handle legacy payloads", () => {
+  assert.equal(sanitizePreloadMode("AUTO"), "auto");
+  assert.equal(sanitizePreloadMode("  fixed_mb "), "fixed_mb");
+  assert.equal(sanitizePreloadMode("percent"), "percent");
+  assert.equal(sanitizePreloadMode("METADATA"), "metadata");
+  assert.equal(sanitizePreloadMode("invalid", "percent"), "percent");
+  assert.equal(sanitizePreloadMode(123), "auto");
+
+  assert.equal(sanitizePreloadSizeMb(0), 1);
+  assert.equal(sanitizePreloadSizeMb(-50), 1);
+  assert.equal(sanitizePreloadSizeMb(999), 500);
+  assert.equal(sanitizePreloadSizeMb("42.6"), 43);
+  assert.equal(sanitizePreloadSizeMb(""), 20);
+  assert.equal(sanitizePreloadSizeMb("   ", 50), 50);
+  assert.equal(sanitizePreloadSizeMb(true, 30), 30);
+  assert.equal(sanitizePreloadSizeMb(NaN, 35), 35);
+
+  assert.equal(sanitizePreloadPercent(1), 5);
+  assert.equal(sanitizePreloadPercent(150), 100);
+  assert.equal(sanitizePreloadPercent("65.4"), 65);
+  assert.equal(sanitizePreloadPercent(null, 40), 40);
+  assert.equal(sanitizePreloadPercent(false, 40), 40);
+  assert.equal(sanitizePreloadPercent({}, 40), 40);
+
+  const sanitized = sanitizeLocalPlayer({
+    preloadMode: "invalid",
+    preloadSizeMb: 0,
+    preloadPercent: 200,
+  });
+  assert.equal(sanitized.preloadMode, "auto");
+  assert.equal(sanitized.preloadSizeMb, 1);
+  assert.equal(sanitized.preloadPercent, 100);
+
+  const fromDto = playerPrefsFromDTO({
+    preload_mode: "  PERCENT ",
+    preload_size_mb: 800,
+    preload_percent: 2,
+  });
+  assert.equal(fromDto.preloadMode, "percent");
+  assert.equal(fromDto.preloadSizeMb, 500);
+  assert.equal(fromDto.preloadPercent, 5);
+
+  const dto = playerPrefsToDTO(fromDto);
+  assert.equal(dto.preload_mode, "percent");
+  assert.equal(dto.preload_size_mb, 500);
+  assert.equal(dto.preload_percent, 5);
+
+  // Legacy DTO without preload fields cleanly inherits fallback/defaults.
+  const legacyDto = playerPrefsFromDTO({ volume: 0.4 }, fromDto);
+  assert.equal(legacyDto.volume, 0.4);
+  assert.equal(legacyDto.preloadMode, "percent");
+  assert.equal(legacyDto.preloadSizeMb, 500);
+  assert.equal(legacyDto.preloadPercent, 5);
 });
