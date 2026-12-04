@@ -377,6 +377,11 @@ func (c *Coordinator) Restore(ctx context.Context, prevOpID string) (OperationRe
 	if prev.Operation.Kind != "edit" && prev.Operation.Kind != "move" && prev.Operation.Kind != "delete" {
 		return OperationResult{}, model.NewError(model.ErrConflict, http.StatusConflict, "仅支持恢复编辑、移动或删除类型的文件操作")
 	}
+	for _, f := range prev.Files {
+		if f.Role == "folder" {
+			return OperationResult{}, model.NewError(model.ErrConflict, http.StatusConflict, "文件夹删除暂不支持自动恢复，请从历史备份目录手动还原")
+		}
+	}
 	if prev.AssetID != "" {
 		release, err := c.locks.AcquireWrite(ctx, prev.AssetID)
 		if err != nil {

@@ -576,10 +576,12 @@ func (s *Server) handleBatchDeleteLibraryItems(w http.ResponseWriter, r *http.Re
 				failures = append(failures, vp.RelPath+"："+err.Error())
 				continue
 			}
-			rmErr := removeDirRegularFilesOnly(vp.AbsPath)
-			if rmErr != nil {
+			// Folder deletion is recoverable: the tree is first moved into the
+			// operation history area under a recorded file operation (see
+			// files.Coordinator.TrashFolder) instead of being permanently removed.
+			if _, tErr := s.deps.Files.TrashFolder(r.Context(), vp.Root, vp.AbsPath, vp.RelPath); tErr != nil {
 				release()
-				failures = append(failures, vp.RelPath+"："+rmErr.Error())
+				failures = append(failures, vp.RelPath+"："+tErr.Error())
 				continue
 			}
 			if s.deps.Store != nil {
@@ -688,16 +690,6 @@ func (s *Server) handleBatchDeleteLibraryItems(w http.ResponseWriter, r *http.Re
 		"track_ids":       trackIDs,
 		"failed":          failures,
 	})
-}
-
-func removeDirRegularFilesOnly(dir string) error {
-	if err := files.VerifySubtreeNoSymlinks(dir); err != nil {
-		return err
-	}
-	if err := os.RemoveAll(dir); err != nil {
-		return model.WrapError(model.ErrConflict, http.StatusConflict, "删除文件夹失败（可能存在正在占用的文件）", err)
-	}
-	return nil
 }
 
 func cleanTargetFolderOrRoot(folder string) string {
