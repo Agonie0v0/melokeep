@@ -103,7 +103,7 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 		return nil, errors.New("MELOKEEP_USER 与 MELOKEEP_PASS 必须同时设置；拒绝以半配置认证启动")
 	}
 	if authPassTrim != "" && IsPlaceholderPassword(authPassTrim) {
-		return nil, errors.New("MELOKEEP_PASS 不能使用示例占位符密码，请设置为至少16位的强密码后再启动")
+		return nil, errors.New("MELOKEEP_PASS 不能使用示例占位符密码，请改用你自己的强密码（推荐至少16位）后再启动")
 	}
 	if authUserTrim == "" && authPassTrim == "" && !IsLoopbackHost(cfg.Host) && !cfg.AllowInsecureNoAuth && !cfg.AllowTestLoopback {
 		return nil, fmt.Errorf("监听非回环地址 %q 时必须同时设置 MELOKEEP_USER 与 MELOKEEP_PASS；如确认仅在受信任内网运行，可显式设置 MELOKEEP_ALLOW_INSECURE_NO_AUTH=1", cfg.Host)
@@ -144,6 +144,9 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 	}
 	if strings.TrimSpace(cfg.ConfigWarning) != "" {
 		a.Logs.Push("warn", cfg.ConfigWarning, "system", "")
+	} else if warning := WeakPasswordWarning(cfg.AuthPass); warning != "" {
+		// Configs constructed without LoadConfig still get the short-password warning.
+		a.Logs.Push("warn", warning, "system", "")
 	}
 	cleanupOnErr := true
 	defer func() {
