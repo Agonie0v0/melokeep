@@ -727,3 +727,26 @@ func TestCaseSensitiveFolderDeletePreservesSiblingCaseAndAvoidsOverLocking(t *te
 		t.Fatalf("expected sibling rock playback_progress preserved, found=%v err=%v", found, err)
 	}
 }
+
+func TestCrossDeviceRenameError(t *testing.T) {
+	dir := t.TempDir()
+	sub := filepath.Join(dir, "sub")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := crossDeviceRenameError(dir, sub); err != nil {
+		t.Fatalf("same-filesystem rename must be allowed: %v", err)
+	}
+	// Best-effort cross-device probe: /dev/shm is a separate tmpfs on Linux CI;
+	// skip when it is missing or happens to share the device.
+	if st, err := os.Stat("/dev/shm"); err == nil && st.IsDir() {
+		if same, sErr := files.SameVolume(dir, "/dev/shm"); sErr == nil && !same {
+			err := crossDeviceRenameError(dir, "/dev/shm/target")
+			if err == nil {
+				t.Fatalf("expected clear cross-device error")
+			} else if de, ok := model.AsDomainError(err); !ok || de.Code != model.ErrInvalidInput {
+				t.Fatalf("expected ErrInvalidInput for cross-device rename, got %v", err)
+			}
+		}
+	}
+}

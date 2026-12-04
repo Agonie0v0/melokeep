@@ -241,6 +241,20 @@ func (s *Server) handleMakeLibraryFolder(w http.ResponseWriter, r *http.Request)
 	})
 }
 
+// TODO(coordinator): folder rename/move still bypass the files coordinator's
+// planned/prepared/publishing operation state machine (and its crash
+// recovery); integrating them is a larger change. Until then they keep the
+// rename-back-on-DB-failure behaviour, plus this fail-fast cross-filesystem
+// check so users get a clear error instead of a raw EXDEV syscall failure
+// when the target root lives on a different NAS volume.
+func crossDeviceRenameError(srcAbs, dstAbs string) error {
+	same, err := files.SameVolume(srcAbs, dstAbs)
+	if err != nil || same {
+		return nil
+	}
+	return model.NewError(model.ErrInvalidInput, http.StatusBadRequest, "源文件夹与目标文件夹位于不同的文件系统，暂不支持跨卷重命名或移动")
+}
+
 func (s *Server) handleRenameLibraryFolder(w http.ResponseWriter, r *http.Request) {
 	if s.deps.Files == nil {
 		writeDomainError(w, model.NewError(model.ErrUnavailable, http.StatusServiceUnavailable, "文件服务未初始化"))
@@ -289,6 +303,10 @@ func (s *Server) handleRenameLibraryFolder(w http.ResponseWriter, r *http.Reques
 			writeDomainError(w, model.WrapError(model.ErrUnavailable, http.StatusServiceUnavailable, "检查目标目录失败", stErr))
 			return
 		}
+	}
+	if err := crossDeviceRenameError(src.AbsPath, dst.AbsPath); err != nil {
+		writeDomainError(w, err)
+		return
 	}
 	if err := files.VerifySubtreeNoSymlinks(src.AbsPath); err != nil {
 		writeDomainError(w, err)
@@ -462,6 +480,10 @@ func (s *Server) handleMoveLibraryItems(w http.ResponseWriter, r *http.Request) 
 			continue
 		}
 		if err := files.VerifySubtreeNoSymlinks(src.AbsPath); err != nil {
+			failures = append(failures, src.RelPath+"："+err.Error())
+			continue
+		}
+		if err := crossDeviceRenameError(src.AbsPath, dst.AbsPath); err != nil {
 			failures = append(failures, src.RelPath+"："+err.Error())
 			continue
 		}
