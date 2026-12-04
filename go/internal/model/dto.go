@@ -752,6 +752,9 @@ type PlayerPreferencesDTO struct {
 	LyricsInactiveOpacity *float64 `json:"lyrics_inactive_opacity,omitempty"`
 	LyricsAlign           string   `json:"lyrics_align,omitempty"`
 	ResumeMinDurationSec  *int     `json:"resume_min_duration_sec,omitempty"`
+	PreloadMode           string   `json:"preload_mode,omitempty"`
+	PreloadSizeMB         *int     `json:"preload_size_mb,omitempty"`
+	PreloadPercent        *int     `json:"preload_percent,omitempty"`
 }
 
 // PlaybackProgressDTO represents a normalized cross-client playback progress record.

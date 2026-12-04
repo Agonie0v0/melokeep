@@ -1129,6 +1129,19 @@ func isValidHexColor(s string) bool {
 	return true
 }
 
+func assignClampedInt(dst **int, src *int, minVal, maxVal int) {
+	if src == nil {
+		return
+	}
+	v := *src
+	if v < minVal {
+		v = minVal
+	} else if v > maxVal {
+		v = maxVal
+	}
+	*dst = &v
+}
+
 func sanitizeUIPreferencesPatch(dst *model.UIPreferencesDTO, req model.UIPreferencesDTO) {
 	if req.Appearance != nil {
 		if dst.Appearance == nil {
@@ -1261,6 +1274,12 @@ func sanitizeUIPreferencesPatch(dst *model.UIPreferencesDTO, req model.UIPrefere
 			}
 			dst.Player.ResumeMinDurationSec = &v
 		}
+		switch mode := strings.ToLower(strings.TrimSpace(req.Player.PreloadMode)); mode {
+		case "auto", "fixed_mb", "percent", "metadata":
+			dst.Player.PreloadMode = mode
+		}
+		assignClampedInt(&dst.Player.PreloadSizeMB, req.Player.PreloadSizeMB, 1, 500)
+		assignClampedInt(&dst.Player.PreloadPercent, req.Player.PreloadPercent, 5, 100)
 	}
 
 	if req.LibraryTreeWidth != nil {
