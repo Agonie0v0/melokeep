@@ -456,6 +456,16 @@ func transferHTTP(
 	return written, &finalTotal, mime, nil
 }
 
+const (
+	// maxHLSSegments caps the number of media segments in one HLS playlist,
+	// so a hostile/broken playlist cannot hold a download slot (and hammer
+	// a third-party host) with an unbounded segment list.
+	maxHLSSegments = 10000
+	// maxHLSWallClock bounds one whole HLS download (all segment fetches
+	// combined), complementing the per-request transfer timeout.
+	maxHLSWallClock = 2 * time.Hour
+)
+
 // downloadHLS fetches and decrypts an M3U8 HLS stream (supporting master playlists,
 // #EXT-X-MAP, #EXT-X-BYTERANGE, and AES-128-CBC + PKCS7) and remuxes via FFmpeg.
 func downloadHLS(
@@ -473,6 +483,9 @@ func downloadHLS(
 	if err := os.MkdirAll(stageDir, 0o755); err != nil {
 		return "", 0, model.WrapError(model.ErrUnavailable, http.StatusServiceUnavailable, "创建 HLS 临时目录失败", err)
 	}
+	// Bound the whole download, not just individual segment requests.
+	ctx, cancel := context.WithTimeout(ctx, maxHLSWallClock)
+	defer cancel()
 	opts := buildTransferTransportOpts(resolved, rc, 16<<20, timeout)
 	fetchWithOpts := func(rawURL string, byteRange string, reqOpts transport.RequestOptions) ([]byte, error) {
 		req, err := http.NewRequest(http.MethodGet, rawURL, nil)
@@ -560,6 +573,9 @@ func downloadHLS(
 	if len(segs) == 0 {
 		return "", 0, model.NewError(model.ErrInvalidResponse, http.StatusBadGateway, "HLS 列表未包含媒体分片")
 	}
+	if len(segs) > maxHLSSegments {
+		return "", 0, model.NewError(model.ErrInvalidResponse, http.StatusBadGateway, fmt.Sprintf("HLS 分片数量超过上限 (%d)", maxHLSSegments))
+	}
 
 	rawConcat := filepath.Join(stageDir, dlID+".hls.raw")
 	rawFile, err := os.OpenFile(rawConcat, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
@@ -577,6 +593,11 @@ func downloadHLS(
 		if mErr != nil {
 			cleanupRaw()
 			return "", 0, mErr
+		}
+		// Count init/map bytes toward the size budget BEFORE writing them.
+		if maxBytes > 0 && totalWritten+int64(len(mapData)) > maxBytes {
+			cleanupRaw()
+			return "", 0, model.NewError(model.ErrInvalidResponse, http.StatusBadGateway, "HLS 媒体体积超出上限")
 		}
 		if _, wErr := rawFile.Write(mapData); wErr != nil {
 			cleanupRaw()
@@ -625,15 +646,15 @@ func downloadHLS(
 				return "", 0, sErr
 			}
 		}
+		if maxBytes > 0 && totalWritten+int64(len(data)) > maxBytes {
+			cleanupRaw()
+			return "", 0, model.NewError(model.ErrInvalidResponse, http.StatusBadGateway, "HLS 媒体体积超出上限")
+		}
 		if _, wErr := rawFile.Write(data); wErr != nil {
 			cleanupRaw()
 			return "", 0, model.WrapError(model.ErrUnavailable, http.StatusServiceUnavailable, "写入 HLS 分片失败", wErr)
 		}
 		totalWritten += int64(len(data))
-		if maxBytes > 0 && totalWritten > maxBytes {
-			cleanupRaw()
-			return "", 0, model.NewError(model.ErrInvalidResponse, http.StatusBadGateway, "HLS 媒体体积超出上限")
-		}
 		if onProgress != nil {
 			onProgress(totalWritten, nil, fmt.Sprintf("正在下载 HLS 分片 (%d/%d)", i+1, len(segs)))
 		}
