@@ -3,6 +3,8 @@ package httpapi
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -241,6 +243,16 @@ func (s *Server) sessionCookieSecure(r *http.Request) bool {
 		return false
 	}
 	return strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https")
+}
+
+// loginRateLimitKey scopes login rate limiting to (source IP, attempted
+// username) instead of IP alone, so behind a shared NAT/reverse proxy one
+// attacker's failures no longer lock out legitimate logins for a different
+// username from the same IP. The username is hashed so raw usernames are
+// not used as limiter keys.
+func loginRateLimitKey(ip, username string) string {
+	sum := sha256.Sum256([]byte(strings.TrimSpace(username)))
+	return ip + "|u:" + hex.EncodeToString(sum[:8])
 }
 
 func (s *Server) clientIP(r *http.Request) string {
