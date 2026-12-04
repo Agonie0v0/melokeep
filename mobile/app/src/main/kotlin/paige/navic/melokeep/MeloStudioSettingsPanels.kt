@@ -3983,7 +3983,7 @@ internal fun SettingsInterfaceGesturesPanel(
 
 					SettingsToggleRow(
 						title = "进度条波浪摆动",
-						subtitle = "默认静止；开启后仅在波浪/跳动样式真实推进时摆动",
+						subtitle = "默认开启；缓冲或暂停时自动静止，关闭后进度条完全不摆动",
 						checked = preferenceManager.nowPlayingSliderWaveEnabled,
 						onCheckedChange = { preferenceManager.nowPlayingSliderWaveEnabled = it }
 					)
