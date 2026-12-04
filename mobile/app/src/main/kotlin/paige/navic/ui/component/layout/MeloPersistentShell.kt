@@ -711,15 +711,22 @@ private fun MeloDeckProgressBar(
 	modifier: Modifier = Modifier
 ) {
 	val progress by player.progressFlow.collectAsStateWithLifecycle()
+	val bufferedProgress by player.bufferedProgressFlow.collectAsStateWithLifecycle()
 
 	val animatedProgressState = animateFloatAsState(
 		targetValue = if (hasSong) progress.coerceIn(0f, 1f) else 0f,
 		animationSpec = tween(durationMillis = 180),
 		label = "DeckProgress"
 	)
+	val animatedBufferedState = animateFloatAsState(
+		targetValue = if (hasSong) bufferedProgress.coerceIn(0f, 1f) else 0f,
+		animationSpec = tween(durationMillis = 240),
+		label = "DeckBufferedProgress"
+	)
 
 	val trackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
 	val startColor = MaterialTheme.colorScheme.primary
+	val bufferedColor = startColor.copy(alpha = 0.28f)
 	val endColor = MaterialTheme.colorScheme.meloGoldText
 
 	Spacer(
@@ -732,6 +739,13 @@ private fun MeloDeckProgressBar(
 				)
 				onDrawBehind {
 					drawRect(color = trackColor)
+					val bufferedFraction = animatedBufferedState.value
+					if (bufferedFraction > 0f) {
+						drawRect(
+							color = bufferedColor,
+							size = Size(width = size.width * bufferedFraction, height = size.height)
+						)
+					}
 					val fraction = animatedProgressState.value
 					if (fraction > 0f) {
 						drawRect(

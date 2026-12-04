@@ -17,6 +17,7 @@ data class PlayerUiState(
 	val currentCollection: DomainSongCollection? = null,
 	val currentIndex: Int = -1,
 	val isPaused: Boolean = true,
+	val isActuallyPlaying: Boolean = false,
 	val isShuffleEnabled: Boolean = false,
 	val shuffleOrder: List<Int> = emptyList(),
 	val repeatMode: Int = 0,

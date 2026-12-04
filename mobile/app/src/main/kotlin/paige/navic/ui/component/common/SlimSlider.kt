@@ -35,9 +35,17 @@ fun SlimSlider(
 	state: SliderState,
 	onValueChange: (Float) -> Unit,
 	modifier: Modifier = Modifier,
-	enabled: Boolean = true
+	enabled: Boolean = true,
+	bufferedProgress: Float = 0f,
+	onValueChangeFinished: (() -> Unit)? = null,
+	onDraggingChange: ((Boolean) -> Unit)? = null
 ) {
 	var sliderWidth by remember { mutableFloatStateOf(0f) }
+	val clampedBuffered = bufferedProgress.coerceIn(0f, 1f)
+	val clampedProgress = state.coercedValueAsFraction.coerceIn(0f, 1f)
+	val primaryColor = MaterialTheme.colorScheme.primary
+	val bufferedColor = primaryColor.copy(alpha = if (enabled) 0.30f else 0.14f)
+	val activeColor = if (enabled) primaryColor else primaryColor.copy(alpha = 0.38f)
 
 	Box(
 		modifier = modifier
@@ -46,17 +54,39 @@ fun SlimSlider(
 			.onGloballyPositioned { coordinates ->
 				sliderWidth = coordinates.size.width.toFloat()
 			}
-			.pointerInput(sliderWidth) {
+			.pointerInput(sliderWidth, enabled) {
 				detectTapGestures { offset ->
 					if (sliderWidth > 0 && enabled) {
 						val newValue = (offset.x / sliderWidth).coerceIn(0f, 1f)
 						onValueChange(newValue)
+						onValueChangeFinished?.invoke()
 					}
 				}
 			}
-			.pointerInput(sliderWidth) {
-				detectDragGestures { change, _ ->
+			.pointerInput(sliderWidth, enabled) {
+				detectDragGestures(
+					onDragStart = { offset ->
+						if (sliderWidth > 0 && enabled) {
+							onDraggingChange?.invoke(true)
+							val newValue = (offset.x / sliderWidth).coerceIn(0f, 1f)
+							onValueChange(newValue)
+						}
+					},
+					onDragEnd = {
+						onDraggingChange?.invoke(false)
+						if (enabled) {
+							onValueChangeFinished?.invoke()
+						}
+					},
+					onDragCancel = {
+						onDraggingChange?.invoke(false)
+						if (enabled) {
+							onValueChangeFinished?.invoke()
+						}
+					}
+				) { change, _ ->
 					if (sliderWidth > 0 && enabled) {
+						change.consume()
 						val newValue = (change.position.x / sliderWidth).coerceIn(0f, 1f)
 						onValueChange(newValue)
 					}
@@ -71,20 +101,29 @@ fun SlimSlider(
 				.clip(CircleShape)
 				.background(MaterialTheme.colorScheme.secondaryContainer)
 		) {
+			if (clampedBuffered > 0f) {
+				Box(
+					modifier = Modifier
+						.clip(CircleShape)
+						.fillMaxWidth(clampedBuffered)
+						.fillMaxHeight()
+						.background(bufferedColor)
+				)
+			}
 			Box(
 				modifier = Modifier
 					.offset(x = (-6).dp)
 					.size(4.dp)
 					.clip(CircleShape)
-					.background(MaterialTheme.colorScheme.primary)
+					.background(activeColor)
 					.align(Alignment.CenterEnd)
 			)
 			Box(
 				modifier = Modifier
 					.clip(CircleShape)
-					.fillMaxWidth(state.coercedValueAsFraction)
+					.fillMaxWidth(clampedProgress)
 					.fillMaxHeight()
-					.background(MaterialTheme.colorScheme.primary)
+					.background(activeColor)
 			)
 		}
 	}

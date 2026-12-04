@@ -267,6 +267,8 @@
     <string name="option_now_playing_song_info">显示歌曲技术信息</string>
     <string name="option_now_playing_slider_style_slim">简洁</string>
     <string name="option_now_playing_slider_style_yoyo">Yoyo</string>
+    <string name="option_now_playing_slider_wave">进度条波浪摆动</string>
+    <string name="subtitle_now_playing_slider_wave">默认静止；开启后仅在波浪/跳动样式真实推进时摆动</string>
     <string name="option_lyrics_bright_inactive">亮色非活跃歌词</string>
     <string name="option_sort_rating">评分</string>
     <string name="option_live_status">实时状态</string>

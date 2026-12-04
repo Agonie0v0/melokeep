@@ -58,7 +58,9 @@ val viewModelModule = module {
 			snackBarManager = get(),
 			audioGainManager = get(),
 			streamCacheManager = get(),
-			connectivityManager = get()
+			connectivityManager = get(),
+			playbackNetworkMonitor = get(),
+			streamPreloadManager = get()
 		)
 	}
 	single<NavicDnsResolver> {

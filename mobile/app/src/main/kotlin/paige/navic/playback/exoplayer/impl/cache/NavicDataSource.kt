@@ -35,6 +35,12 @@ import paige.navic.util.Logger
 import java.io.File
 
 @OptIn(UnstableApi::class)
+data class RemoteStreamTarget(
+	val uri: Uri,
+	val cacheKey: String
+)
+
+@OptIn(UnstableApi::class)
 class NavicDataSource(
 	private val context: Context,
 	private val downloadManager: DownloadManager,
@@ -69,6 +75,17 @@ class NavicDataSource(
 				upstreamFactoryProvider
 			)
 		}
+
+		suspend fun resolveRemoteStreamTarget(songId: String): RemoteStreamTarget? {
+			return NavicDataSource.resolveRemoteStreamTarget(
+				songId = songId,
+				downloadManager = downloadManager,
+				sessionManager = sessionManager,
+				streamCacheManager = streamCacheManager,
+				preferenceManager = preferenceManager,
+				connectivityManager = connectivityManager
+			)
+		}
 	}
 
 	companion object {
@@ -98,6 +115,109 @@ class NavicDataSource(
 			}
 			return quality.bitrate to quality.container
 		}
+
+		private fun String.toStreamUri(): Uri {
+			return toUri().buildUpon()
+				.appendQueryParameter("estimateContentLength", "true")
+				.build()
+		}
+
+		private fun Uri.isRemoteHttpUri(): Boolean {
+			return scheme.equals("http", ignoreCase = true) ||
+				scheme.equals("https", ignoreCase = true)
+		}
+
+		suspend fun resolveRemoteStreamTarget(
+			songId: String,
+			downloadManager: DownloadManager,
+			sessionManager: SessionManager,
+			streamCacheManager: StreamCacheManager,
+			preferenceManager: PreferenceManager,
+			connectivityManager: ConnectivityManager
+		): RemoteStreamTarget? {
+			val cleanId = songId.trim()
+			if (cleanId.isEmpty() || cleanId.startsWith("device:") || cleanId.startsWith("radio_")) {
+				return null
+			}
+			if (downloadManager.getDownloadedFilePath(cleanId) != null) {
+				return null
+			}
+
+			val (bitrateKbps, format) = getCurrentQuality(preferenceManager, connectivityManager)
+			val cacheKey = streamCacheManager.keyFor(cleanId, bitrateKbps, format)
+			val urlCacheKey = "$cleanId|$bitrateKbps|${format.orEmpty()}"
+			val ttlLruCache = sessionManager.ttlLruCache
+
+			val cachedStreamUrl = ttlLruCache.get(urlCacheKey)
+			if (cachedStreamUrl != null) {
+				val cachedUri = cachedStreamUrl.toUri()
+				return if (cachedUri.isRemoteHttpUri()) {
+					RemoteStreamTarget(uri = cachedUri, cacheKey = cacheKey)
+				} else {
+					null
+				}
+			}
+
+			if (cleanId.startsWith("mk:")) {
+				val meloTrack = org.koin.core.context.GlobalContext.get()
+					.get<io.github.agonie0v0.melokeep.shared.MeloKeepApiClient>()
+					.resolveTrackPlayback(cleanId.removePrefix("mk:"))
+				val resolvedUrl = meloTrack.playback.url.orEmpty().trim()
+				if (resolvedUrl.isBlank()) {
+					throw java.io.IOException("MeloKeep 曲目 $cleanId 缺少可播放地址")
+				}
+				val resolvedUri = resolvedUrl.toUri()
+				if (!resolvedUri.isRemoteHttpUri()) {
+					return null
+				}
+				ttlLruCache.put(urlCacheKey, resolvedUrl)
+				return RemoteStreamTarget(uri = resolvedUri, cacheKey = cacheKey)
+			}
+
+			val defaultStreamUrl = sessionManager.api.getStreamUrl(cleanId, 0)
+
+			if (!sessionManager.supportsTranscoding.value) {
+				val streamUrl = defaultStreamUrl.toStreamUri().toString()
+				ttlLruCache.put(urlCacheKey, streamUrl)
+				return RemoteStreamTarget(uri = streamUrl.toUri(), cacheKey = cacheKey)
+			}
+
+			val resolvedUri = try {
+				val transcodeDecision = withContext(Dispatchers.IO) {
+					sessionManager.api.getTranscodeDecision(
+						cleanId,
+						MediaType.SONG,
+						PlaybackUtils.buildClientInfo(bitrateKbps, format)
+					)
+				}
+				val isTranscode = !transcodeDecision.canDirectPlay &&
+					transcodeDecision.canTranscode &&
+					transcodeDecision.transcodeParams != null
+				val streamUrl = if (isTranscode) {
+					sessionManager.api.getTranscodeStreamUrl(
+						cleanId, MediaType.SONG, 0,
+						transcodeDecision.transcodeParams!!
+					).toStreamUri().toString()
+				} else {
+					defaultStreamUrl.toStreamUri().toString()
+				}
+
+				ttlLruCache.put(urlCacheKey, streamUrl)
+				streamUrl.toUri()
+			} catch (e: Exception) {
+				if (e is CancellationException) throw e
+				Logger.w(TAG, "transcode decision failed for $cleanId, using direct stream", e)
+				val streamUrl = defaultStreamUrl.toStreamUri().toString()
+				ttlLruCache.put(urlCacheKey, streamUrl)
+				streamUrl.toUri()
+			}
+
+			return if (resolvedUri.isRemoteHttpUri()) {
+				RemoteStreamTarget(uri = resolvedUri, cacheKey = cacheKey)
+			} else {
+				null
+			}
+		}
 	}
 
 	private val cacheDataSourceFactory by lazy {
@@ -125,16 +245,29 @@ class NavicDataSource(
 
 		var cacheKey: String? = null
 
-		val targetUri = songId?.let {
+		val targetUri = songId?.let { id ->
 			runBlocking {
 				withContext(Dispatchers.IO) {
-					val localPath = downloadManager.getDownloadedFilePath(it)
-					if (localPath != null) {
-						Uri.fromFile(File(localPath))
-					} else {
-						val (bitrateKbps, format) = getCurrentQuality(preferenceManager, connectivityManager)
-						cacheKey = streamCacheManager.keyFor(it, bitrateKbps, format)
-						resolveStreamUrl(it)
+					val localPath = downloadManager.getDownloadedFilePath(id)
+					when {
+						localPath != null -> Uri.fromFile(File(localPath))
+						id.startsWith("device:") -> resolveDeviceUri(id)
+						else -> {
+							val remoteTarget = resolveRemoteStreamTarget(
+								songId = id,
+								downloadManager = downloadManager,
+								sessionManager = sessionManager,
+								streamCacheManager = streamCacheManager,
+								preferenceManager = preferenceManager,
+								connectivityManager = connectivityManager
+							)
+							if (remoteTarget != null) {
+								cacheKey = remoteTarget.cacheKey
+								remoteTarget.uri
+							} else {
+								resolveLocalFallbackUri(id) ?: uri
+							}
+						}
 					}
 				}
 			}
@@ -191,87 +324,32 @@ class NavicDataSource(
 
 
 
-	private fun String.toStreamUri(): Uri {
-		return toUri().buildUpon()
-			.appendQueryParameter("estimateContentLength", "true")
-			.build()
+	private suspend fun resolveDeviceUri(id: String): Uri {
+		val resolvedUri = runCatching {
+			org.koin.core.context.GlobalContext.get()
+				.get<paige.navic.domain.repository.DeviceLocalMusicRepository>()
+				.getSongById(id)
+				?.filePath
+				?.takeIf { it.isNotBlank() }
+				?.toUri()
+		}.getOrNull()
+		if (resolvedUri != null) {
+			return resolvedUri
+		}
+		val mediaId = id.removePrefix("device:").toLongOrNull()
+			?: throw java.io.IOException("无效的手机本地音频 ID: $id")
+		return ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, mediaId)
 	}
 
-	private suspend fun resolveStreamUrl(id: String): Uri {
-		val (bitrateKbps, format) = getCurrentQuality(preferenceManager, connectivityManager)
-		val cacheKey = "$id|$bitrateKbps|${format.orEmpty()}"
-		val cachedStreamUrl = ttlLruCache.get(cacheKey)
-
-		if (cachedStreamUrl != null) {
-			return cachedStreamUrl.toUri()
+	private suspend fun resolveLocalFallbackUri(id: String): Uri? {
+		if (!id.startsWith("mk:")) return null
+		val meloTrack = org.koin.core.context.GlobalContext.get()
+			.get<io.github.agonie0v0.melokeep.shared.MeloKeepApiClient>()
+			.resolveTrackPlayback(id.removePrefix("mk:"))
+		val resolvedUrl = meloTrack.playback.url.orEmpty().trim()
+		if (resolvedUrl.isBlank()) {
+			throw java.io.IOException("MeloKeep 曲目 $id 缺少可播放地址")
 		}
-
-		if (id.startsWith("device:")) {
-			val resolvedUri = runCatching {
-				org.koin.core.context.GlobalContext.get()
-					.get<paige.navic.domain.repository.DeviceLocalMusicRepository>()
-					.getSongById(id)
-					?.filePath
-					?.takeIf { it.isNotBlank() }
-					?.toUri()
-			}.getOrNull()
-			if (resolvedUri != null) {
-				return resolvedUri
-			}
-			val mediaId = id.removePrefix("device:").toLongOrNull()
-				?: throw java.io.IOException("无效的手机本地音频 ID: $id")
-			return ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, mediaId)
-		}
-
-		if (id.startsWith("mk:")) {
-			val meloTrack = org.koin.core.context.GlobalContext.get()
-				.get<io.github.agonie0v0.melokeep.shared.MeloKeepApiClient>()
-				.resolveTrackPlayback(id.removePrefix("mk:"))
-			val resolvedUrl = meloTrack.playback.url.orEmpty()
-			if (resolvedUrl.isBlank()) {
-				throw java.io.IOException("MeloKeep 曲目 $id 缺少可播放地址")
-			}
-			ttlLruCache.put(cacheKey, resolvedUrl)
-			return resolvedUrl.toUri()
-		}
-
-		val defaultStreamUrl = sessionManager.api.getStreamUrl(id, 0)
-
-		if (!sessionManager.supportsTranscoding.value) {
-			val streamUrl = defaultStreamUrl.toStreamUri().toString()
-			ttlLruCache.put(cacheKey, streamUrl)
-			return streamUrl.toUri()
-		}
-
-		return try {
-			val transcodeDecision = withContext(Dispatchers.IO) {
-				sessionManager.api.getTranscodeDecision(
-					id,
-					MediaType.SONG,
-					PlaybackUtils.buildClientInfo(bitrateKbps, format)
-				)
-			}
-			val isTranscode = !transcodeDecision.canDirectPlay &&
-				transcodeDecision.canTranscode &&
-				transcodeDecision.transcodeParams != null
-			val streamUrl = if (isTranscode) {
-				sessionManager.api.getTranscodeStreamUrl(
-					id, MediaType.SONG, 0,
-					transcodeDecision.transcodeParams!!
-				).toStreamUri().toString()
-			} else {
-				defaultStreamUrl.toStreamUri().toString()
-			}
-
-			ttlLruCache.put(cacheKey, streamUrl)
-
-			streamUrl.toUri()
-		} catch (e: Exception) {
-			if (e is CancellationException) throw e
-			Logger.w(TAG, "transcode decision failed for $id, using direct stream", e)
-			val streamUrl = defaultStreamUrl.toStreamUri().toString()
-			ttlLruCache.put(cacheKey, streamUrl)
-			streamUrl.toUri()
-		}
+		return resolvedUrl.toUri()
 	}
 }
