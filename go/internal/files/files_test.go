@@ -1157,3 +1157,57 @@ func TestRecoverOnStartupSweepsStaleCaseTemps(t *testing.T) {
 		t.Fatalf("unrelated file must be untouched, got %q", string(got))
 	}
 }
+
+func TestDurableWritesAreAtomicAndLeaveNoTemps(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "src.flac")
+	dst := filepath.Join(dir, "dst.flac")
+	if err := os.WriteFile(src, []byte("NEW_CONTENT"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dst, []byte("OLD"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	hash, n, err := CopyFileDurable(src, dst)
+	if err != nil {
+		t.Fatalf("CopyFileDurable: %v", err)
+	}
+	wantHash, _, _ := HashFileSHA256(src)
+	if hash != wantHash || n != int64(len("NEW_CONTENT")) {
+		t.Fatalf("unexpected copy result hash=%s n=%d", hash, n)
+	}
+	if got, _ := os.ReadFile(dst); string(got) != "NEW_CONTENT" {
+		t.Fatalf("dst not replaced: %q", string(got))
+	}
+
+	// A failed copy (source is a directory) must leave the existing dst
+	// byte-identical - the old O_TRUNC implementation destroyed it.
+	if _, _, err := CopyFileDurable(dir, dst); err == nil {
+		t.Fatalf("expected copy from directory to fail")
+	}
+	if got, _ := os.ReadFile(dst); string(got) != "NEW_CONTENT" {
+		t.Fatalf("failed copy truncated dst: %q", string(got))
+	}
+
+	wHash, err := WriteFileDurable(dst, []byte("WRITTEN"))
+	if err != nil {
+		t.Fatalf("WriteFileDurable: %v", err)
+	}
+	if wHash == "" {
+		t.Fatalf("expected hash from WriteFileDurable")
+	}
+	if got, _ := os.ReadFile(dst); string(got) != "WRITTEN" {
+		t.Fatalf("dst not written: %q", string(got))
+	}
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".melokeep-tmp-") {
+			t.Fatalf("leftover temp file after durable writes: %s", e.Name())
+		}
+	}
+}
