@@ -13,6 +13,8 @@ import dev.zt64.subsonic.client.SubsonicClient
 import io.github.agonie0v0.melokeep.shared.MeloKeepApiClient
 import io.github.agonie0v0.melokeep.shared.MeloListeningHistoryRequest
 import io.github.agonie0v0.melokeep.shared.MeloPipLyricsResolver
+import io.github.agonie0v0.melokeep.shared.MeloPlaybackBufferMetrics
+import io.github.agonie0v0.melokeep.shared.MeloPreloadMode
 import io.github.agonie0v0.melokeep.shared.MeloTrack
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.darwin.Darwin
@@ -167,6 +169,9 @@ data class IosPlaybackPrefs(
 	val pipLyricsMarqueeEnabled: Boolean = true,
 	val pipLyricsMarqueeSpeed: String = "normal",
 	val pipLyricsShowTitleFallback: Boolean = true,
+	val preloadMode: MeloPreloadMode = MeloPreloadMode.AUTO,
+	val preloadSizeMb: Int = MeloPlaybackBufferMetrics.DEFAULT_PRELOAD_SIZE_MB,
+	val preloadPercent: Int = MeloPlaybackBufferMetrics.DEFAULT_PRELOAD_PERCENT,
 )
 
 internal fun normalizeIosLyricsHexOrEmpty(raw: String): String {
@@ -199,6 +204,9 @@ internal fun sanitizeIosPlaybackPrefs(prefs: IosPlaybackPrefs): IosPlaybackPrefs
 		pipLyricsBgStyle = MeloPipLyricsResolver.sanitizeBgStyle(prefs.pipLyricsBgStyle),
 		pipLyricsBgAlpha = MeloPipLyricsResolver.sanitizeBgAlpha(prefs.pipLyricsBgAlpha),
 		pipLyricsMarqueeSpeed = MeloPipLyricsResolver.sanitizeMarqueeSpeed(prefs.pipLyricsMarqueeSpeed),
+		preloadMode = prefs.preloadMode,
+		preloadSizeMb = MeloPlaybackBufferMetrics.sanitizeSizeMb(prefs.preloadSizeMb),
+		preloadPercent = MeloPlaybackBufferMetrics.sanitizePercent(prefs.preloadPercent),
 	)
 }
 

@@ -25,6 +25,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -106,7 +107,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.SliderState
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -158,6 +159,7 @@ import io.github.agonie0v0.melokeep.shared.MeloAiController
 import io.github.agonie0v0.melokeep.shared.MeloDailyRecommendController
 import io.github.agonie0v0.melokeep.shared.MeloKeepApiClient
 import io.github.agonie0v0.melokeep.shared.MeloLocalLibraryController
+import io.github.agonie0v0.melokeep.shared.MeloPlaybackBufferMetrics
 import io.github.agonie0v0.melokeep.shared.MeloPlaybackProgressController
 import io.github.agonie0v0.melokeep.shared.MeloSearchController
 import io.github.agonie0v0.melokeep.shared.MeloSettingsController
@@ -916,7 +918,9 @@ private fun IosMiniPlayerProgressBar(
 		animationSpec = tween(durationMillis = 180),
 		label = "IosMiniPlayerProgress",
 	)
+	val bufferedFractionState = rememberUpdatedState(progress.bufferedFraction)
 	val trackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.07f)
+	val bufferedColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)
 	val startColor = MaterialTheme.colorScheme.primary
 	val endColor = MaterialTheme.colorScheme.meloGoldText
 
@@ -928,6 +932,13 @@ private fun IosMiniPlayerProgressBar(
 				val progressBrush = Brush.horizontalGradient(listOf(startColor, endColor))
 				onDrawBehind {
 					drawRect(color = trackColor)
+					val bufferedFraction = bufferedFractionState.value
+					if (bufferedFraction > 0f) {
+						drawRect(
+							color = bufferedColor,
+							size = Size(width = size.width * bufferedFraction, height = size.height),
+						)
+					}
 					val fraction = animatedFractionState.value
 					if (fraction > 0f) {
 						drawRect(
@@ -1445,6 +1456,7 @@ private fun NowPlayingFullScreenSheet(
 					NowPlayingProgressControls(
 						progressFlow = audioPlayer.progressFlow,
 						formatBadge = track.displayFormatBadge,
+						isBuffering = playerState.isLoading,
 						onSeekTo = { audioPlayer.seekTo(it) },
 					)
 
@@ -1630,36 +1642,117 @@ private fun NowPlayingFullScreenSheet(
 private fun NowPlayingProgressControls(
 	progressFlow: StateFlow<IosPlaybackProgress>,
 	formatBadge: String,
+	isBuffering: Boolean = false,
 	onSeekTo: (Long) -> Unit,
 ) {
 	val progress by progressFlow.collectAsState()
 	var isDraggingSlider by remember { mutableStateOf(false) }
-	var sliderPositionMs by remember { mutableFloatStateOf(0f) }
+	var dragFraction by remember { mutableFloatStateOf(0f) }
 
-	val duration = progress.durationMs.coerceAtLeast(1L).toFloat()
-	val displayPos = if (isDraggingSlider) {
-		sliderPositionMs
+	val durationMs = progress.durationMs.coerceAtLeast(0L)
+	val displayFraction = if (isDraggingSlider) {
+		dragFraction.coerceIn(0f, 1f)
 	} else {
-		progress.positionMs.toFloat().coerceIn(0f, duration)
+		progress.fraction
+	}
+	val displayPosMs = if (isDraggingSlider) {
+		(displayFraction * durationMs).roundToLong()
+	} else {
+		progress.positionMs.coerceIn(0L, durationMs.coerceAtLeast(progress.positionMs))
+	}
+	val bufferedFraction = progress.bufferedFraction
+
+	val sliderState = remember {
+		SliderState(
+			value = displayFraction,
+			trackRange = 0f..1f,
+		)
+	}
+	sliderState.value = displayFraction
+
+	val primaryColor = MaterialTheme.colorScheme.primary
+	val bufferedColor = primaryColor.copy(alpha = 0.34f)
+	val unbufferedColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.32f)
+	val thumbBorderColor = MaterialTheme.colorScheme.surface
+
+	val shortCodec = remember(formatBadge) {
+		formatBadge.substringBefore(" • ").trim().ifBlank { formatBadge.trim() }
+	}
+	val bufferedPct = (bufferedFraction * 100f).roundToInt().coerceIn(0, 100)
+	val statusText = when {
+		isBuffering -> "缓冲中 · ${MeloPlaybackBufferMetrics.formatNetworkSpeed(progress.networkBytesPerSec)}"
+		progress.isLocalCached -> if (shortCodec.isNotBlank()) "$shortCodec · 已缓存" else "已缓存"
+		progress.networkBytesPerSec > 0L -> {
+			val speedText = MeloPlaybackBufferMetrics.formatNetworkSpeed(progress.networkBytesPerSec)
+			if (shortCodec.isNotBlank()) "$shortCodec · ↓ $speedText" else "↓ $speedText"
+		}
+		durationMs > 0L && bufferedPct > 0 -> {
+			if (shortCodec.isNotBlank()) "$shortCodec · 已缓冲 $bufferedPct%" else "已缓冲 $bufferedPct%"
+		}
+		else -> formatBadge
+	}
+	val statusColor = when {
+		isBuffering || progress.networkBytesPerSec > 0L -> primaryColor
+		else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
 	}
 
 	Column(modifier = Modifier.fillMaxWidth()) {
 		Slider(
-			value = displayPos,
-			onValueChange = {
+			state = sliderState,
+			onValueChange = { raw ->
+				val clamped = raw.coerceIn(0f, 1f)
 				isDraggingSlider = true
-				sliderPositionMs = it
+				dragFraction = clamped
+				sliderState.value = clamped
 			},
 			onValueChangeFinished = {
 				isDraggingSlider = false
-				onSeekTo(sliderPositionMs.roundToLong())
+				if (durationMs > 0L) {
+					onSeekTo((dragFraction.coerceIn(0f, 1f) * durationMs).roundToLong())
+				}
 			},
-			valueRange = 0f..duration,
-			colors = SliderDefaults.colors(
-				thumbColor = MaterialTheme.colorScheme.primary,
-				activeTrackColor = MaterialTheme.colorScheme.primary,
-				inactiveTrackColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
-			),
+			modifier = Modifier.fillMaxWidth(),
+			enabled = durationMs > 0L,
+			thumb = { _ ->
+				Box(
+					modifier = Modifier
+						.size(14.dp)
+						.graphicsLayer {
+							val scale = if (isDraggingSlider) 1.18f else 1f
+							scaleX = scale
+							scaleY = scale
+						}
+						.clip(CircleShape)
+						.background(primaryColor)
+						.border(2.dp, thumbBorderColor, CircleShape),
+				)
+			},
+			track = { _ ->
+				Box(
+					modifier = Modifier
+						.fillMaxWidth()
+						.height(4.dp)
+						.clip(CircleShape)
+						.background(unbufferedColor),
+				) {
+					if (bufferedFraction > 0f) {
+						Box(
+							modifier = Modifier
+								.fillMaxWidth(bufferedFraction)
+								.fillMaxHeight()
+								.background(bufferedColor, CircleShape),
+						)
+					}
+					if (displayFraction > 0f) {
+						Box(
+							modifier = Modifier
+								.fillMaxWidth(displayFraction)
+								.fillMaxHeight()
+								.background(primaryColor, CircleShape),
+						)
+					}
+				}
+			},
 		)
 		Row(
 			modifier = Modifier.fillMaxWidth(),
@@ -1667,16 +1760,20 @@ private fun NowPlayingProgressControls(
 			verticalAlignment = Alignment.CenterVertically,
 		) {
 			Text(
-				text = formatDurationMs(displayPos.roundToLong()),
+				text = formatDurationMs(displayPosMs),
 				style = MaterialTheme.typography.labelSmall.tabularNums(),
 				color = MaterialTheme.colorScheme.onSurfaceVariant,
 			)
 			Text(
-				text = formatBadge,
+				text = statusText,
 				style = MaterialTheme.typography.labelSmall.tabularNums(),
-				color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+				color = statusColor,
+				textAlign = TextAlign.Center,
 				maxLines = 1,
 				overflow = TextOverflow.Ellipsis,
+				modifier = Modifier
+					.weight(1f)
+					.padding(horizontal = 8.dp),
 			)
 			Text(
 				text = formatDurationMs(progress.durationMs),
