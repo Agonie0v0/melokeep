@@ -80,6 +80,7 @@ import androidx.navigation3.ui.NavDisplay.popTransitionSpec
 import androidx.navigation3.ui.NavDisplay.predictivePopTransitionSpec
 import androidx.navigation3.ui.NavDisplay.transitionSpec
 import androidx.savedstate.serialization.SavedStateConfiguration
+import io.github.agonie0v0.melokeep.shared.MeloSettingsController
 import io.github.agonie0v0.melokeep.shared.MeloSettingsStore
 import io.github.agonie0v0.melokeep.shared.MeloStudioController
 import kotlinx.coroutines.flow.collectLatest
@@ -186,6 +187,7 @@ fun App() {
 	val sessionManager = koinInject<SessionManager>()
 	val preferenceManager = koinInject<PreferenceManager>()
 	val meloSettingsStore = koinInject<MeloSettingsStore>()
+	val meloSettingsController = koinInject<MeloSettingsController>()
 	val studioController = koinInject<MeloStudioController>()
 	val player = koinInject<MediaPlayer>()
 	val rootViewModel = koinViewModel<RootViewModel>()
@@ -200,6 +202,12 @@ fun App() {
 	}.collectAsStateWithLifecycle(
 		initialValue = player.uiState.value.let { it.currentSong != null && !it.isPaused }
 	)
+
+	LaunchedEffect(meloConfig.isConfigured) {
+		if (meloConfig.isConfigured) {
+			meloSettingsController.verifyConnection()
+		}
+	}
 
 	LaunchedEffect(meloConfig.isAuthenticated) {
 		if (meloConfig.isAuthenticated) {
@@ -221,6 +229,11 @@ fun App() {
 	val backStack = rememberNavBackStack(config, initialRoute)
 
 	val activeRootTabState = rememberSaveable { mutableStateOf(MeloRootTab.LIBRARY) }
+	LaunchedEffect(activeRootTabState.value, meloConfig.isConfigured) {
+		if (activeRootTabState.value == MeloRootTab.ME && meloConfig.isConfigured) {
+			meloSettingsController.verifyConnection()
+		}
+	}
 	val rootStateHolder = rememberSaveableStateHolder()
 
 	val snackBarState = remember { SnackbarHostState() }

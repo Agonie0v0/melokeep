@@ -248,13 +248,20 @@ fun MeloKeepIosApp(
 		!onboardingDismissed
 	val showOnboarding = forceShowOnboarding || needAutoOnboarding
 
-	// 登录后静默预拉取工坊任务角标、本地库与 Navidrome 能力
+	// 登录后静默预拉取工坊任务角标、本地库与 Navidrome 能力，并校验 MeloKeep 连接状态
 	LaunchedEffect(meloConfig.isConfigured) {
 		if (meloConfig.isConfigured) {
+			settingsController.verifyConnection()
 			studioController.refreshDownloads(silent = true)
 			studioController.refreshLibraryJobs()
 			studioController.checkNavidromeCapabilities()
 			localLibraryController.refreshAll()
+		}
+	}
+
+	LaunchedEffect(currentTab, meloConfig.isConfigured) {
+		if (currentTab == IosRootTab.ME && meloConfig.isConfigured) {
+			settingsController.verifyConnection()
 		}
 	}
 

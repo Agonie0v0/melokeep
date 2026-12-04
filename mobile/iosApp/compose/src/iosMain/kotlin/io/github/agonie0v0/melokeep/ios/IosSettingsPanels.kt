@@ -102,6 +102,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.agonie0v0.melokeep.shared.MeloApiException
+import io.github.agonie0v0.melokeep.shared.MeloConnectionHealth
 import io.github.agonie0v0.melokeep.shared.MeloGitHubRelease
 import io.github.agonie0v0.melokeep.shared.MeloPipLyricsResolver
 import io.github.agonie0v0.melokeep.shared.MeloPlaybackBufferMetrics
@@ -1749,8 +1750,30 @@ internal fun IosSettingsServerConnectionsSheet(
 	val scope = rememberCoroutineScope()
 	val editorState = rememberNavidromeEditorState()
 	var selectedTab by remember(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 1)) }
-	val meloConnected = settingsState.serverConfig.isAuthenticated
+	val meloHealth = if (!settingsState.serverConfig.isConfigured) {
+		MeloConnectionHealth.UNCONFIGURED
+	} else {
+		settingsState.connectionHealth
+	}
+	val meloDotColor = when (meloHealth) {
+		MeloConnectionHealth.CONNECTED -> MaterialTheme.colorScheme.meloPositive
+		MeloConnectionHealth.AUTH_EXPIRED -> MaterialTheme.colorScheme.error
+		MeloConnectionHealth.CHECKING -> MaterialTheme.colorScheme.primary
+		MeloConnectionHealth.UNREACHABLE -> MaterialTheme.colorScheme.meloGoldText
+		MeloConnectionHealth.UNCONFIGURED -> MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)
+	}
 	val navidromeConnected = activeServerId != null && servers.any { it.id == activeServerId }
+	val navidromeDotColor = if (navidromeConnected) {
+		MaterialTheme.colorScheme.meloPositive
+	} else {
+		MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)
+	}
+
+	LaunchedEffect(settingsState.serverConfig.isConfigured) {
+		if (settingsState.serverConfig.isConfigured) {
+			settingsController.verifyConnection()
+		}
+	}
 
 	ModalBottomSheet(
 		onDismissRequest = onDismiss,
@@ -1789,9 +1812,9 @@ internal fun IosSettingsServerConnectionsSheet(
 					horizontalArrangement = Arrangement.spacedBy(4.dp),
 				) {
 					listOf(
-						Triple(0, "MeloKeep", meloConnected),
-						Triple(1, "Navidrome", navidromeConnected),
-					).forEach { (tabIdx, tabTitle, connected) ->
+						Triple(0, "MeloKeep", meloDotColor),
+						Triple(1, "Navidrome", navidromeDotColor),
+					).forEach { (tabIdx, tabTitle, dotColor) ->
 						val active = selectedTab == tabIdx
 						Surface(
 							onClick = { selectedTab = tabIdx },
@@ -1813,10 +1836,7 @@ internal fun IosSettingsServerConnectionsSheet(
 									modifier = Modifier
 										.size(7.dp)
 										.clip(CircleShape)
-										.background(
-											if (connected) MaterialTheme.colorScheme.meloPositive
-											else MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
-										),
+										.background(dotColor),
 								)
 								Spacer(Modifier.width(6.dp))
 								Text(

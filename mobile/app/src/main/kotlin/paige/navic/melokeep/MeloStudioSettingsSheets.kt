@@ -70,6 +70,8 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.compose.dropUnlessResumed
 import coil3.ImageLoader
+import io.github.agonie0v0.melokeep.shared.MeloConnectionHealth
+import io.github.agonie0v0.melokeep.shared.MeloSettingsController
 import io.github.agonie0v0.melokeep.shared.MeloSettingsStore
 import io.github.agonie0v0.melokeep.shared.hasAndroidUpdateFor
 import kotlinx.coroutines.Dispatchers
@@ -108,6 +110,7 @@ import paige.navic.ui.icons.outlined.Statistics
 import paige.navic.ui.navigation.Screen
 import paige.navic.ui.theme.MeloStudioPresets
 import paige.navic.ui.theme.tabularNums
+import paige.navic.ui.theme.warning
 import paige.navic.util.toFileSize
 import kotlin.math.roundToInt
 
@@ -159,10 +162,11 @@ fun MeloStudioSettingsHomeScreen(
 internal fun MeloProfileHubBody(
 	modifier: Modifier = Modifier,
 	bottomContentPadding: Dp,
-	onOpenOnboarding: () -> Unit,
+	@Suppress("UNUSED_PARAMETER") onOpenOnboarding: () -> Unit,
 	onOpenPhoneDownloads: (() -> Unit)? = null
 ) {
 	val meloSettingsStore = koinInject<MeloSettingsStore>()
+	val meloSettingsController = koinInject<MeloSettingsController>()
 	val sessionManager = koinInject<SessionManager>()
 	val syncManager = koinInject<SyncManager>()
 	val equalizerManager = koinInject<EqualizerManager>()
@@ -182,6 +186,7 @@ internal fun MeloProfileHubBody(
 	}
 
 	val meloConfig by meloSettingsStore.config.collectAsStateWithLifecycle()
+	val settingsState by meloSettingsController.state.collectAsStateWithLifecycle()
 	val studioPreset by meloSettingsStore.studioThemePreset.collectAsStateWithLifecycle()
 	val sessionState by sessionManager.sessionState.collectAsStateWithLifecycle()
 	val syncState by syncManager.syncState.collectAsStateWithLifecycle()
@@ -199,10 +204,15 @@ internal fun MeloProfileHubBody(
 	var currentSheet by rememberSaveable { mutableStateOf<String?>(null) }
 	var initialServerTab by rememberSaveable { mutableIntStateOf(0) }
 
-	DisposableEffect(lifecycleOwner) {
+	LaunchedEffect(meloConfig.isConfigured, settingsState.activeProfileId) {
+		meloSettingsController.verifyConnection()
+	}
+
+	DisposableEffect(lifecycleOwner, meloSettingsController) {
 		val observer = LifecycleEventObserver { _, event ->
 			if (event == Lifecycle.Event.ON_RESUME) {
 				hasOverlayPermission = Settings.canDrawOverlays(context)
+				meloSettingsController.verifyConnection()
 			}
 		}
 		lifecycleOwner.lifecycle.addObserver(observer)
@@ -252,9 +262,22 @@ internal fun MeloProfileHubBody(
 	val isChecking = checkFeedback is UpdateCheckFeedback.Checking
 	val normalizedNewTag = updateTag?.let(::formatReleaseTag)
 
-	val navidromeConnected = sessionState !is SessionState.Unauthenticated
-	val navidromeStatusText = when (sessionState) {
-		is SessionState.Authenticated -> "已连接"
+	val meloHealth = if (!meloConfig.isConfigured) {
+		MeloConnectionHealth.UNCONFIGURED
+	} else {
+		settingsState.connectionHealth
+	}
+	val meloConnected = meloHealth == MeloConnectionHealth.CONNECTED
+	val meloAuthExpired = meloHealth == MeloConnectionHealth.AUTH_EXPIRED
+	val meloChecking = meloHealth == MeloConnectionHealth.CHECKING
+	val meloUnreachable = meloHealth == MeloConnectionHealth.UNREACHABLE
+
+	val currentSession = sessionState
+	val navidromeOnline = currentSession is SessionState.Authenticated && currentSession.serverInfo != null
+	val navidromeOffline = currentSession is SessionState.Authenticated && currentSession.serverInfo == null
+	val navidromeRestoring = currentSession is SessionState.Restoring
+	val navidromeStatusText = when (currentSession) {
+		is SessionState.Authenticated -> if (currentSession.serverInfo != null) "已连接" else "离线"
 		is SessionState.Restoring -> "连接中"
 		SessionState.Unauthenticated -> "未连接"
 	}
@@ -280,42 +303,41 @@ internal fun MeloProfileHubBody(
 		),
 		verticalArrangement = Arrangement.spacedBy(20.dp)
 	) {
-		// 顶部双服务状态总览卡
+		// 顶部双服务状态总览卡（100% 纯只读展示）
 		item(key = "hub-overview", contentType = "hub-overview") {
 			HubServicesOverviewCard(
 				meloName = meloConfig.effectiveName,
-				meloConnected = meloConfig.isAuthenticated,
+				meloHealth = meloHealth,
 				navidromeName = navidromeDisplayName,
-				navidromeConnected = navidromeConnected,
-				navidromeRestoring = sessionState is SessionState.Restoring,
+				navidromeOnline = navidromeOnline,
+				navidromeOffline = navidromeOffline,
+				navidromeRestoring = navidromeRestoring,
 				navidromeStatusText = navidromeStatusText,
 				cacheText = cacheDisplayText,
 				appVersionName = appVersionName,
 				hasNewVersion = !isChecking && normalizedNewTag != null,
-				positiveColor = positiveColor,
-				onOpenOnboarding = onOpenOnboarding,
-				onOpenMeloKeep = {
-					initialServerTab = 0
-					currentSheet = "servers"
-				},
-				onOpenNavidrome = {
-					initialServerTab = 1
-					currentSheet = "servers"
-				},
-				onOpenVersion = { currentSheet = "version" }
+				positiveColor = positiveColor
 			)
 		}
 
 		// 1. 服务与同步
 		item(key = "hub-services-sync", contentType = "hub-group") {
-			val meloShort = if (meloConfig.isAuthenticated) "MeloKeep 已连" else "MeloKeep 未连"
-			val naviShort = when (sessionState) {
-				is SessionState.Authenticated -> "Navidrome 已连"
+			val meloShort = when (meloHealth) {
+				MeloConnectionHealth.CONNECTED -> "MeloKeep 已连"
+				MeloConnectionHealth.AUTH_EXPIRED -> "MeloKeep 需重登"
+				MeloConnectionHealth.UNREACHABLE -> "MeloKeep 无法连接"
+				MeloConnectionHealth.CHECKING -> "MeloKeep 检测中"
+				MeloConnectionHealth.UNCONFIGURED -> "MeloKeep 未连"
+			}
+			val naviShort = when (currentSession) {
+				is SessionState.Authenticated -> if (currentSession.serverInfo != null) "Navidrome 已连" else "Navidrome 离线"
 				is SessionState.Restoring -> "Navidrome 连接中"
 				SessionState.Unauthenticated -> "Navidrome 未连"
 			}
 			val connectionSummary = when {
-				meloConfig.isAuthenticated && sessionState is SessionState.Authenticated -> "MeloKeep · Navidrome 已连接"
+				meloAuthExpired && navidromeOnline -> "MeloKeep 需重登 · Navidrome 已连"
+				meloAuthExpired -> "MeloKeep 需重新登录"
+				meloConnected && navidromeOnline -> "MeloKeep · Navidrome 已连接"
 				else -> "$meloShort · $naviShort"
 			}
 			val offlineLabel = when (preferenceManager.offlineMode) {
@@ -338,8 +360,14 @@ internal fun MeloProfileHubBody(
 						iconContainerColor = serviceContainer,
 						title = "服务器连接",
 						value = connectionSummary,
+						badgeDotColor = when {
+							meloAuthExpired -> MaterialTheme.colorScheme.error
+							meloUnreachable || navidromeOffline -> MaterialTheme.colorScheme.warning
+							else -> null
+						},
+						valueHighlight = meloAuthExpired,
 						onClick = {
-							initialServerTab = if (meloConfig.isAuthenticated || !navidromeConnected) 0 else 1
+							initialServerTab = if (meloAuthExpired || meloConfig.isConfigured || !navidromeOnline) 0 else 1
 							currentSheet = "servers"
 						}
 					)
@@ -593,44 +621,57 @@ internal fun MeloProfileHubBody(
 @Composable
 private fun HubServicesOverviewCard(
 	meloName: String,
-	meloConnected: Boolean,
+	meloHealth: MeloConnectionHealth,
 	navidromeName: String,
-	navidromeConnected: Boolean,
+	navidromeOnline: Boolean,
+	navidromeOffline: Boolean,
 	navidromeRestoring: Boolean,
 	navidromeStatusText: String,
 	cacheText: String,
 	appVersionName: String,
 	hasNewVersion: Boolean,
-	positiveColor: Color,
-	@Suppress("UNUSED_PARAMETER") onOpenOnboarding: () -> Unit,
-	onOpenMeloKeep: () -> Unit,
-	onOpenNavidrome: () -> Unit,
-	onOpenVersion: () -> Unit
+	positiveColor: Color
 ) {
-	val navidromeOnline = navidromeConnected && !navidromeRestoring
+	val meloConnected = meloHealth == MeloConnectionHealth.CONNECTED
+	val meloAuthExpired = meloHealth == MeloConnectionHealth.AUTH_EXPIRED
+	val meloChecking = meloHealth == MeloConnectionHealth.CHECKING
+	val meloUnreachable = meloHealth == MeloConnectionHealth.UNREACHABLE
 	val onlineCount = (if (meloConnected) 1 else 0) + (if (navidromeOnline) 1 else 0)
+	val warningColor = MaterialTheme.colorScheme.warning
+	val errorColor = MaterialTheme.colorScheme.error
 	val summaryText = when {
+		meloAuthExpired -> "需重新登录"
 		onlineCount == 2 -> "双服务在线"
 		onlineCount == 1 -> "单服务在线"
-		navidromeRestoring -> "正在恢复连接"
+		navidromeRestoring || meloChecking -> "连接检测中"
+		meloUnreachable -> "连接异常"
+		navidromeOffline -> "服务离线"
 		else -> "尚未连接"
 	}
 	val summaryAccent = when {
+		meloAuthExpired -> errorColor
 		onlineCount == 2 -> positiveColor
-		onlineCount == 1 || navidromeRestoring -> MaterialTheme.colorScheme.primary
+		onlineCount == 1 || navidromeRestoring || meloChecking -> MaterialTheme.colorScheme.primary
+		meloUnreachable || navidromeOffline -> warningColor
 		else -> MaterialTheme.colorScheme.onSurfaceVariant
 	}
 	val summaryDotColor = when {
+		meloAuthExpired -> errorColor
 		onlineCount == 2 -> positiveColor
-		onlineCount == 1 || navidromeRestoring -> MaterialTheme.colorScheme.primary
+		onlineCount == 1 || navidromeRestoring || meloChecking -> MaterialTheme.colorScheme.primary
+		meloUnreachable || navidromeOffline -> warningColor
 		else -> MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)
 	}
 	val summaryBg = when {
-		onlineCount > 0 || navidromeRestoring -> summaryAccent.copy(alpha = 0.11f)
+		meloAuthExpired -> errorColor.copy(alpha = 0.14f)
+		onlineCount > 0 || navidromeRestoring || meloChecking || meloUnreachable || navidromeOffline ->
+			summaryAccent.copy(alpha = 0.11f)
 		else -> MaterialTheme.colorScheme.surfaceContainerHigh
 	}
 	val summaryBorder = when {
-		onlineCount > 0 || navidromeRestoring -> summaryAccent.copy(alpha = 0.28f)
+		meloAuthExpired -> errorColor.copy(alpha = 0.38f)
+		onlineCount > 0 || navidromeRestoring || meloChecking || meloUnreachable || navidromeOffline ->
+			summaryAccent.copy(alpha = 0.28f)
 		else -> MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)
 	}
 
@@ -684,31 +725,52 @@ private fun HubServicesOverviewCard(
 					modifier = Modifier.fillMaxWidth(),
 					horizontalArrangement = Arrangement.spacedBy(10.dp)
 				) {
+					val (meloStatusText, meloDotColor, meloStatusColor) = when (meloHealth) {
+						MeloConnectionHealth.CONNECTED -> Triple("已连接", positiveColor, positiveColor)
+						MeloConnectionHealth.AUTH_EXPIRED -> Triple("需重新登录", errorColor, errorColor)
+						MeloConnectionHealth.UNREACHABLE -> Triple("无法连接", warningColor, warningColor)
+						MeloConnectionHealth.CHECKING -> Triple(
+							"检测中",
+							MaterialTheme.colorScheme.primary,
+							MaterialTheme.colorScheme.primary
+						)
+						MeloConnectionHealth.UNCONFIGURED -> Triple(
+							"未连接",
+							MaterialTheme.colorScheme.outline.copy(alpha = 0.6f),
+							MaterialTheme.colorScheme.onSurfaceVariant
+						)
+					}
 					HubServiceStatusPill(
 						title = meloName,
-						statusText = if (meloConnected) "已连接" else "未连接",
-						dotColor = if (meloConnected) {
-							positiveColor
-						} else {
-							MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)
-						},
+						statusText = meloStatusText,
+						dotColor = meloDotColor,
+						statusTextColor = meloStatusColor,
 						highlighted = meloConnected,
+						attention = meloAuthExpired,
 						positiveColor = positiveColor,
-						onClick = onOpenMeloKeep,
 						modifier = Modifier.weight(1f)
 					)
 
+					val navidromeDotColor = when {
+						navidromeRestoring -> MaterialTheme.colorScheme.primary
+						navidromeOnline -> positiveColor
+						navidromeOffline -> warningColor
+						else -> MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)
+					}
+					val navidromeTextColor = when {
+						navidromeRestoring -> MaterialTheme.colorScheme.primary
+						navidromeOnline -> positiveColor
+						navidromeOffline -> warningColor
+						else -> MaterialTheme.colorScheme.onSurfaceVariant
+					}
 					HubServiceStatusPill(
 						title = navidromeName,
 						statusText = navidromeStatusText,
-						dotColor = when {
-							navidromeRestoring -> MaterialTheme.colorScheme.primary
-							navidromeConnected -> positiveColor
-							else -> MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)
-						},
-						highlighted = navidromeConnected && !navidromeRestoring,
+						dotColor = navidromeDotColor,
+						statusTextColor = navidromeTextColor,
+						highlighted = navidromeOnline,
+						attention = false,
 						positiveColor = positiveColor,
-						onClick = onOpenNavidrome,
 						modifier = Modifier.weight(1f)
 					)
 				}
@@ -719,7 +781,6 @@ private fun HubServicesOverviewCard(
 			Row(
 				modifier = Modifier
 					.fillMaxWidth()
-					.clickable(onClick = onOpenVersion)
 					.padding(horizontal = 16.dp, vertical = 10.dp),
 				verticalAlignment = Alignment.CenterVertically,
 				horizontalArrangement = Arrangement.SpaceBetween
@@ -762,26 +823,28 @@ private fun HubServiceStatusPill(
 	title: String,
 	statusText: String,
 	dotColor: Color,
+	statusTextColor: Color,
 	highlighted: Boolean,
+	attention: Boolean,
 	positiveColor: Color,
-	onClick: () -> Unit,
 	modifier: Modifier = Modifier
 ) {
+	val containerColor = when {
+		attention -> MaterialTheme.colorScheme.error.copy(alpha = 0.08f)
+		highlighted -> positiveColor.copy(alpha = 0.08f)
+		else -> MaterialTheme.colorScheme.surfaceContainerHigh
+	}
+	val borderColor = when {
+		attention -> MaterialTheme.colorScheme.error.copy(alpha = 0.36f)
+		highlighted -> positiveColor.copy(alpha = 0.34f)
+		else -> MaterialTheme.colorScheme.outline.copy(alpha = 0.28f)
+	}
 	Surface(
-		onClick = onClick,
 		shape = RoundedCornerShape(12.dp),
-		color = if (highlighted) {
-			positiveColor.copy(alpha = 0.08f)
-		} else {
-			MaterialTheme.colorScheme.surfaceContainerHigh
-		},
+		color = containerColor,
 		border = BorderStroke(
 			width = MeloHairlineWidth,
-			color = if (highlighted) {
-				positiveColor.copy(alpha = 0.34f)
-			} else {
-				MaterialTheme.colorScheme.outline.copy(alpha = 0.28f)
-			}
+			color = borderColor
 		),
 		modifier = modifier
 	) {
@@ -812,7 +875,7 @@ private fun HubServiceStatusPill(
 				Text(
 					text = statusText,
 					style = MaterialTheme.typography.labelSmall,
-					color = if (highlighted) positiveColor else MaterialTheme.colorScheme.onSurfaceVariant,
+					color = statusTextColor,
 					maxLines = 1,
 					overflow = TextOverflow.Ellipsis
 				)
@@ -904,7 +967,7 @@ internal fun HubSettingsRow(
 					},
 					maxLines = 1,
 					overflow = TextOverflow.Ellipsis,
-					modifier = Modifier.widthIn(max = 152.dp)
+					modifier = Modifier.widthIn(max = 188.dp)
 				)
 			}
 			if (accentDotColor != null) {
@@ -956,14 +1019,32 @@ fun MeloServerConnectionsSheet(
 ) {
 	if (!presented) return
 	val meloSettingsStore = koinInject<MeloSettingsStore>()
+	val meloSettingsController = koinInject<MeloSettingsController>()
 	val sessionManager = koinInject<SessionManager>()
 	val preferenceManager = koinInject<PreferenceManager>()
 	val meloConfig by meloSettingsStore.config.collectAsStateWithLifecycle()
+	val settingsState by meloSettingsController.state.collectAsStateWithLifecycle()
 	val sessionState by sessionManager.sessionState.collectAsStateWithLifecycle()
 	val positiveColor = rememberThemePositiveColor()
 
+	LaunchedEffect(presented, meloConfig.isConfigured) {
+		if (presented && meloConfig.isConfigured) {
+			meloSettingsController.verifyConnection()
+		}
+	}
+
 	var selectedTab by rememberSaveable(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 1)) }
-	val navidromeConnected = sessionState !is SessionState.Unauthenticated
+	val meloHealth = if (!meloConfig.isConfigured) {
+		MeloConnectionHealth.UNCONFIGURED
+	} else {
+		settingsState.connectionHealth
+	}
+	val meloConnected = meloHealth == MeloConnectionHealth.CONNECTED
+	val meloAttention = meloHealth == MeloConnectionHealth.AUTH_EXPIRED
+	val meloWarning = meloHealth == MeloConnectionHealth.UNREACHABLE
+	val currentSession = sessionState
+	val navidromeConnected = currentSession is SessionState.Authenticated && currentSession.serverInfo != null
+	val navidromeWarning = currentSession is SessionState.Authenticated && currentSession.serverInfo == null
 	val navidromeLabel = preferenceManager.navidromeServerName.trim().ifBlank { "Navidrome" }
 
 	SettingsSheetShell(
@@ -990,7 +1071,9 @@ fun MeloServerConnectionsSheet(
 			) {
 				ServerTabSegmentPill(
 					label = meloConfig.effectiveName,
-					connected = meloConfig.isAuthenticated,
+					connected = meloConnected,
+					attention = meloAttention,
+					warning = meloWarning,
 					selected = selectedTab == 0,
 					positiveColor = positiveColor,
 					onClick = { selectedTab = 0 },
@@ -999,6 +1082,8 @@ fun MeloServerConnectionsSheet(
 				ServerTabSegmentPill(
 					label = navidromeLabel,
 					connected = navidromeConnected,
+					attention = false,
+					warning = navidromeWarning,
 					selected = selectedTab == 1,
 					positiveColor = positiveColor,
 					onClick = { selectedTab = 1 },
@@ -1029,11 +1114,21 @@ fun MeloServerConnectionsSheet(
 private fun ServerTabSegmentPill(
 	label: String,
 	connected: Boolean,
+	attention: Boolean = false,
+	warning: Boolean = false,
 	selected: Boolean,
 	positiveColor: Color,
 	onClick: () -> Unit,
 	modifier: Modifier = Modifier
 ) {
+	val dotColor = when {
+		attention -> MaterialTheme.colorScheme.error
+		warning -> MaterialTheme.colorScheme.warning
+		selected && connected -> MaterialTheme.colorScheme.onPrimary
+		selected -> MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.45f)
+		connected -> positiveColor
+		else -> MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)
+	}
 	Surface(
 		onClick = onClick,
 		shape = RoundedCornerShape(9.dp),
@@ -1055,12 +1150,16 @@ private fun ServerTabSegmentPill(
 				modifier = Modifier
 					.size(6.dp)
 					.clip(CircleShape)
-					.background(
-						when {
-							selected && connected -> MaterialTheme.colorScheme.onPrimary
-							selected -> MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.45f)
-							connected -> positiveColor
-							else -> MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)
+					.background(dotColor)
+					.then(
+						if (selected && (attention || warning)) {
+							Modifier.border(
+								width = 0.75.dp,
+								color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.75f),
+								shape = CircleShape
+							)
+						} else {
+							Modifier
 						}
 					)
 			)
