@@ -422,8 +422,8 @@ func (s *Store) UpsertTransferCheckpoint(ctx context.Context, cp model.TransferC
 		_, err := tx.ExecContext(ctx, `
 			INSERT INTO transfer_checkpoints(
 				download_id, attempt, part_rel_path, url_fingerprint, validator_type, validator,
-				expected_length, durable_bytes, complete, updated_at
-			) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				expected_length, durable_bytes, complete, updated_at, content_sha256
+			) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(download_id) DO UPDATE SET
 				attempt = excluded.attempt,
 				part_rel_path = excluded.part_rel_path,
@@ -433,9 +433,10 @@ func (s *Store) UpsertTransferCheckpoint(ctx context.Context, cp model.TransferC
 				expected_length = excluded.expected_length,
 				durable_bytes = excluded.durable_bytes,
 				complete = excluded.complete,
-				updated_at = excluded.updated_at
+				updated_at = excluded.updated_at,
+				content_sha256 = excluded.content_sha256
 		`, cp.DownloadID, cp.Attempt, cp.TempPath, urlFingerprint, validatorType, validator,
-			totalVal, cp.Bytes, boolToInt(complete), now)
+			totalVal, cp.Bytes, boolToInt(complete), now, cp.ContentSHA256)
 		return err
 	})
 }
@@ -454,12 +455,13 @@ func (s *Store) GetTransferCheckpoint(ctx context.Context, downloadID string) (C
 	var complete int
 	err := s.reader.QueryRowContext(ctx, `
 		SELECT download_id, attempt, part_rel_path, url_fingerprint, validator_type, validator,
-		       expected_length, durable_bytes, complete, updated_at
+		       expected_length, durable_bytes, complete, updated_at, content_sha256
 		FROM transfer_checkpoints WHERE download_id = ?
 	`, downloadID).Scan(
 		&rec.Checkpoint.DownloadID, &rec.Checkpoint.Attempt, &rec.Checkpoint.TempPath,
 		&rec.URLFingerprint, &rec.ValidatorType, &rec.Validator,
 		&total, &rec.Checkpoint.Bytes, &complete, &rec.Checkpoint.UpdatedAt,
+		&rec.Checkpoint.ContentSHA256,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return CheckpointRecord{}, false, nil

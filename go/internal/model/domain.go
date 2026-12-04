@@ -35,6 +35,12 @@ type ResolvedMedia struct {
 	Bitrate     *int
 	SizeBytes   *int64
 	Lyrics      string
+	// ExpectedSHA256 is an optional hex SHA-256 of the full media content,
+	// supplied by providers that publish one. When non-empty, the download
+	// transfer verifies the downloaded bytes against it before publishing;
+	// when empty, no provider-supplied check is performed (the transfer
+	// still records its own content hash in the checkpoint).
+	ExpectedSHA256 string
 }
 
 // ProviderTrack represents an upstream search/playlist candidate before DTO projection.
@@ -182,14 +188,20 @@ type DownloadOutput struct {
 }
 
 type TransferCheckpoint struct {
-	DownloadID   string `json:"download_id"`
-	Attempt      int    `json:"attempt"`
-	TempPath     string `json:"temp_path"`
-	Bytes        int64  `json:"bytes"`
-	TotalBytes   *int64 `json:"total_bytes"`
-	ETag         string `json:"etag,omitempty"`
-	LastModified string `json:"last_modified,omitempty"`
-	UpdatedAt    int64  `json:"updated_at"`
+	DownloadID string `json:"download_id"`
+	Attempt    int    `json:"attempt"`
+	TempPath   string `json:"temp_path"`
+	Bytes      int64  `json:"bytes"`
+	TotalBytes *int64 `json:"total_bytes"`
+	// ContentSHA256 is the hex SHA-256 of the complete .part content,
+	// recorded when a transfer finishes. It is empty for checkpoints
+	// written before content hashing existed (and for partial
+	// checkpoints); an empty value means "unverified" and is recomputed
+	// when the completed file is next validated.
+	ContentSHA256 string `json:"content_sha256,omitempty"`
+	ETag          string `json:"etag,omitempty"`
+	LastModified  string `json:"last_modified,omitempty"`
+	UpdatedAt     int64  `json:"updated_at"`
 }
 
 type LibraryJobStatus string
