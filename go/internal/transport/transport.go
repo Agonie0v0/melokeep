@@ -410,6 +410,47 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
+// checkProxiedPublicHost pre-resolves host locally and rejects the request
+// when ANY resolved address is non-public. It exists for proxied public-domain
+// traffic: with an HTTP/HTTPS/SOCKS5 proxy configured, the validating
+// DNS-pinning dialer in transportFor is bypassed and the proxy resolves the
+// hostname, so without this check a name resolving (at the proxy) to a
+// private/loopback/link-local address would reach internal services.
+//
+// Residual risk (accepted, documented): the proxy performs its own
+// resolution, so a hostile authoritative server can still answer the proxy
+// differently from the local resolver (proxy-side TOCTOU / split-horizon
+// DNS). This check closes the common case where the name resolves to a
+// private address in both views; it cannot fully pin the proxy's answer.
+//
+// Backward compatibility: when local resolution fails or returns nothing,
+// the request is NOT blocked — proxies are often used precisely because
+// local DNS cannot resolve the target, and existing proxy configurations
+// must keep working unchanged.
+func (p *Pool) checkProxiedPublicHost(ctx context.Context, host string) error {
+	host = strings.TrimSpace(host)
+	if host == "" {
+		return nil
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		if !IsPublicIP(ip) {
+			return model.NewError(model.ErrForbidden, http.StatusForbidden, "禁止访问非公网地址")
+		}
+		return nil
+	}
+	addrs, err := p.resolver.LookupIPAddr(ctx, host)
+	if err != nil || len(addrs) == 0 {
+		return nil
+	}
+	for _, addr := range addrs {
+		if !IsPublicIP(addr.IP) {
+			return model.NewError(model.ErrForbidden, http.StatusForbidden,
+				fmt.Sprintf("远程资源地址必须指向公网 (%s)", addr.IP.String()))
+		}
+	}
+	return nil
+}
+
 // Do executes req within the specified TrustDomain, enforcing URL checks,
 // redirect rules, sensitive header stripping, and response body limits.
 func (p *Pool) Do(ctx context.Context, req *http.Request, opts RequestOptions) (*http.Response, error) {
@@ -491,6 +532,15 @@ func (p *Pool) Do(ctx context.Context, req *http.Request, opts RequestOptions) (
 						}
 					} else if isBlockedInternalHostname(host) {
 						return nil, model.NewError(model.ErrForbidden, http.StatusForbidden, "禁止访问内网或本机地址")
+					}
+					// With a proxy configured the dialer below cannot pin DNS:
+					// the proxy resolves the hostname. Pre-resolve locally and
+					// reject names that resolve to non-public addresses (this
+					// also covers every redirect hop through this wrapper).
+					if parsedProxy != nil {
+						if err := p.checkProxiedPublicHost(r.Context(), host); err != nil {
+							return nil, err
+						}
 					}
 				}
 			}
