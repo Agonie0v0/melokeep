@@ -18,6 +18,7 @@ import {
   navidromeSingleDownloadUrl,
   startDailyRecommendation,
 } from "./api";
+import { isPayRequiredTrack } from "./audiobook-utils";
 import { Cover, SongTitle } from "./components";
 import {
   buildDailySeedsFromFavorites,
@@ -26,7 +27,7 @@ import {
   parseDailyCalendar,
 } from "./daily-utils";
 import { clock } from "./lyrics";
-import { formatFriendlyQuality } from "./results";
+import { formatFriendlyQuality, resolveTrackDisplaySize } from "./results";
 import type { SettingsTab } from "./SettingsWorkspace";
 import type {
   DailyRecommendDoneEvent,
@@ -42,6 +43,59 @@ import type {
 import "./daily.css";
 
 type CategoryFilter = "all" | "discover" | "familiar";
+
+function mergeSyncedTrack(prev: Track, next: Track): Track {
+  const prevQualities = Array.isArray(prev.qualities) ? prev.qualities : [];
+  const nextQualities = Array.isArray(next.qualities) ? next.qualities : [];
+  if (
+    prev.source === next.source &&
+    nextQualities.length === 0 &&
+    prevQualities.length > 0
+  ) {
+    return { ...next, qualities: prevQualities };
+  }
+  return next;
+}
+
+function hasTrackDetailsChanged(prev: Track, next: Track): boolean {
+  if (prev === next) return false;
+  if (prev.source !== next.source || prev.source_id !== next.source_id) {
+    return true;
+  }
+  if ((prev.size_bytes ?? null) !== (next.size_bytes ?? null)) return true;
+  if ((prev.size_label ?? null) !== (next.size_label ?? null)) return true;
+  if (prev.duration !== next.duration) return true;
+  if ((prev.cover ?? null) !== (next.cover ?? null)) return true;
+  if ((prev.playback?.codec ?? null) !== (next.playback?.codec ?? null)) {
+    return true;
+  }
+  if ((prev.playback?.bitrate ?? null) !== (next.playback?.bitrate ?? null)) {
+    return true;
+  }
+  const prevQualities = Array.isArray(prev.qualities) ? prev.qualities : [];
+  const nextQualities = Array.isArray(next.qualities) ? next.qualities : [];
+  const effectiveQualities =
+    prev.source === next.source &&
+    nextQualities.length === 0 &&
+    prevQualities.length > 0
+      ? prevQualities
+      : nextQualities;
+  if (prevQualities.length !== effectiveQualities.length) return true;
+  return prevQualities.some((q, idx) => {
+    const nq = effectiveQualities[idx];
+    return (
+      !nq ||
+      q.id !== nq.id ||
+      q.label !== nq.label ||
+      q.codec !== nq.codec ||
+      q.bitrate !== nq.bitrate ||
+      q.lossless !== nq.lossless ||
+      q.size_bytes !== nq.size_bytes ||
+      q.size_label !== nq.size_label ||
+      q.evidence !== nq.evidence
+    );
+  });
+}
 
 export function DailyRecommend({
   authenticated,
@@ -399,6 +453,24 @@ export function DailyRecommend({
     };
   }, [authenticated, closeStream, loadOrStart]);
 
+  useEffect(() => {
+    if (!current?.id) return;
+    const matched = items.find((item) => item.track.id === current.id);
+    if (!matched || !hasTrackDetailsChanged(matched.track, current)) return;
+    setItems((prev) => {
+      const idx = prev.findIndex((item) => item.track.id === current.id);
+      if (idx === -1 || !hasTrackDetailsChanged(prev[idx].track, current)) {
+        return prev;
+      }
+      const next = [...prev];
+      next[idx] = {
+        ...prev[idx],
+        track: mergeSyncedTrack(prev[idx].track, current),
+      };
+      return next;
+    });
+  }, [current, items]);
+
   const calendar = useMemo(() => parseDailyCalendar(date), [date]);
 
   const jobByTrackId = useMemo(() => {
@@ -706,172 +778,317 @@ export function DailyRecommend({
       ) : visibleItems.length === 0 ? (
         <div className="empty">当前分类下暂无曲目，可切换「全部」查看。</div>
       ) : (
-        <div className="daily-list" role="list" aria-label="每日推荐曲目列表">
-          {visibleItems.map((item, idx) => {
-            const track = item.track;
-            const isCurrent = current?.id === track.id;
-            const isFavorite = favIds.has(track.id);
-            const job = jobByTrackId.get(track.id);
-            const jobStatus = job?.status || "";
-            const isActiveDownload = [
-              "queued",
-              "resolving",
-              "downloading",
-              "enriching",
-            ].includes(jobStatus);
-            const inLibraryOrDone = item.in_library || jobStatus === "complete";
-            const primaryQuality = track.qualities?.length
-              ? formatFriendlyQuality(track.qualities[0], track)
-              : null;
-            const subtitleParts = [
-              track.artist || "未知歌手",
-              track.album || "",
-              sourceName(track.source),
-              primaryQuality?.title || "",
-            ].filter(Boolean);
+        <div className="daily-table-card">
+          <table
+            className="track-table daily-track-table"
+            aria-label="每日推荐曲目列表"
+          >
+            <thead>
+              <tr>
+                <th className="col-check col-rank">#</th>
+                <th className="col-title">曲目</th>
+                <th className="col-artist">歌手</th>
+                <th className="col-album">专辑</th>
+                <th className="col-source">音源</th>
+                <th className="col-versions">音质版本</th>
+                <th className="col-meta">时长 / 大小</th>
+                <th className="col-actions">操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              {visibleItems.map((item, idx) => {
+                const track = item.track;
+                const isCurrent = current?.id === track.id;
+                const isFavorite = favIds.has(track.id);
+                const job = jobByTrackId.get(track.id);
+                const jobStatus = job?.status || "";
+                const isActiveDownload = [
+                  "queued",
+                  "resolving",
+                  "downloading",
+                  "enriching",
+                ].includes(jobStatus);
+                const inLibraryOrDone =
+                  item.in_library || jobStatus === "complete";
+                const qualities = Array.isArray(track.qualities)
+                  ? track.qualities
+                  : [];
+                const primaryQuality = qualities[0];
+                const primaryFriendly = primaryQuality
+                  ? formatFriendlyQuality(primaryQuality, track)
+                  : null;
+                const extraCount = Math.max(0, qualities.length - 1);
+                const isPaywallRow = isPayRequiredTrack(track);
+                const durationLabel = track.duration
+                  ? clock(track.duration)
+                  : "—";
+                const sizeLabel = resolveTrackDisplaySize(track);
 
-            return (
-              <div
-                key={track.id}
-                role="listitem"
-                className={`daily-row ${isCurrent ? "is-playing" : ""}`}
-              >
-                <span className="daily-rank" aria-hidden="true">
-                  {String(idx + 1).padStart(2, "0")}
-                </span>
+                return (
+                  <tr key={track.id} className={isCurrent ? "current" : ""}>
+                    <td className="col-check col-rank">
+                      <span className="daily-rank">
+                        {String(idx + 1).padStart(2, "0")}
+                      </span>
+                    </td>
 
-                <Cover
-                  track={track}
-                  playing={isCurrent && playing}
-                  onPlay={() => onPlay(track, visibleTracks)}
-                />
+                    <td className="col-title">
+                      <div className="track">
+                        <Cover
+                          track={track}
+                          playing={playing && isCurrent}
+                          onPlay={() => onPlay(track, visibleTracks)}
+                        />
+                        <div className="song-copy">
+                          <div className="song-title-row">
+                            <SongTitle
+                              className="song-name"
+                              track={track}
+                              onPlay={() => onPlay(track, visibleTracks)}
+                            />
+                            {inLibraryOrDone ? (
+                              <span className="daily-inline-pill is-library">
+                                已入库
+                              </span>
+                            ) : item.category === "familiar" ? (
+                              <span className="daily-inline-pill is-familiar">
+                                私藏重温
+                              </span>
+                            ) : null}
+                          </div>
+                          {item.reason && (
+                            <div
+                              className="daily-reason-line"
+                              title={item.reason}
+                            >
+                              {item.reason}
+                            </div>
+                          )}
+                          <div
+                            className="song-meta mobile-only"
+                            title={`${track.artist || "未知歌手"} / ${track.album || "未知专辑"}`}
+                          >
+                            {track.artist || "未知歌手"} ·{" "}
+                            {track.album || "未知专辑"}
+                          </div>
+                        </div>
+                      </div>
+                    </td>
 
-                <div className="daily-row-main">
-                  <div className="daily-row-titleline">
-                    <SongTitle
-                      track={track}
-                      onPlay={() => onPlay(track, visibleTracks)}
-                    />
-                    <span
-                      className={`daily-source-badge ${
-                        inLibraryOrDone
-                          ? "is-library"
-                          : item.category === "familiar"
-                            ? "is-familiar"
-                            : "is-discover"
-                      }`}
+                    <td
+                      className="col-artist"
+                      data-label="歌手"
+                      title={track.artist || "-"}
                     >
-                      {inLibraryOrDone
-                        ? "已在曲库"
-                        : item.category === "familiar"
-                          ? "口味延伸"
-                          : "全网发现"}
-                    </span>
-                    {primaryQuality?.isLossless && (
-                      <span className="daily-quality-pill">无损</span>
-                    )}
-                  </div>
+                      <span>{track.artist || "-"}</span>
+                    </td>
 
-                  <div className="daily-row-meta">
-                    {subtitleParts.join(" · ")}
-                  </div>
-
-                  {item.reason && (
-                    <div className="daily-row-reason" title={item.reason}>
-                      {item.reason}
-                    </div>
-                  )}
-                </div>
-
-                <span className="daily-row-duration">
-                  {track.duration ? clock(track.duration) : "—"}
-                </span>
-
-                <div className="daily-row-actions">
-                  <button
-                    type="button"
-                    className="row-play"
-                    aria-label={`播放 ${track.title}`}
-                    title="播放"
-                    onClick={() => onPlay(track, visibleTracks)}
-                  >
-                    <Play aria-hidden="true" />
-                    <span>播放</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    className={`icon-button favorite ${isFavorite ? "on" : ""}`}
-                    aria-label={
-                      isFavorite
-                        ? `取消收藏 ${track.title}`
-                        : `收藏 ${track.title}`
-                    }
-                    aria-pressed={isFavorite}
-                    title={isFavorite ? "取消收藏" : "收藏"}
-                    onClick={() => onFavorite(track)}
-                  >
-                    <Heart aria-hidden="true" />
-                  </button>
-
-                  {track.source === "navidrome" ? (
-                    <a
-                      className="icon-button"
-                      aria-label={`下载 ${track.title}`}
-                      title="下载 Navidrome 原文件"
-                      href={navidromeSingleDownloadUrl(track.source_id)}
-                      download={`${track.title}.${track.playback?.codec || "audio"}`}
+                    <td
+                      className="col-album"
+                      data-label="专辑"
+                      title={track.album || "-"}
                     >
-                      <Download aria-hidden="true" />
-                    </a>
-                  ) : isDailyItemEnqueueable(item) && !inLibraryOrDone ? (
-                    <button
-                      type="button"
-                      className={`icon-button ${isActiveDownload ? "active" : ""}`}
-                      disabled={isActiveDownload}
-                      aria-label={
-                        isActiveDownload
-                          ? `${track.title} 正在入库`
-                          : `下载 ${track.title} 到曲库`
-                      }
-                      title={isActiveDownload ? "下载入库中" : "下载到曲库"}
-                      onClick={() => onDownload([track])}
-                    >
-                      <Download aria-hidden="true" />
-                    </button>
-                  ) : (
-                    <span
-                      className="daily-inlib-check"
-                      title={inLibraryOrDone ? "已在曲库" : "本地音源"}
-                      aria-label={inLibraryOrDone ? "已在曲库" : "本地音源"}
-                    >
-                      <Check aria-hidden="true" />
-                    </span>
-                  )}
+                      <span>{track.album || "-"}</span>
+                    </td>
 
-                  <button
-                    type="button"
-                    className="icon-button"
-                    aria-label={`下一首播放 ${track.title}`}
-                    title="下一首播放 / 加入待播"
-                    onClick={() => onPlayNext(track)}
-                  >
-                    <Plus aria-hidden="true" />
-                  </button>
+                    <td className="track-source col-source" data-label="音源">
+                      <span className="source-inline">
+                        {sourceName(track.source)}
+                      </span>
+                    </td>
 
-                  <button
-                    type="button"
-                    className="icon-button"
-                    aria-label={`加入歌单 ${track.title}`}
-                    title="加入歌单"
-                    onClick={() => onAddToPlaylist([track])}
-                  >
-                    <ListMusic aria-hidden="true" />
-                  </button>
-                </div>
-              </div>
-            );
-          })}
+                    <td
+                      className="track-versions col-versions"
+                      data-label="音质版本"
+                    >
+                      {track.source === "navidrome" ||
+                      (track.source === "local" && !qualities.length) ? (
+                        <span className="quality-inline">
+                          {track.playback?.codec?.toUpperCase() || "原格式"}
+                        </span>
+                      ) : isPaywallRow ? (
+                        <button
+                          type="button"
+                          className="quality quality-paywall"
+                          aria-label={`${track.title} 需登录或付费`}
+                          title="付费或需登录内容，请先在插件设置中配置有效凭证"
+                          onClick={() =>
+                            onNotice(
+                              "该内容需要对应音源的付费或登录权限，请先在插件设置中配置有效凭证",
+                            )
+                          }
+                        >
+                          <span className="quality-inline is-paywall">
+                            需登录 / 付费
+                          </span>
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className="quality"
+                          aria-label={`选择 ${track.title} 下载版本`}
+                          title={
+                            qualities.length
+                              ? qualities
+                                  .map(
+                                    (q) =>
+                                      formatFriendlyQuality(q, track).title,
+                                  )
+                                  .join(" / ")
+                              : "点击查看可用音质"
+                          }
+                          onClick={() => onDownload([track])}
+                        >
+                          {primaryQuality && primaryFriendly ? (
+                            <>
+                              <span
+                                className={`quality-inline ${primaryFriendly.isLossless ? "is-lossless" : ""}`}
+                                title={
+                                  primaryQuality.evidence === "engine"
+                                    ? [
+                                        primaryFriendly.title,
+                                        primaryFriendly.subtitle,
+                                        "已确认可用版本",
+                                      ]
+                                        .filter(Boolean)
+                                        .join(" · ")
+                                    : [
+                                        primaryFriendly.title,
+                                        primaryFriendly.subtitle,
+                                        primaryFriendly.needsLogin
+                                          ? "需要账号权限"
+                                          : "点击选择并确认下载音质",
+                                      ]
+                                        .filter(Boolean)
+                                        .join(" · ")
+                                }
+                              >
+                                {primaryFriendly.title}
+                              </span>
+                              {extraCount > 0 && (
+                                <span className="quality-more">
+                                  · +{extraCount}
+                                </span>
+                              )}
+                            </>
+                          ) : (
+                            <span className="quality-inline is-pending">
+                              音质待确认
+                            </span>
+                          )}
+                        </button>
+                      )}
+                    </td>
+
+                    <td className="col-meta" data-label="时长 / 大小">
+                      <div className="meta-stack">
+                        <span className="duration">{durationLabel}</span>
+                        <span className="track-size">{sizeLabel}</span>
+                      </div>
+                    </td>
+
+                    <td className="track-action col-actions">
+                      <div className="row-action-cluster">
+                        <button
+                          type="button"
+                          className="row-play"
+                          aria-label={`播放 ${track.title}`}
+                          title="播放"
+                          onClick={() => onPlay(track, visibleTracks)}
+                        >
+                          <Play aria-hidden="true" />
+                        </button>
+
+                        <button
+                          type="button"
+                          className={`icon-button favorite ${isFavorite ? "on" : ""}`}
+                          aria-label={
+                            isFavorite
+                              ? `取消收藏 ${track.title}`
+                              : `收藏 ${track.title}`
+                          }
+                          aria-pressed={isFavorite}
+                          title={isFavorite ? "取消收藏" : "收藏"}
+                          onClick={() => onFavorite(track)}
+                        >
+                          <Heart aria-hidden="true" />
+                        </button>
+
+                        {track.source === "navidrome" ? (
+                          <a
+                            className="icon-button"
+                            aria-label={`下载 ${track.title}`}
+                            title="下载 Navidrome 原文件"
+                            href={navidromeSingleDownloadUrl(track.source_id)}
+                            download={`${track.title}.${track.playback?.codec || "audio"}`}
+                          >
+                            <Download aria-hidden="true" />
+                          </a>
+                        ) : isDailyItemEnqueueable(item) && !inLibraryOrDone ? (
+                          <button
+                            type="button"
+                            className={`icon-button ${isActiveDownload ? "active" : ""}`}
+                            disabled={isActiveDownload}
+                            aria-label={
+                              isActiveDownload
+                                ? `${track.title} 正在入库`
+                                : `下载 ${track.title} 到曲库`
+                            }
+                            title={
+                              isActiveDownload ? "下载入库中" : "下载到曲库"
+                            }
+                            onClick={() => onDownload([track])}
+                          >
+                            <Download aria-hidden="true" />
+                          </button>
+                        ) : isPaywallRow && !inLibraryOrDone ? (
+                          <button
+                            type="button"
+                            className="icon-button"
+                            disabled
+                            aria-label={`下载 ${track.title}`}
+                            title="付费或需登录内容，请先在插件设置中配置有效凭证"
+                          >
+                            <Download aria-hidden="true" />
+                          </button>
+                        ) : (
+                          <span
+                            className="daily-inlib-check"
+                            title={inLibraryOrDone ? "已在曲库" : "本地音源"}
+                            aria-label={
+                              inLibraryOrDone ? "已在曲库" : "本地音源"
+                            }
+                          >
+                            <Check aria-hidden="true" />
+                          </span>
+                        )}
+
+                        <button
+                          type="button"
+                          className="icon-button"
+                          aria-label={`下一首播放 ${track.title}`}
+                          title="下一首播放 / 加入待播"
+                          onClick={() => onPlayNext(track)}
+                        >
+                          <Plus aria-hidden="true" />
+                        </button>
+
+                        <button
+                          type="button"
+                          className="icon-button"
+                          aria-label={`加入歌单 ${track.title}`}
+                          title="加入歌单"
+                          onClick={() => onAddToPlaylist([track])}
+                        >
+                          <ListMusic aria-hidden="true" />
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
         </div>
       )}
     </section>

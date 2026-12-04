@@ -1990,6 +1990,12 @@ export function App() {
         throw new Error(
           prepared.playback.detail || "曲目暂不可试听，请更换音源",
         );
+      if (
+        prepared.source !== track.source &&
+        prepared.playback?.detail?.trim()
+      ) {
+        setNotice(prepared.playback.detail.trim());
+      }
       const element = audio.current!;
       stage = "format";
       if (!canPlayAudioCodec(element, prepared.playback.codec))
