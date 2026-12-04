@@ -63,6 +63,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.SingletonImageLoader
 import coil3.compose.LocalPlatformContext
+import io.github.agonie0v0.melokeep.shared.MeloConnectionHealth
 import io.github.agonie0v0.melokeep.shared.MeloGitHubRelease
 import io.github.agonie0v0.melokeep.shared.MeloSettingsController
 import io.github.agonie0v0.melokeep.shared.MeloSettingsStore
@@ -99,11 +100,23 @@ fun IosHubProfileRoute(
 	val hostNavBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 	val meloCfg = settingsState.serverConfig
 	val activeServer = libState.activeServer
-	val meloConnected = meloCfg.isAuthenticated
+	val meloHealth = if (!meloCfg.isConfigured) {
+		MeloConnectionHealth.UNCONFIGURED
+	} else {
+		settingsState.connectionHealth
+	}
+	val meloConnected = meloHealth == MeloConnectionHealth.CONNECTED
+	val meloAuthExpired = meloHealth == MeloConnectionHealth.AUTH_EXPIRED
+	val meloChecking = meloHealth == MeloConnectionHealth.CHECKING
+	val meloUnreachable = meloHealth == MeloConnectionHealth.UNREACHABLE
 	val navidromeConnected = activeServer != null
 	val appVersion = remember { IosSettingsResolveAppVersion() }
 	val displayCurrentVersion = remember(appVersion) {
 		normalizeIosVersionLabel(appVersion, fallback = "1.0.0")
+	}
+
+	LaunchedEffect(meloCfg.isConfigured, settingsState.activeProfileId) {
+		settingsController.verifyConnection()
 	}
 
 	var showServerSheet by rememberSaveable { mutableStateOf(false) }
@@ -178,16 +191,103 @@ fun IosHubProfileRoute(
 			),
 			verticalArrangement = Arrangement.spacedBy(20.dp),
 		) {
-			// 顶部双服务状态总览卡
+			// 顶部双服务状态总览卡（100% 纯只读展示）
 			item(key = "ios-hub-overview", contentType = "hub-overview") {
-				val connectedCount = (if (meloConnected) 1 else 0) + (if (navidromeConnected) 1 else 0)
-				val statusBadgeText = when (connectedCount) {
-					2 -> "双服务在线"
-					1 -> "单服务在线"
+				val onlineCount = (if (meloConnected) 1 else 0) + (if (navidromeConnected) 1 else 0)
+				val statusBadgeText = when {
+					meloAuthExpired -> "需重新登录"
+					onlineCount == 2 -> "双服务在线"
+					onlineCount == 1 -> "单服务在线"
+					meloChecking -> "连接检测中"
+					meloUnreachable -> "连接异常"
 					else -> "尚未连接"
+				}
+				val statusBadgeAccent = when {
+					meloAuthExpired -> MaterialTheme.colorScheme.error
+					onlineCount == 2 -> MaterialTheme.colorScheme.meloPositive
+					onlineCount == 1 || meloChecking -> MaterialTheme.colorScheme.primary
+					meloUnreachable -> MaterialTheme.colorScheme.meloGoldText
+					else -> MaterialTheme.colorScheme.onSurfaceVariant
+				}
+				val statusBadgeDotColor = when {
+					meloAuthExpired -> MaterialTheme.colorScheme.error
+					onlineCount == 2 -> MaterialTheme.colorScheme.meloPositive
+					onlineCount == 1 || meloChecking -> MaterialTheme.colorScheme.primary
+					meloUnreachable -> MaterialTheme.colorScheme.meloGoldText
+					else -> MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)
+				}
+				val statusBadgeBg = when {
+					meloAuthExpired -> MaterialTheme.colorScheme.error.copy(alpha = 0.14f)
+					onlineCount > 0 || meloChecking || meloUnreachable -> statusBadgeAccent.copy(alpha = 0.12f)
+					else -> MaterialTheme.colorScheme.surfaceContainerHigh
+				}
+				val statusBadgeBorder = when {
+					meloAuthExpired -> MaterialTheme.colorScheme.error.copy(alpha = 0.38f)
+					onlineCount > 0 || meloChecking || meloUnreachable -> statusBadgeAccent.copy(alpha = 0.28f)
+					else -> MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)
 				}
 				val meloTitle = meloCfg.effectiveName.ifBlank { "MeloKeep" }
 				val navidromeTitle = activeServer?.name?.trim()?.ifBlank { "Navidrome" } ?: "Navidrome"
+
+				val (meloStatusLabel, meloDotColor, meloStatusTextColor) = when (meloHealth) {
+					MeloConnectionHealth.CONNECTED -> Triple(
+						"已连接",
+						MaterialTheme.colorScheme.meloPositive,
+						MaterialTheme.colorScheme.meloPositive,
+					)
+					MeloConnectionHealth.AUTH_EXPIRED -> Triple(
+						"需重新登录",
+						MaterialTheme.colorScheme.error,
+						MaterialTheme.colorScheme.error,
+					)
+					MeloConnectionHealth.UNREACHABLE -> Triple(
+						"无法连接",
+						MaterialTheme.colorScheme.meloGoldText,
+						MaterialTheme.colorScheme.meloGoldText,
+					)
+					MeloConnectionHealth.CHECKING -> Triple(
+						"检测中",
+						MaterialTheme.colorScheme.primary,
+						MaterialTheme.colorScheme.primary,
+					)
+					MeloConnectionHealth.UNCONFIGURED -> Triple(
+						"未连接",
+						MaterialTheme.colorScheme.outline.copy(alpha = 0.55f),
+						MaterialTheme.colorScheme.onSurfaceVariant,
+					)
+				}
+				val meloContainerColor = when {
+					meloAuthExpired -> MaterialTheme.colorScheme.error.copy(alpha = 0.08f)
+					meloConnected -> MaterialTheme.colorScheme.meloPositive.copy(alpha = 0.08f)
+					else -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f)
+				}
+				val meloBorderColor = when {
+					meloAuthExpired -> MaterialTheme.colorScheme.error.copy(alpha = 0.38f)
+					meloConnected -> MaterialTheme.colorScheme.meloPositive.copy(alpha = 0.35f)
+					else -> MaterialTheme.colorScheme.outline.copy(alpha = 0.28f)
+				}
+
+				val navidromeStatusLabel = if (navidromeConnected) "已连接" else "未连接"
+				val navidromeDotColor = if (navidromeConnected) {
+					MaterialTheme.colorScheme.meloPositive
+				} else {
+					MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
+				}
+				val navidromeStatusTextColor = if (navidromeConnected) {
+					MaterialTheme.colorScheme.meloPositive
+				} else {
+					MaterialTheme.colorScheme.onSurfaceVariant
+				}
+				val navidromeContainerColor = if (navidromeConnected) {
+					MaterialTheme.colorScheme.meloPositive.copy(alpha = 0.08f)
+				} else {
+					MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f)
+				}
+				val navidromeBorderColor = if (navidromeConnected) {
+					MaterialTheme.colorScheme.meloPositive.copy(alpha = 0.35f)
+				} else {
+					MaterialTheme.colorScheme.outline.copy(alpha = 0.28f)
+				}
 
 				IosGroupedCard {
 					Column(modifier = Modifier.fillMaxWidth()) {
@@ -199,30 +299,35 @@ fun IosHubProfileRoute(
 							horizontalArrangement = Arrangement.SpaceBetween,
 						) {
 							Text(
-								text = "服务状态",
+								text = "连接与状态",
 								style = MaterialTheme.typography.titleSmall,
 								fontWeight = FontWeight.SemiBold,
 								color = MaterialTheme.colorScheme.onSurface,
 							)
 							Surface(
 								shape = CircleShape,
-								color = if (connectedCount > 0) {
-									MaterialTheme.colorScheme.meloPositive.copy(alpha = 0.14f)
-								} else {
-									MaterialTheme.colorScheme.surfaceContainerHigh
-								},
+								color = statusBadgeBg,
+								border = BorderStroke(IosHairlineWidth, statusBadgeBorder),
 							) {
-								Text(
-									text = statusBadgeText,
-									style = MaterialTheme.typography.labelSmall,
-									fontWeight = FontWeight.Medium,
-									color = if (connectedCount > 0) {
-										MaterialTheme.colorScheme.meloPositive
-									} else {
-										MaterialTheme.colorScheme.onSurfaceVariant
-									},
-									modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-								)
+								Row(
+									modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+									verticalAlignment = Alignment.CenterVertically,
+									horizontalArrangement = Arrangement.spacedBy(5.dp),
+								) {
+									Box(
+										modifier = Modifier
+											.size(6.dp)
+											.clip(CircleShape)
+											.background(statusBadgeDotColor),
+									)
+									Text(
+										text = statusBadgeText,
+										style = MaterialTheme.typography.labelSmall,
+										fontWeight = FontWeight.Medium,
+										color = statusBadgeAccent,
+										maxLines = 1,
+									)
+								}
 							}
 						}
 
@@ -234,22 +339,20 @@ fun IosHubProfileRoute(
 						) {
 							IosHubOverviewServiceCapsule(
 								title = meloTitle,
-								statusLabel = if (meloConnected) "已连接" else "未连接",
-								connected = meloConnected,
-								onClick = {
-									serverSheetInitialTab = 0
-									showServerSheet = true
-								},
+								statusLabel = meloStatusLabel,
+								dotColor = meloDotColor,
+								statusTextColor = meloStatusTextColor,
+								containerColor = meloContainerColor,
+								borderColor = meloBorderColor,
 								modifier = Modifier.weight(1f),
 							)
 							IosHubOverviewServiceCapsule(
 								title = navidromeTitle,
-								statusLabel = if (navidromeConnected) "已连接" else "未连接",
-								connected = navidromeConnected,
-								onClick = {
-									serverSheetInitialTab = 1
-									showServerSheet = true
-								},
+								statusLabel = navidromeStatusLabel,
+								dotColor = navidromeDotColor,
+								statusTextColor = navidromeStatusTextColor,
+								containerColor = navidromeContainerColor,
+								borderColor = navidromeBorderColor,
 								modifier = Modifier.weight(1f),
 							)
 						}
@@ -267,13 +370,8 @@ fun IosHubProfileRoute(
 								text = "缓存 ${cacheClearHint ?: formatBytesHuman(tempCacheBytes)}",
 								style = MaterialTheme.typography.labelMedium.tabularNums(),
 								color = MaterialTheme.colorScheme.onSurfaceVariant,
-								modifier = Modifier
-									.clip(RoundedCornerShape(6.dp))
-									.clickable {
-										cacheClearHint = null
-										showStorageSheet = true
-									}
-									.padding(horizontal = 4.dp, vertical = 2.dp),
+								maxLines = 1,
+								overflow = TextOverflow.Ellipsis,
 							)
 
 							Text(
@@ -285,10 +383,8 @@ fun IosHubProfileRoute(
 								} else {
 									MaterialTheme.colorScheme.onSurfaceVariant
 								},
-								modifier = Modifier
-									.clip(RoundedCornerShape(6.dp))
-									.clickable { showUpdateDialog = true }
-									.padding(horizontal = 4.dp, vertical = 2.dp),
+								maxLines = 1,
+								overflow = TextOverflow.Ellipsis,
 							)
 						}
 					}
@@ -298,8 +394,13 @@ fun IosHubProfileRoute(
 			// 分组 1：服务与同步
 			item(key = "ios-hub-group-services", contentType = "hub-group") {
 				val serverSummary = when {
+					meloAuthExpired -> "MeloKeep 需重新登录"
 					meloConnected && navidromeConnected -> "双服务已连"
 					meloConnected -> "MeloKeep"
+					meloUnreachable && navidromeConnected -> "MeloKeep 无法连接 · Navidrome"
+					meloUnreachable -> "MeloKeep 无法连接"
+					meloChecking && navidromeConnected -> "MeloKeep 检测中 · Navidrome"
+					meloChecking -> "MeloKeep 检测中"
 					navidromeConnected -> "Navidrome"
 					else -> "未连接"
 				}
@@ -320,9 +421,14 @@ fun IosHubProfileRoute(
 							iconTint = MaterialTheme.colorScheme.primary,
 							title = "服务器连接",
 							value = serverSummary,
-							valueHighlight = meloConnected || navidromeConnected,
+							valueHighlight = meloAuthExpired || meloConnected || navidromeConnected,
+							badgeDotColor = when {
+								meloAuthExpired -> MaterialTheme.colorScheme.error
+								meloUnreachable -> MaterialTheme.colorScheme.meloGoldText
+								else -> null
+							},
 							onClick = {
-								serverSheetInitialTab = if (!meloConnected && navidromeConnected) 1 else 0
+								serverSheetInitialTab = if (meloAuthExpired || meloCfg.isConfigured || !navidromeConnected) 0 else 1
 								showServerSheet = true
 							},
 						)
@@ -580,21 +686,18 @@ fun IosHubProfileRoute(
 private fun IosHubOverviewServiceCapsule(
 	title: String,
 	statusLabel: String,
-	connected: Boolean,
-	onClick: () -> Unit,
+	dotColor: Color,
+	statusTextColor: Color,
+	containerColor: Color,
+	borderColor: Color,
 	modifier: Modifier = Modifier,
 ) {
 	Surface(
-		onClick = onClick,
 		shape = RoundedCornerShape(12.dp),
-		color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f),
+		color = containerColor,
 		border = BorderStroke(
 			width = IosHairlineWidth,
-			color = if (connected) {
-				MaterialTheme.colorScheme.meloPositive.copy(alpha = 0.35f)
-			} else {
-				MaterialTheme.colorScheme.outline.copy(alpha = 0.28f)
-			},
+			color = borderColor,
 		),
 		modifier = modifier,
 	) {
@@ -620,22 +723,12 @@ private fun IosHubOverviewServiceCapsule(
 					modifier = Modifier
 						.size(7.dp)
 						.clip(CircleShape)
-						.background(
-							if (connected) {
-								MaterialTheme.colorScheme.meloPositive
-							} else {
-								MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
-							},
-						),
+						.background(dotColor),
 				)
 				Text(
 					text = statusLabel,
 					style = MaterialTheme.typography.labelSmall,
-					color = if (connected) {
-						MaterialTheme.colorScheme.meloPositive
-					} else {
-						MaterialTheme.colorScheme.onSurfaceVariant
-					},
+					color = statusTextColor,
 					maxLines = 1,
 					overflow = TextOverflow.Ellipsis,
 				)
