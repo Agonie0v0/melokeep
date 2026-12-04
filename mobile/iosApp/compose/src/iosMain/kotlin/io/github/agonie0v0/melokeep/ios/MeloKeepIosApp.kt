@@ -23,9 +23,9 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -107,6 +107,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.SliderState
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -132,10 +133,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
@@ -152,6 +156,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
@@ -1671,9 +1676,13 @@ private fun NowPlayingProgressControls(
 	sliderState.value = displayFraction
 
 	val primaryColor = MaterialTheme.colorScheme.primary
-	val bufferedColor = primaryColor.copy(alpha = 0.34f)
-	val unbufferedColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.32f)
-	val thumbBorderColor = MaterialTheme.colorScheme.surface
+	val bufferedColor = primaryColor.copy(alpha = 0.32f)
+	val sliderColors = SliderDefaults.colors(
+		thumbColor = primaryColor,
+		activeTrackColor = primaryColor,
+		inactiveTrackColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+	)
+	val bufferedPath = remember { Path() }
 
 	val shortCodec = remember(formatBadge) {
 		formatBadge.substringBefore(" • ").trim().ifBlank { formatBadge.trim() }
@@ -1713,43 +1722,70 @@ private fun NowPlayingProgressControls(
 			},
 			modifier = Modifier.fillMaxWidth(),
 			enabled = durationMs > 0L,
-			thumb = { _ ->
+			colors = sliderColors,
+			track = { state ->
 				Box(
-					modifier = Modifier
-						.size(14.dp)
-						.graphicsLayer {
-							val scale = if (isDraggingSlider) 1.18f else 1f
-							scaleX = scale
-							scaleY = scale
-						}
-						.clip(CircleShape)
-						.background(primaryColor)
-						.border(2.dp, thumbBorderColor, CircleShape),
-				)
-			},
-			track = { _ ->
-				Box(
-					modifier = Modifier
-						.fillMaxWidth()
-						.height(4.dp)
-						.clip(CircleShape)
-						.background(unbufferedColor),
+					modifier = Modifier.fillMaxWidth(),
+					contentAlignment = Alignment.CenterStart,
 				) {
-					if (bufferedFraction > 0f) {
-						Box(
+					SliderDefaults.Track(
+						sliderState = state,
+						enabled = durationMs > 0L,
+						colors = sliderColors,
+					)
+					if (durationMs > 0L && bufferedFraction > displayFraction) {
+						Canvas(
 							modifier = Modifier
-								.fillMaxWidth(bufferedFraction)
-								.fillMaxHeight()
-								.background(bufferedColor, CircleShape),
-						)
-					}
-					if (displayFraction > 0f) {
-						Box(
-							modifier = Modifier
-								.fillMaxWidth(displayFraction)
-								.fillMaxHeight()
-								.background(primaryColor, CircleShape),
-						)
+								.matchParentSize()
+								.clip(CircleShape),
+						) {
+							val trackWidth = size.width
+							val trackHeight = size.height
+							if (trackWidth <= 0f || trackHeight <= 0f) return@Canvas
+							val thumbGapPx = if (isDraggingSlider) 7.dp.toPx() else 8.dp.toPx()
+							val startOffset = (displayFraction * trackWidth + thumbGapPx).coerceAtLeast(0f)
+							val endOffset = (bufferedFraction * trackWidth).coerceIn(0f, trackWidth)
+							if (endOffset <= startOffset) return@Canvas
+
+							val isRtl = layoutDirection == LayoutDirection.Rtl
+							val segLeft = if (isRtl) trackWidth - endOffset else startOffset
+							val segRight = if (isRtl) trackWidth - startOffset else endOffset
+							val segWidth = (segRight - segLeft).coerceAtLeast(0f)
+							if (segWidth <= 0f) return@Canvas
+
+							val outerRadius = trackHeight / 2f
+							val maxSegRadius = if (segWidth < trackHeight) segWidth / 2f else outerRadius
+							val innerRadius = 2.dp.toPx().coerceAtMost(maxSegRadius)
+							val endRadius = if (bufferedFraction >= 0.99f) maxSegRadius else innerRadius
+							val thumbCorner = CornerRadius(innerRadius, innerRadius)
+							val endCorner = CornerRadius(endRadius, endRadius)
+							val roundRect = if (isRtl) {
+								RoundRect(
+									left = segLeft,
+									top = 0f,
+									right = segRight,
+									bottom = trackHeight,
+									topLeftCornerRadius = endCorner,
+									topRightCornerRadius = thumbCorner,
+									bottomRightCornerRadius = thumbCorner,
+									bottomLeftCornerRadius = endCorner,
+								)
+							} else {
+								RoundRect(
+									left = segLeft,
+									top = 0f,
+									right = segRight,
+									bottom = trackHeight,
+									topLeftCornerRadius = thumbCorner,
+									topRightCornerRadius = endCorner,
+									bottomRightCornerRadius = endCorner,
+									bottomLeftCornerRadius = thumbCorner,
+								)
+							}
+							bufferedPath.reset()
+							bufferedPath.addRoundRect(roundRect)
+							drawPath(path = bufferedPath, color = bufferedColor)
+						}
 					}
 				}
 			},
