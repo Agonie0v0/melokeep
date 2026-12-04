@@ -1765,3 +1765,49 @@ func TestPayRequiredNormalizationAndResolveJSMap(t *testing.T) {
 		t.Fatalf("paid track JS map mismatch: got %q want %q", resPaid[0].Variant.Label, wantPaidLabel)
 	}
 }
+
+func TestPluginMemoryWatchdogInterruptsRunawayAllocation(t *testing.T) {
+	pool := transport.NewPool()
+	defer pool.CloseAll()
+	script := `
+		module.exports = {
+			manifest: {
+				apiVersion: 1,
+				id: "oom-test",
+				name: "OOM Test",
+				version: "1.0.0",
+				capabilities: { search: true }
+			},
+			search(ctx, opts) {
+				// Sustained, materialized allocation (typed arrays): grows
+				// the retained heap by ~8 MiB per iteration up to ~2 GiB,
+				// slowly enough for the memory watchdog to sample it.
+				const parts = [];
+				for (let i = 0; i < 256; i++) {
+					const b = new Uint8Array(8 << 20);
+					for (let j = 0; j < b.length; j += 65536) { b[j] = i; }
+					parts.push(b);
+				}
+				return [{ sourceId: "x", title: "" + parts.length, artist: "y" }];
+			},
+			resolve(ctx, track) { return []; }
+		};
+	`
+	compiled, err := plugin.ParseAndCompile(script)
+	if err != nil {
+		t.Fatalf("ParseAndCompile: %v", err)
+	}
+	prov, err := plugin.NewProvider(compiled, plugin.ProviderOptions{Pool: pool})
+	if err != nil {
+		t.Fatalf("NewProvider: %v", err)
+	}
+	snap := config.NewSnapshot(config.DefaultRuntimeConfig(), config.DefaultResourceBudgets())
+	reqCtx := provider.WithRequestContext(context.Background(), provider.RequestContext{Config: snap})
+	_, err = prov.Search(reqCtx, model.SearchOptions{Keyword: "oom"}, nil)
+	if err == nil {
+		t.Fatal("expected runaway allocation to be interrupted by the memory watchdog")
+	}
+	if !strings.Contains(err.Error(), "内存") {
+		t.Fatalf("expected memory-limit error, got %v", err)
+	}
+}

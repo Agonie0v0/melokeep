@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/agonie0v0/melokeep/internal/model"
@@ -21,9 +23,30 @@ const (
 	DefaultInvokeTimeout = 15 * time.Second
 	// MaxPluginLogs caps retained diagnostic log entries per plugin invocation.
 	MaxPluginLogs = 100
+	// MaxPluginHeapGrowth bounds heap growth attributable to a single plugin
+	// invocation. goja offers no per-VM heap cap, so a watchdog samples
+	// MemStats and interrupts the VM past this growth (see invokeCompiledPlugin).
+	// It is a pragmatic ceiling, not an exact per-VM accounting: concurrent
+	// invocations share the process heap, so a busy process may trip it early.
+	MaxPluginHeapGrowth = 256 << 20 // 256 MiB
+	// pluginMemSampleInterval is how often the memory watchdog samples heap usage.
+	pluginMemSampleInterval = 100 * time.Millisecond
 )
 
 var errEmitLimitReached = errors.New("plugin emit limit reached")
+var errPluginHeapLimit = errors.New("plugin heap growth limit exceeded")
+
+func readHeapAlloc() uint64 {
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m)
+	return m.HeapAlloc
+}
+
+// heapGrowthExceeded reports whether current heap usage has grown more
+// than limit bytes over the baseline sampled at invocation start.
+func heapGrowthExceeded(baseline, current, limit uint64) bool {
+	return current > baseline && current-baseline > limit
+}
 
 type logCollectorKey struct{}
 
@@ -241,12 +264,30 @@ func invokeCompiledPlugin(
 
 	stopWatch := make(chan struct{})
 	watchDone := make(chan struct{})
+	var memExceeded atomic.Bool
+	heapBaseline := readHeapAlloc()
 	go func() {
 		defer close(watchDone)
-		select {
-		case <-runCtx.Done():
-			vm.Interrupt(runCtx.Err())
-		case <-stopWatch:
+		ticker := time.NewTicker(pluginMemSampleInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-runCtx.Done():
+				vm.Interrupt(runCtx.Err())
+				return
+			case <-stopWatch:
+				return
+			case <-ticker.C:
+				// The 15s interrupt bounds CPU time but not allocation: a
+				// plugin allocating in a tight loop could OOM the whole
+				// single-process server on a small NAS. Interrupt it when
+				// heap growth attributable to this call exceeds the cap.
+				if heapGrowthExceeded(heapBaseline, readHeapAlloc(), MaxPluginHeapGrowth) {
+					memExceeded.Store(true)
+					vm.Interrupt(errPluginHeapLimit)
+					return
+				}
+			}
 		}
 	}()
 	defer func() {
@@ -260,6 +301,9 @@ func invokeCompiledPlugin(
 	}()
 
 	if _, err := vm.RunProgram(compiled.Program); err != nil {
+		if memExceeded.Load() {
+			return nil, model.WrapError(model.ErrRateLimited, http.StatusTooManyRequests, "插件单次调用内存增长超过上限", errPluginHeapLimit)
+		}
 		return nil, classifyPluginExecError(runCtx, emitStopErr, err)
 	}
 
@@ -281,6 +325,9 @@ func invokeCompiledPlugin(
 
 	resVal, err := fn(exportsObj, jsArgs...)
 	if err != nil {
+		if memExceeded.Load() {
+			return nil, model.WrapError(model.ErrRateLimited, http.StatusTooManyRequests, "插件单次调用内存增长超过上限", errPluginHeapLimit)
+		}
 		return nil, classifyPluginExecError(runCtx, emitStopErr, err)
 	}
 
