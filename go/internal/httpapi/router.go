@@ -22,15 +22,22 @@ import (
 )
 
 const (
-	resolveCacheTTL      = 60 * time.Second
-	playbackLogWindow    = 5 * time.Second
-	playbackLogMaxKeys   = 128
-	legacyTaskMaxEntries = 200
+	resolveCacheTTL         = 60 * time.Second
+	fallbackResolveCacheTTL = 10 * time.Minute
+	playbackLogWindow       = 5 * time.Second
+	playbackLogMaxKeys      = 128
+	legacyTaskMaxEntries    = 200
 )
 
 type resolvedCacheEntry struct {
-	Media     []model.ResolvedMedia
-	ExpiresAt time.Time
+	Media           []model.ResolvedMedia
+	EffectiveSource string
+	FallbackSource  string
+	FallbackLabel   string
+	FallbackTrack   *model.ProviderTrack
+	LocalAssetID    string
+	LocalAbsPath    string
+	ExpiresAt       time.Time
 }
 
 type playbackDedupeKey struct {

@@ -311,6 +311,13 @@ func TestRecommendDailyStreamCacheRefreshAndCancel(t *testing.T) {
 			}
 			return model.SearchSummary{}, nil
 		},
+		resolveFn: func(ctx context.Context, track model.ProviderTrack, policy model.QualityPolicy) ([]model.ResolvedMedia, error) {
+			return []model.ResolvedMedia{{
+				VariantID: "aud-mp3",
+				URL:       "https://cdn.example.com/audius/" + track.SourceID + ".mp3",
+				Codec:     "mp3",
+			}}, nil
+		},
 	}
 
 	fixedNow := time.Date(2026, 11, 26, 10, 30, 0, 0, time.Local)

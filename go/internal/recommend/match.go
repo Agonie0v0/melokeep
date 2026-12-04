@@ -1,7 +1,9 @@
 package recommend
 
 import (
+	"net/url"
 	"regexp"
+	"sort"
 	"strings"
 	"unicode"
 
@@ -145,7 +147,8 @@ func tokenOverlapRatio(a, b string) float64 {
 	return float64(hits) / float64(denom)
 }
 
-func hasFullPlayableVariant(tr model.ProviderTrack) bool {
+// HasFullPlayableVariant reports whether tr declares at least one non-preview variant.
+func HasFullPlayableVariant(tr model.ProviderTrack) bool {
 	if len(tr.Variants) == 0 {
 		return false
 	}
@@ -155,6 +158,59 @@ func hasFullPlayableVariant(tr model.ProviderTrack) bool {
 		}
 	}
 	return false
+}
+
+// IsValidHTTPMediaURL reports whether raw is a non-empty http:// or https:// URL with a host.
+func IsValidHTTPMediaURL(raw string) bool {
+	u := strings.TrimSpace(raw)
+	if !strings.HasPrefix(u, "http://") && !strings.HasPrefix(u, "https://") {
+		return false
+	}
+	parsed, err := url.Parse(u)
+	return err == nil && parsed.Host != ""
+}
+
+// IsPreviewResolvedMedia reports whether a resolved media item represents a preview-only clip.
+func IsPreviewResolvedMedia(rm model.ResolvedMedia) bool {
+	return rm.PreviewOnly || rm.Variant.PreviewOnly
+}
+
+// HasValidHTTPMedia reports whether at least one resolved media item has a valid http(s) URL.
+func HasValidHTTPMedia(resolved []model.ResolvedMedia) bool {
+	for _, rm := range resolved {
+		if IsValidHTTPMediaURL(rm.URL) {
+			return true
+		}
+	}
+	return false
+}
+
+// FilterPlayableHTTPMedia filters resolved media to valid http(s) entries and stably orders
+// full-length items ahead of preview-only items.
+func FilterPlayableHTTPMedia(resolved []model.ResolvedMedia) []model.ResolvedMedia {
+	if len(resolved) == 0 {
+		return nil
+	}
+	playable := make([]model.ResolvedMedia, 0, len(resolved))
+	for _, rm := range resolved {
+		u := strings.TrimSpace(rm.URL)
+		if !IsValidHTTPMediaURL(u) {
+			continue
+		}
+		rm.URL = u
+		if IsPreviewResolvedMedia(rm) {
+			rm.PreviewOnly = true
+			rm.Variant.PreviewOnly = true
+		}
+		playable = append(playable, rm)
+	}
+	if len(playable) == 0 {
+		return nil
+	}
+	sort.SliceStable(playable, func(i, j int) bool {
+		return !IsPreviewResolvedMedia(playable[i]) && IsPreviewResolvedMedia(playable[j])
+	})
+	return playable
 }
 
 func hasOnlyPreviewVariants(tr model.ProviderTrack) bool {
@@ -226,16 +282,11 @@ func ScoreCandidateMatch(candTitle, candArtist string, got model.ProviderTrack) 
 		}
 	}
 
-	score := titleScore + artistScore
 	if normCandArtist != "" && artistScore == 0 {
-		if !titleExact {
-			score -= 22
-		} else if len([]rune(normCandTitle)) <= 2 {
-			score -= 20
-		} else {
-			score -= 10
-		}
+		return 0, false
 	}
+
+	score := titleScore + artistScore
 
 	rawCandLower := strings.ToLower(candTitle)
 	rawGotLower := strings.ToLower(got.Title)
@@ -250,7 +301,7 @@ func ScoreCandidateMatch(candTitle, candArtist string, got model.ProviderTrack) 
 	} else {
 		score -= 12
 	}
-	if hasFullPlayableVariant(got) {
+	if HasFullPlayableVariant(got) {
 		score += 8
 	} else if hasOnlyPreviewVariants(got) {
 		score -= 6

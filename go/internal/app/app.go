@@ -385,6 +385,7 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 		Navidrome:        a.Navidrome,
 		SnapshotProvider: a.Snapshot,
 		Logger:           a.Logs.Push,
+		OnMediaResolved:  a.Search.CacheResolved,
 	})
 
 	// 13. Bot & notification service.
