@@ -104,6 +104,8 @@ import androidx.compose.ui.unit.sp
 import io.github.agonie0v0.melokeep.shared.MeloApiException
 import io.github.agonie0v0.melokeep.shared.MeloGitHubRelease
 import io.github.agonie0v0.melokeep.shared.MeloPipLyricsResolver
+import io.github.agonie0v0.melokeep.shared.MeloPlaybackBufferMetrics
+import io.github.agonie0v0.melokeep.shared.MeloPreloadMode
 import io.github.agonie0v0.melokeep.shared.MeloSettingsController
 import io.github.agonie0v0.melokeep.shared.MeloSettingsStore
 import io.github.agonie0v0.melokeep.shared.MeloSettingsUiState
@@ -274,7 +276,10 @@ fun IosAudioEngineSheet(
 									IosSettingsChoicePill(
 										label = label,
 										selected = prefs.maxBitRate == br,
-										onClick = { subsonicManager.updatePrefs { it.copy(maxBitRate = br) } },
+										onClick = {
+											subsonicManager.updatePrefs { it.copy(maxBitRate = br) }
+											audioPlayer.refreshPreloadSettings()
+										},
 										modifier = Modifier.weight(1f),
 									)
 								}
@@ -393,6 +398,245 @@ fun IosAudioEngineSheet(
 									color = MaterialTheme.colorScheme.onSurfaceVariant,
 								)
 							}
+						}
+					}
+				}
+
+				IosPreloadSettingsSection(
+					prefs = prefs,
+					onUpdateMode = { mode ->
+						subsonicManager.updatePrefs { it.copy(preloadMode = mode) }
+						audioPlayer.refreshPreloadSettings()
+					},
+					onUpdateSizeMb = { sizeMb ->
+						val safe = MeloPlaybackBufferMetrics.sanitizeSizeMb(sizeMb)
+						subsonicManager.updatePrefs { it.copy(preloadSizeMb = safe) }
+						audioPlayer.refreshPreloadSettings()
+					},
+					onUpdatePercent = { percent ->
+						val safe = MeloPlaybackBufferMetrics.sanitizePercent(percent)
+						subsonicManager.updatePrefs { it.copy(preloadPercent = safe) }
+						audioPlayer.refreshPreloadSettings()
+					},
+				)
+			}
+		}
+	}
+}
+
+@Composable
+private fun IosPreloadSettingsSection(
+	prefs: IosPlaybackPrefs,
+	onUpdateMode: (MeloPreloadMode) -> Unit,
+	onUpdateSizeMb: (Int) -> Unit,
+	onUpdatePercent: (Int) -> Unit,
+) {
+	val safeSizeMb = MeloPlaybackBufferMetrics.sanitizeSizeMb(prefs.preloadSizeMb)
+	val safePercent = MeloPlaybackBufferMetrics.sanitizePercent(prefs.preloadPercent)
+	val exampleBitrate = prefs.maxBitRate.takeIf { it > 0 }
+
+	Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+		IosSectionLabel(title = "音频预加载")
+		IosGroupedCard {
+			Column(modifier = Modifier.fillMaxWidth()) {
+				Row(
+					modifier = Modifier
+						.fillMaxWidth()
+						.padding(12.dp),
+					horizontalArrangement = Arrangement.spacedBy(6.dp),
+				) {
+					listOf(
+						MeloPreloadMode.AUTO to "自动",
+						MeloPreloadMode.FIXED_MB to "固定 (MB)",
+						MeloPreloadMode.PERCENT to "按比例 (%)",
+					).forEach { (mode, label) ->
+						IosSettingsChoicePill(
+							label = label,
+							selected = prefs.preloadMode == mode,
+							onClick = { onUpdateMode(mode) },
+							modifier = Modifier.weight(1f),
+						)
+					}
+				}
+
+				IosHairlineDivider(startIndent = 16.dp)
+
+				when (prefs.preloadMode) {
+					MeloPreloadMode.AUTO -> {
+						Text(
+							text = "由 iOS 系统按当前网络状况与音频码率自动调度前向缓冲时长，兼顾流畅播放与流量消耗。",
+							style = MaterialTheme.typography.bodySmall,
+							color = MaterialTheme.colorScheme.onSurfaceVariant,
+							modifier = Modifier
+								.fillMaxWidth()
+								.padding(horizontal = 16.dp, vertical = 12.dp),
+						)
+					}
+
+					MeloPreloadMode.FIXED_MB -> {
+						val estSec = MeloPlaybackBufferMetrics.computePreferredForwardBufferSec(
+							mode = MeloPreloadMode.FIXED_MB,
+							sizeMb = safeSizeMb,
+							percent = safePercent,
+							durationSec = 240.0,
+							bitrateKbps = exampleBitrate,
+							isLossless = exampleBitrate == null,
+						).roundToInt().coerceAtLeast(0)
+						Column(
+							modifier = Modifier
+								.fillMaxWidth()
+								.padding(horizontal = 16.dp, vertical = 12.dp),
+							verticalArrangement = Arrangement.spacedBy(8.dp),
+						) {
+							Row(
+								modifier = Modifier.fillMaxWidth(),
+								horizontalArrangement = Arrangement.SpaceBetween,
+								verticalAlignment = Alignment.CenterVertically,
+							) {
+								Text(
+									text = "目标缓冲大小",
+									style = MaterialTheme.typography.bodyMedium,
+									fontWeight = FontWeight.Medium,
+								)
+								Row(
+									verticalAlignment = Alignment.CenterVertically,
+									horizontalArrangement = Arrangement.spacedBy(8.dp),
+								) {
+									Text(
+										text = "$safeSizeMb MB",
+										style = MaterialTheme.typography.labelMedium.tabularNums(),
+										fontWeight = FontWeight.SemiBold,
+										color = MaterialTheme.colorScheme.primary,
+									)
+									if (safeSizeMb != MeloPlaybackBufferMetrics.DEFAULT_PRELOAD_SIZE_MB) {
+										Text(
+											text = "重置",
+											style = MaterialTheme.typography.labelSmall,
+											color = MaterialTheme.colorScheme.primary,
+											modifier = Modifier
+												.clip(RoundedCornerShape(6.dp))
+												.clickable { onUpdateSizeMb(MeloPlaybackBufferMetrics.DEFAULT_PRELOAD_SIZE_MB) }
+												.padding(horizontal = 4.dp, vertical = 2.dp),
+										)
+									}
+								}
+							}
+							Slider(
+								value = safeSizeMb.toFloat(),
+								onValueChange = { raw ->
+									val next = MeloPlaybackBufferMetrics.sanitizeSizeMb(raw.roundToInt())
+									if (next != safeSizeMb) {
+										onUpdateSizeMb(next)
+									}
+								},
+								valueRange = 1f..500f,
+								modifier = Modifier.fillMaxWidth(),
+								colors = SliderDefaults.colors(
+									thumbColor = MaterialTheme.colorScheme.primary,
+									activeTrackColor = MaterialTheme.colorScheme.primary,
+								),
+							)
+							Row(
+								modifier = Modifier.fillMaxWidth(),
+								horizontalArrangement = Arrangement.spacedBy(6.dp),
+							) {
+								listOf(10, 20, 50, 100, 200).forEach { presetMb ->
+									IosSettingsStepPill(
+										label = "${presetMb}M",
+										highlighted = safeSizeMb == presetMb,
+										onClick = { onUpdateSizeMb(presetMb) },
+										modifier = Modifier.weight(1f),
+									)
+								}
+							}
+							Text(
+								text = if (exampleBitrate != null) {
+									"按码率换算为系统前向缓冲时长（${exampleBitrate} kbps 下约 ${estSec} 秒，范围 1~500 MB）。"
+								} else {
+									"按曲目码率动态换算为系统前向缓冲时长（无损约 ${estSec} 秒，范围 1~500 MB）。"
+								},
+								style = MaterialTheme.typography.bodySmall,
+								color = MaterialTheme.colorScheme.onSurfaceVariant,
+							)
+						}
+					}
+
+					MeloPreloadMode.PERCENT -> {
+						Column(
+							modifier = Modifier
+								.fillMaxWidth()
+								.padding(horizontal = 16.dp, vertical = 12.dp),
+							verticalArrangement = Arrangement.spacedBy(8.dp),
+						) {
+							Row(
+								modifier = Modifier.fillMaxWidth(),
+								horizontalArrangement = Arrangement.SpaceBetween,
+								verticalAlignment = Alignment.CenterVertically,
+							) {
+								Text(
+									text = "预加载比例",
+									style = MaterialTheme.typography.bodyMedium,
+									fontWeight = FontWeight.Medium,
+								)
+								Row(
+									verticalAlignment = Alignment.CenterVertically,
+									horizontalArrangement = Arrangement.spacedBy(8.dp),
+								) {
+									Text(
+										text = "$safePercent%",
+										style = MaterialTheme.typography.labelMedium.tabularNums(),
+										fontWeight = FontWeight.SemiBold,
+										color = MaterialTheme.colorScheme.primary,
+									)
+									if (safePercent != MeloPlaybackBufferMetrics.DEFAULT_PRELOAD_PERCENT) {
+										Text(
+											text = "重置",
+											style = MaterialTheme.typography.labelSmall,
+											color = MaterialTheme.colorScheme.primary,
+											modifier = Modifier
+												.clip(RoundedCornerShape(6.dp))
+												.clickable { onUpdatePercent(MeloPlaybackBufferMetrics.DEFAULT_PRELOAD_PERCENT) }
+												.padding(horizontal = 4.dp, vertical = 2.dp),
+										)
+									}
+								}
+							}
+							Slider(
+								value = safePercent.toFloat(),
+								onValueChange = { raw ->
+									val snapped = MeloPlaybackBufferMetrics.sanitizePercent((raw / 5f).roundToInt() * 5)
+									if (snapped != safePercent) {
+										onUpdatePercent(snapped)
+									}
+								},
+								valueRange = 5f..100f,
+								steps = 18,
+								modifier = Modifier.fillMaxWidth(),
+								colors = SliderDefaults.colors(
+									thumbColor = MaterialTheme.colorScheme.primary,
+									activeTrackColor = MaterialTheme.colorScheme.primary,
+									activeTickColor = Color.Transparent,
+									inactiveTickColor = Color.Transparent,
+								),
+							)
+							Row(
+								modifier = Modifier.fillMaxWidth(),
+								horizontalArrangement = Arrangement.spacedBy(6.dp),
+							) {
+								listOf(15, 30, 50, 75, 100).forEach { presetPct ->
+									IosSettingsStepPill(
+										label = "${presetPct}%",
+										highlighted = safePercent == presetPct,
+										onClick = { onUpdatePercent(presetPct) },
+										modifier = Modifier.weight(1f),
+									)
+								}
+							}
+							Text(
+								text = "按曲目总时长与码率换算为系统前向缓冲时长（100% 即尽量缓冲完整首，范围 5%~100%）。",
+								style = MaterialTheme.typography.bodySmall,
+								color = MaterialTheme.colorScheme.onSurfaceVariant,
+							)
 						}
 					}
 				}

@@ -3,10 +3,12 @@
 package io.github.agonie0v0.melokeep.ios
 
 import com.russhwolf.settings.Settings
+import io.github.agonie0v0.melokeep.shared.MeloPlaybackBufferMetrics
 import io.github.agonie0v0.melokeep.shared.MeloPlaybackProgress
 import io.github.agonie0v0.melokeep.shared.MeloPlaybackProgressController
 import io.github.agonie0v0.melokeep.shared.MeloPlaybackProgressPolicy
 import io.github.agonie0v0.melokeep.shared.MeloPlaybackProgressUpsertRequest
+import io.github.agonie0v0.melokeep.shared.MeloPreloadMode
 import io.ktor.client.request.prepareGet
 import io.ktor.client.statement.bodyAsChannel
 import io.ktor.http.contentLength
@@ -15,6 +17,8 @@ import io.ktor.utils.io.readAvailable
 import kotlinx.cinterop.BetaInteropApi
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.addressOf
+import kotlinx.cinterop.readValue
+import kotlinx.cinterop.useContents
 import kotlinx.cinterop.usePinned
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -48,21 +52,28 @@ import platform.AVFAudio.AVAudioSessionRouteChangeReasonOldDeviceUnavailable
 import platform.AVFAudio.setActive
 import platform.AVFoundation.AVPlayerActionAtItemEndNone
 import platform.AVFoundation.AVPlayerItem
+import platform.AVFoundation.AVPlayerItemAccessLogEvent
 import platform.AVFoundation.AVPlayerItemDidPlayToEndTimeNotification
 import platform.AVFoundation.AVPlayerTimeControlStatusPlaying
 import platform.AVFoundation.AVPlayerTimeControlStatusWaitingToPlayAtSpecifiedRate
 import platform.AVFoundation.AVQueuePlayer
+import platform.AVFoundation.CMTimeRangeValue
+import platform.AVFoundation.accessLog
 import platform.AVFoundation.actionAtItemEnd
 import platform.AVFoundation.currentItem
 import platform.AVFoundation.duration
+import platform.AVFoundation.isPlaybackBufferFull
+import platform.AVFoundation.loadedTimeRanges
 import platform.AVFoundation.pause
 import platform.AVFoundation.playImmediatelyAtRate
+import platform.AVFoundation.preferredForwardBufferDuration
 import platform.AVFoundation.seekToTime
 import platform.AVFoundation.timeControlStatus
 import platform.AVFoundation.volume
 import platform.AVFoundation.addPeriodicTimeObserverForInterval
 import platform.CoreMedia.CMTimeGetSeconds
 import platform.CoreMedia.CMTimeMakeWithSeconds
+import platform.CoreMedia.CMTimeRangeGetEnd
 import platform.Foundation.NSData
 import platform.Foundation.NSDate
 import platform.Foundation.NSDocumentDirectory
@@ -80,6 +91,7 @@ import platform.Foundation.NSTemporaryDirectory
 import platform.Foundation.NSURL
 import platform.Foundation.NSURLCache
 import platform.Foundation.NSUserDomainMask
+import platform.Foundation.NSValue
 import platform.Foundation.closeFile
 import platform.Foundation.dataWithBytes
 import platform.Foundation.fileHandleForWritingAtPath
@@ -109,6 +121,9 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.roundToLong
+import kotlin.time.DurationUnit
+import kotlin.time.TimeMark
+import kotlin.time.TimeSource
 
 enum class IosRepeatMode {
 	OFF,
@@ -151,9 +166,19 @@ data class IosSleepTimerState(
 data class IosPlaybackProgress(
 	val positionMs: Long = 0L,
 	val durationMs: Long = 0L,
+	val bufferedMs: Long = 0L,
+	val networkBytesPerSec: Long = 0L,
+	val isLocalCached: Boolean = false,
 ) {
 	val fraction: Float
 		get() = if (durationMs > 0L) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
+
+	val bufferedFraction: Float
+		get() = when {
+			isLocalCached -> 1f
+			durationMs > 0L -> (bufferedMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+			else -> 0f
+		}
 }
 
 data class IosPlayerUiState(
@@ -271,6 +296,21 @@ class IosAudioPlayer(
 	private var resumeCheckJob: Job? = null
 	private var seekDebounceJob: Job? = null
 
+	// 以下缓冲与网速采样字段仅在主队列 (main queue) 读写
+	private var activePlayerItem: AVPlayerItem? = null
+	private var activePlayerItemGen: Long = -1L
+	private var isCurrentItemLocalFile: Boolean = false
+	private var appliedPreloadItem: AVPlayerItem? = null
+	private var lastAppliedPreloadDurationSec: Double = -1.0
+	private var lastAppliedDurationHintSec: Double = 0.0
+	private var itemCreatedMark: TimeMark? = null
+	private var speedSampleMark: TimeMark? = null
+	private var lastTransferIncrementMark: TimeMark? = null
+	private var lastTransferredBytes: Long = 0L
+	private var lastAccessEventCount: Int = 0
+	private var lastMeasuredBytesPerSec: Long = 0L
+	private var hasSeenByteTransfer: Boolean = false
+
 	private val offlineDirPath: String by lazy {
 		val docs = NSSearchPathForDirectoriesInDomains(
 			NSDocumentDirectory,
@@ -292,7 +332,39 @@ class IosAudioPlayer(
 		registerNotificationObservers()
 		registerRemoteCommands()
 		registerPeriodicTimeObserver()
+		observePreloadPrefs()
 		refreshOfflineState()
+	}
+
+	private fun observePreloadPrefs() {
+		scope.launch {
+			var initialized = false
+			var lastMode = subsonicManager.prefs.value.preloadMode
+			var lastSizeMb = subsonicManager.prefs.value.preloadSizeMb
+			var lastPercent = subsonicManager.prefs.value.preloadPercent
+			var lastBitRate = subsonicManager.prefs.value.maxBitRate
+			subsonicManager.prefs.collect { prefs ->
+				if (!initialized) {
+					initialized = true
+					lastMode = prefs.preloadMode
+					lastSizeMb = prefs.preloadSizeMb
+					lastPercent = prefs.preloadPercent
+					lastBitRate = prefs.maxBitRate
+					return@collect
+				}
+				if (prefs.preloadMode != lastMode ||
+					prefs.preloadSizeMb != lastSizeMb ||
+					prefs.preloadPercent != lastPercent ||
+					prefs.maxBitRate != lastBitRate
+				) {
+					lastMode = prefs.preloadMode
+					lastSizeMb = prefs.preloadSizeMb
+					lastPercent = prefs.preloadPercent
+					lastBitRate = prefs.maxBitRate
+					refreshPreloadSettings()
+				}
+			}
+		}
 	}
 
 	private fun configureAudioSession() {
@@ -442,12 +514,61 @@ class IosAudioPlayer(
 			}
 			lastObservedPositionMs = posMs
 
+			val currentItem = queuePlayer.currentItem
+			val itemMatchesCurrentTrack = currentItem != null &&
+				currentItem === activePlayerItem &&
+				activePlayerItemGen == progressGeneration
+
+			val bufferedMs: Long
+			val networkBytesPerSec: Long
+			val isLocalCached: Boolean
+
+			if (!itemMatchesCurrentTrack) {
+				val isProbablyLocal = currentTrack.sourceType == IosTrackSource.DEVICE ||
+					_state.value.offlineTracks.containsKey(currentTrack.id)
+				bufferedMs = if (isProbablyLocal) resolvedDurMs else 0L
+				networkBytesPerSec = 0L
+				isLocalCached = isProbablyLocal
+			} else if (isCurrentItemLocalFile) {
+				bufferedMs = resolvedDurMs
+				networkBytesPerSec = 0L
+				isLocalCached = true
+			} else {
+				isLocalCached = false
+				bufferedMs = computeBufferedMsOnMain(
+					item = currentItem,
+					posMs = posMs,
+					resolvedDurMs = resolvedDurMs,
+				)
+				networkBytesPerSec = sampleNetworkSpeedOnMain(
+					item = currentItem,
+					isBuffering = isBuffering,
+					bufferedMs = bufferedMs,
+					resolvedDurMs = resolvedDurMs,
+				)
+				if (resolvedDurMs > 0L && abs(resolvedDurMs / 1000.0 - lastAppliedDurationHintSec) > 1.0) {
+					applyPreferredForwardBufferOnMain(
+						track = currentTrack,
+						item = currentItem,
+						durationHintSec = resolvedDurMs / 1000.0,
+					)
+				}
+			}
+
 			// 高频进度只推送至独立 progressFlow，严禁每帧污染主 state 引发根壳层和曲库重组
 			val prevProgress = _progressFlow.value
-			if (prevProgress.positionMs != posMs || prevProgress.durationMs != resolvedDurMs) {
+			if (prevProgress.positionMs != posMs ||
+				prevProgress.durationMs != resolvedDurMs ||
+				prevProgress.bufferedMs != bufferedMs ||
+				prevProgress.networkBytesPerSec != networkBytesPerSec ||
+				prevProgress.isLocalCached != isLocalCached
+			) {
 				_progressFlow.value = IosPlaybackProgress(
 					positionMs = posMs,
 					durationMs = resolvedDurMs,
+					bufferedMs = bufferedMs,
+					networkBytesPerSec = networkBytesPerSec,
+					isLocalCached = isLocalCached,
 				)
 			}
 
@@ -625,6 +746,7 @@ class IosAudioPlayer(
 		runOnMain {
 			queuePlayer.pause()
 			queuePlayer.removeAllItems()
+			resetActiveItemTrackingOnMain()
 			MPNowPlayingInfoCenter.defaultCenter().nowPlayingInfo = null
 		}
 		lastObservedPositionMs = 0L
@@ -798,6 +920,16 @@ class IosAudioPlayer(
 
 	fun refreshReplayGain() {
 		applyReplayGainAndVolume()
+	}
+
+	fun refreshPreloadSettings() {
+		runOnMain {
+			val track = _state.value.currentTrack ?: return@runOnMain
+			val item = queuePlayer.currentItem ?: return@runOnMain
+			if (item !== activePlayerItem || activePlayerItemGen != progressGeneration) return@runOnMain
+			if (isCurrentItemLocalFile) return@runOnMain
+			applyPreferredForwardBufferOnMain(track = track, item = item)
+		}
 	}
 
 	fun adjustLyricsOffset(deltaMs: Int) {
@@ -1322,9 +1454,14 @@ class IosAudioPlayer(
 		lastObservedPositionMs = 0L
 		lastNowPlayingSyncMs = 0L
 
+		val initialLocalHint = track.sourceType == IosTrackSource.DEVICE ||
+			_state.value.offlineTracks.containsKey(track.id)
 		_progressFlow.value = IosPlaybackProgress(
 			positionMs = 0L,
 			durationMs = track.durationMs,
+			bufferedMs = if (initialLocalHint) track.durationMs else 0L,
+			networkBytesPerSec = 0L,
+			isLocalCached = initialLocalHint,
 		)
 		_state.update {
 			it.copy(
@@ -1396,7 +1533,31 @@ class IosAudioPlayer(
 						return@runOnMain
 					}
 					configureAudioSessionOnMain()
+					val isLocalFile = nsUrl.isFileURL()
 					val item = AVPlayerItem(uRL = nsUrl)
+					activePlayerItem = item
+					activePlayerItemGen = trackProgressGen
+					isCurrentItemLocalFile = isLocalFile
+					appliedPreloadItem = null
+					lastAppliedPreloadDurationSec = -1.0
+					lastAppliedDurationHintSec = 0.0
+					resetSpeedSamplingOnMain(isLocalFile = isLocalFile)
+					if (!isLocalFile) {
+						applyPreferredForwardBufferOnMain(
+							track = track,
+							item = item,
+							durationHintSec = track.durationSec,
+						)
+					} else {
+						val initialDur = _progressFlow.value.durationMs.coerceAtLeast(track.durationMs)
+						_progressFlow.update { current ->
+							current.copy(
+								bufferedMs = initialDur,
+								networkBytesPerSec = 0L,
+								isLocalCached = true,
+							)
+						}
+					}
 					queuePlayer.removeAllItems()
 					queuePlayer.insertItem(item, afterItem = null)
 					applyReplayGainAndVolumeOnMain(track)
@@ -1513,7 +1674,13 @@ class IosAudioPlayer(
 			loadJob?.cancel()
 			loadJob = null
 			queuePlayer.pause()
-			_progressFlow.value = IosPlaybackProgress(positionMs = finalDur, durationMs = finalDur)
+			_progressFlow.value = IosPlaybackProgress(
+				positionMs = finalDur,
+				durationMs = finalDur,
+				bufferedMs = finalDur,
+				networkBytesPerSec = 0L,
+				isLocalCached = isCurrentItemLocalFile,
+			)
 			_state.update { it.copy(isPlaying = false, isLoading = false, positionMs = finalDur) }
 			updateNowPlayingMetadata()
 		}
@@ -1924,6 +2091,201 @@ class IosAudioPlayer(
 		}
 	}
 
+	private fun resetActiveItemTrackingOnMain() {
+		activePlayerItem = null
+		activePlayerItemGen = -1L
+		isCurrentItemLocalFile = false
+		appliedPreloadItem = null
+		lastAppliedPreloadDurationSec = -1.0
+		lastAppliedDurationHintSec = 0.0
+		resetSpeedSamplingOnMain(isLocalFile = true)
+	}
+
+	private fun resetSpeedSamplingOnMain(isLocalFile: Boolean) {
+		val mark = if (isLocalFile) null else TimeSource.Monotonic.markNow()
+		itemCreatedMark = mark
+		speedSampleMark = mark
+		lastTransferIncrementMark = null
+		lastTransferredBytes = 0L
+		lastAccessEventCount = 0
+		lastMeasuredBytesPerSec = 0L
+		hasSeenByteTransfer = false
+	}
+
+	private fun resolveEffectiveBitrateKbps(track: IosTrackItem, prefs: IosPlaybackPrefs): Int? {
+		val trackBitrate = track.bitRate?.takeIf { it > 0 }
+		if (track.sourceType == IosTrackSource.NAVIDROME && prefs.maxBitRate > 0) {
+			return if (trackBitrate != null) min(trackBitrate, prefs.maxBitRate) else prefs.maxBitRate
+		}
+		return trackBitrate
+	}
+
+	private fun resolveEffectiveIsLossless(track: IosTrackItem, prefs: IosPlaybackPrefs): Boolean {
+		if (track.sourceType == IosTrackSource.NAVIDROME && prefs.maxBitRate > 0) {
+			return false
+		}
+		val ext = track.fileExtension?.trim()?.lowercase()
+		return track.lossless || ext in LOSSLESS_EXTENSIONS
+	}
+
+	private fun applyPreferredForwardBufferOnMain(
+		track: IosTrackItem,
+		item: AVPlayerItem,
+		durationHintSec: Double = 0.0,
+	) {
+		if (isCurrentItemLocalFile) return
+		val prefs = subsonicManager.prefs.value
+		val itemDurSec = CMTimeGetSeconds(item.duration).takeIf {
+			!it.isNaN() && !it.isInfinite() && it > 0.0
+		}
+		val resolvedDurSec = listOfNotNull(
+			itemDurSec,
+			durationHintSec.takeIf { it.isFinite() && it > 0.0 },
+			track.durationSec.takeIf { it.isFinite() && it > 0.0 },
+			(_progressFlow.value.durationMs / 1000.0).takeIf { it.isFinite() && it > 0.0 },
+		).firstOrNull() ?: 0.0
+		val preferredSec = MeloPlaybackBufferMetrics.computePreferredForwardBufferSec(
+			mode = prefs.preloadMode,
+			sizeMb = prefs.preloadSizeMb,
+			percent = prefs.preloadPercent,
+			durationSec = resolvedDurSec,
+			bitrateKbps = resolveEffectiveBitrateKbps(track, prefs),
+			isLossless = resolveEffectiveIsLossless(track, prefs),
+		).let { if (it.isFinite() && it >= 0.0) it else 0.0 }
+		lastAppliedDurationHintSec = resolvedDurSec
+		if (appliedPreloadItem !== item || abs(lastAppliedPreloadDurationSec - preferredSec) > 0.01) {
+			item.preferredForwardBufferDuration = preferredSec
+			appliedPreloadItem = item
+			lastAppliedPreloadDurationSec = preferredSec
+		}
+	}
+
+	private fun computeBufferedMsOnMain(
+		item: AVPlayerItem,
+		posMs: Long,
+		resolvedDurMs: Long,
+	): Long {
+		val ranges = item.loadedTimeRanges
+		if (ranges.isEmpty()) return 0L
+		val posSec = posMs / 1000.0
+		var coveringEndSec = -1.0
+		var maxEndSec = 0.0
+		for (rangeObj in ranges) {
+			val nsValue = rangeObj as? NSValue ?: continue
+			val rangeVal = nsValue.CMTimeRangeValue
+			var startSec = Double.NaN
+			var durSec = Double.NaN
+			rangeVal.useContents {
+				if (start.timescale != 0) {
+					startSec = CMTimeGetSeconds(start.readValue())
+				}
+				if (duration.timescale != 0) {
+					durSec = CMTimeGetSeconds(duration.readValue())
+				}
+			}
+			val endFromRange = CMTimeGetSeconds(CMTimeRangeGetEnd(rangeVal))
+			val endSec = when {
+				!endFromRange.isNaN() && !endFromRange.isInfinite() && endFromRange >= 0.0 -> endFromRange
+				!startSec.isNaN() && !startSec.isInfinite() && startSec >= 0.0 &&
+					!durSec.isNaN() && !durSec.isInfinite() && durSec >= 0.0 -> startSec + durSec
+				else -> continue
+			}
+			if (endSec > maxEndSec) {
+				maxEndSec = endSec
+			}
+			val validStart = !startSec.isNaN() && !startSec.isInfinite() && startSec >= 0.0
+			if (validStart && posSec >= startSec - 0.5 && posSec <= endSec + 0.25 && endSec > coveringEndSec) {
+				coveringEndSec = endSec
+			}
+		}
+		val chosenSec = if (coveringEndSec >= 0.0) coveringEndSec else maxEndSec
+		if (chosenSec.isNaN() || chosenSec.isInfinite() || chosenSec <= 0.0) return 0L
+		val rawMs = (chosenSec * 1000.0).roundToLong().coerceAtLeast(0L)
+		return if (resolvedDurMs > 0L) rawMs.coerceAtMost(resolvedDurMs) else rawMs
+	}
+
+	private fun sampleNetworkSpeedOnMain(
+		item: AVPlayerItem,
+		isBuffering: Boolean,
+		bufferedMs: Long,
+		resolvedDurMs: Long,
+	): Long {
+		val now = TimeSource.Monotonic.markNow()
+		val events = item.accessLog()?.events
+		val eventCount = events?.size ?: 0
+		val lastEvent = events?.lastOrNull() as? AVPlayerItemAccessLogEvent
+		val currentBytes = lastEvent?.numberOfBytesTransferred?.coerceAtLeast(0L) ?: 0L
+
+		val deltaBytes = when {
+			lastEvent == null -> 0L
+			eventCount != lastAccessEventCount || currentBytes < lastTransferredBytes -> currentBytes
+			else -> currentBytes - lastTransferredBytes
+		}
+
+		if (deltaBytes > 0L) {
+			val anchor = speedSampleMark ?: itemCreatedMark ?: now
+			val elapsedSec = anchor.elapsedNow().toDouble(DurationUnit.SECONDS).coerceAtLeast(0.05)
+			val measured = (deltaBytes.toDouble() / elapsedSec).roundToLong().coerceAtLeast(0L)
+			lastMeasuredBytesPerSec = measured
+			speedSampleMark = now
+			lastTransferIncrementMark = now
+			lastTransferredBytes = currentBytes
+			lastAccessEventCount = eventCount
+			hasSeenByteTransfer = true
+			if (resolvedDurMs > 0L && bufferedMs >= resolvedDurMs) {
+				return 0L
+			}
+			return measured
+		}
+
+		if (lastEvent == null) {
+			lastAccessEventCount = 0
+			lastTransferredBytes = 0L
+		} else {
+			lastAccessEventCount = eventCount
+			lastTransferredBytes = currentBytes
+		}
+
+		if (resolvedDurMs > 0L && bufferedMs >= resolvedDurMs) {
+			lastMeasuredBytesPerSec = 0L
+			lastTransferIncrementMark = null
+			speedSampleMark = now
+			return 0L
+		}
+
+		val lastInc = lastTransferIncrementMark
+		if (lastInc != null) {
+			val idleMs = lastInc.elapsedNow().inWholeMilliseconds
+			if (idleMs <= 1_500L) {
+				return lastMeasuredBytesPerSec
+			}
+			lastMeasuredBytesPerSec = 0L
+			lastTransferIncrementMark = null
+			speedSampleMark = now
+			return 0L
+		}
+
+		val sampleAnchor = speedSampleMark
+		if (sampleAnchor == null || sampleAnchor.elapsedNow().inWholeMilliseconds > 1_500L) {
+			speedSampleMark = now
+		}
+
+		val startMark = itemCreatedMark
+		if (!hasSeenByteTransfer &&
+			startMark != null &&
+			startMark.elapsedNow().inWholeMilliseconds <= 1_500L &&
+			lastEvent != null &&
+			!item.isPlaybackBufferFull() &&
+			(isBuffering || bufferedMs < resolvedDurMs || resolvedDurMs <= 0L)
+		) {
+			val obsBps = lastEvent.observedBitrate
+			if (obsBps.isFinite() && obsBps > 0.0) {
+				return (obsBps / 8.0).roundToLong().coerceAtLeast(0L)
+			}
+		}
+		return 0L
+	}
+
 	private fun applyReplayGainAndVolume() {
 		val track = _state.value.currentTrack
 		runOnMain { applyReplayGainAndVolumeOnMain(track) }
@@ -2040,5 +2402,6 @@ class IosAudioPlayer(
 
 	companion object {
 		private const val KEY_OFFLINE_RECORDS = "ios.offline_tracks_manifest_v1"
+		private val LOSSLESS_EXTENSIONS = setOf("flac", "wav", "alac", "ape", "dsf", "dff")
 	}
 }
