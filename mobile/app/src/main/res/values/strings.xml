@@ -129,6 +129,8 @@
 	<string name="option_now_playing_slider_style_squiggly">Squiggly</string>
 	<string name="option_now_playing_slider_style_slim">Slim</string>
 	<string name="option_now_playing_slider_style_yoyo">Yoyo</string>
+	<string name="option_now_playing_slider_wave">Slider wave animation</string>
+	<string name="subtitle_now_playing_slider_wave">Static by default; waves only while actively advancing in Squiggly/Yoyo style</string>
 	<string name="option_swipe_to_skip">Swipe to change songs</string>
 	<string name="option_hide_bottom_bar_if_idle">Hide if idle</string>
 	<string name="option_artwork_shape">Album/song artwork shapes</string>

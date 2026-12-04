@@ -38,7 +38,9 @@ import kotlinx.coroutines.withContext
 import paige.navic.database.dao.AlbumDao
 import paige.navic.database.mapper.toDomainModel
 import paige.navic.domain.manager.playback.AudioGainManager
+import paige.navic.domain.manager.playback.PlaybackNetworkMonitor
 import paige.navic.domain.manager.playback.StreamCacheManager
+import paige.navic.domain.manager.playback.StreamPreloadManager
 import paige.navic.domain.manager.runtime.PreferenceManager
 import paige.navic.domain.manager.session.DownloadManager
 import paige.navic.domain.manager.session.SessionManager
@@ -77,12 +79,18 @@ class MediaPlayer(
 	private val sessionManager: SessionManager,
 	private val snackBarManager: SnackBarManager,
 	private val streamCacheManager: StreamCacheManager,
-	private val connectivityManager: ConnectivityManager
+	private val connectivityManager: ConnectivityManager,
+	private val playbackNetworkMonitor: PlaybackNetworkMonitor,
+	private val streamPreloadManager: StreamPreloadManager
 ) {
 	private val _uiState = MutableStateFlow(PlayerUiState())
 	val uiState: StateFlow<PlayerUiState> = _uiState.asStateFlow()
 	private val _progressFlow = MutableStateFlow(0f)
 	val progressFlow: StateFlow<Float> = _progressFlow.asStateFlow()
+	private val _bufferedProgressFlow = MutableStateFlow(0f)
+	val bufferedProgressFlow: StateFlow<Float> = _bufferedProgressFlow.asStateFlow()
+	private val _networkSpeedBytesPerSecFlow = MutableStateFlow(0L)
+	val networkSpeedBytesPerSecFlow: StateFlow<Long> = _networkSpeedBytesPerSecFlow.asStateFlow()
 	private val scope = CoroutineScope(Dispatchers.Main)
 
 	private var controller: MediaController? = null
@@ -92,6 +100,8 @@ class MediaPlayer(
 
 	private var pendingSyncState: PlayerUiState? = null
 	private var progressLoopJob: Job? = null
+	private var pendingSeekHoldUntilMs: Long = 0L
+	private var lastPreloadedSongId: String? = null
 
 	init {
 		connectService()
@@ -127,6 +137,12 @@ class MediaPlayer(
 			val items = withContext(Dispatchers.Default) { songs.map { it.toMediaItem() } }
 
 			_progressFlow.value = 0f
+			_bufferedProgressFlow.value = 0f
+			if (songs.isEmpty()) {
+				lastPreloadedSongId = null
+				streamPreloadManager.cancel()
+				_networkSpeedBytesPerSecFlow.value = 0L
+			}
 			_uiState.update { state ->
 				state.copy(
 					queue = songs,
@@ -134,6 +150,7 @@ class MediaPlayer(
 					currentIndex = if (songs.isEmpty()) -1 else index,
 					currentSong = songs.getOrNull(index),
 					isPaused = songs.isEmpty(),
+					isActuallyPlaying = if (songs.isEmpty()) false else state.isActuallyPlaying,
 					isLoading = if (songs.isEmpty()) false else state.isLoading,
 					progress = 0f
 				)
@@ -262,7 +279,7 @@ class MediaPlayer(
 
 	private suspend fun restoreState() {
 		val savedState = stateRepository.state.first()
-			.copy(isPaused = true, isLoading = false)
+			.copy(isPaused = true, isActuallyPlaying = false, isLoading = false)
 			.withValidShuffleOrder()
 		_progressFlow.value = savedState.progress.coerceIn(0f, 1f)
 		_uiState.value = savedState
@@ -320,15 +337,17 @@ class MediaPlayer(
 		controller?.apply {
 			addListener(object : Player.Listener {
 				override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+					pendingSeekHoldUntilMs = 0L
 					updatePlaybackState()
 					skipUnavailableSong()
+					triggerPreloadForCurrentSong(forceRestart = true)
+					ensureProgressAndBufferLoop(immediate = true)
 					checkAndAutoFillQueue()
 				}
 
 				override fun onIsPlayingChanged(isPlaying: Boolean) {
-					if (isPlaying) {
-						startProgressLoop()
-					}
+					_uiState.update { it.copy(isActuallyPlaying = controller?.isPlaying == true) }
+					ensureProgressAndBufferLoop(immediate = isPlaying)
 
 					val currentSong = _uiState.value.currentSong
 					val displayArtist = currentSong?.artists?.joinToString { it.name }
@@ -361,8 +380,25 @@ class MediaPlayer(
 				}
 
 				override fun onPlaybackStateChanged(playbackState: Int) {
-					_uiState.update { it.copy(isLoading = playbackState == Player.STATE_BUFFERING) }
+					_uiState.update {
+						it.copy(
+							isLoading = playbackState == Player.STATE_BUFFERING,
+							isActuallyPlaying = controller?.isPlaying == true
+						)
+					}
 					updatePlaybackState()
+					ensureProgressAndBufferLoop(immediate = false)
+				}
+
+				override fun onPositionDiscontinuity(
+					oldPosition: Player.PositionInfo,
+					newPosition: Player.PositionInfo,
+					reason: Int
+				) {
+					if (reason == Player.DISCONTINUITY_REASON_SEEK) {
+						pendingSeekHoldUntilMs = 0L
+						updateProgress()
+					}
 				}
 
 				override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
@@ -557,6 +593,7 @@ class MediaPlayer(
 				currentSong = currentSong,
 				currentCollection = derivedCollection ?: state.currentCollection,
 				isPaused = (!controller.playWhenReady || controller.playbackState == Player.STATE_ENDED),
+				isActuallyPlaying = controller.isPlaying,
 				isShuffleEnabled = controller.shuffleModeEnabled,
 				repeatMode = controller.repeatMode
 			)
@@ -605,6 +642,8 @@ class MediaPlayer(
 		if (state.queue.isEmpty() || player.mediaItemCount > 0) {
 			updatePlaybackState()
 			ensureShuffleOrder()
+			triggerPreloadForCurrentSong(forceRestart = false)
+			ensureProgressAndBufferLoop(immediate = true)
 			return@launch
 		}
 
@@ -651,6 +690,34 @@ class MediaPlayer(
 		if (!state.isPaused) {
 			player.play()
 		}
+		triggerPreloadForCurrentSong(forceRestart = false)
+		ensureProgressAndBufferLoop(immediate = true)
+	}
+
+	fun refreshStreamPreload() {
+		triggerPreloadForCurrentSong(forceRestart = true)
+		ensureProgressAndBufferLoop(immediate = true)
+	}
+
+	private fun triggerPreloadForCurrentSong(forceRestart: Boolean) {
+		val state = _uiState.value
+		val song = state.currentSong
+		if (song == null || isExplicit(song)) {
+			lastPreloadedSongId = null
+			streamPreloadManager.cancel()
+			return
+		}
+		if (!forceRestart && lastPreloadedSongId == song.id) {
+			return
+		}
+		lastPreloadedSongId = song.id
+		val playbackBitrateKbps = state.playbackBitrate?.takeIf { it > 0 }?.div(1000)
+		streamPreloadManager.preload(
+			songId = song.id,
+			totalBytes = song.fileSize.takeIf { it > 0L },
+			durationMs = song.duration.inWholeMilliseconds,
+			bitrateKbps = song.bitRate?.takeIf { it > 0 } ?: playbackBitrateKbps
+		)
 	}
 
 	private fun Player.effectiveDurationMs(): Long {
@@ -659,23 +726,99 @@ class MediaPlayer(
 			?: 0L
 	}
 
-	private fun startProgressLoop() {
+	private data class PlaybackPollSnapshot(
+		val isPlaying: Boolean,
+		val isBuffering: Boolean,
+		val isTransferring: Boolean,
+		val isPreloading: Boolean,
+		val speedBytesPerSec: Long
+	)
+
+	private fun ensureProgressAndBufferLoop(immediate: Boolean = false) {
+		if (!immediate && progressLoopJob?.isActive == true) return
 		progressLoopJob?.cancel()
 		progressLoopJob = scope.launch {
-			while (controller?.isPlaying == true) {
-				val player = controller ?: break
-				val duration = player.effectiveDurationMs()
-				if (duration > 0) {
-					val progress =
-						(player.currentPosition.toFloat() / duration.toFloat()).coerceIn(0f, 1f)
-					_progressFlow.value = progress
-				}
-				delay(200.milliseconds)
+			while (true) {
+				val snapshot = refreshProgressAndBufferSnapshot()
+				val shouldContinue = snapshot.isPlaying ||
+					snapshot.isBuffering ||
+					snapshot.isTransferring ||
+					snapshot.isPreloading ||
+					snapshot.speedBytesPerSec > 0L
+				if (!shouldContinue) break
+				delay(250.milliseconds)
 			}
 		}
 	}
 
+	private suspend fun refreshProgressAndBufferSnapshot(): PlaybackPollSnapshot {
+		val player = controller
+		val state = _uiState.value
+		val song = state.currentSong
+		val isPlaying = player?.isPlaying == true
+		val isBuffering = player?.playbackState == Player.STATE_BUFFERING
+		val currentPos = player?.currentPosition?.coerceAtLeast(0L) ?: 0L
+		val durationMs = player?.effectiveDurationMs() ?: 0L
+		val bufferedPos = player?.bufferedPosition?.coerceAtLeast(0L) ?: 0L
+
+		val nowMs = System.nanoTime() / 1_000_000L
+		if (durationMs > 0L && nowMs >= pendingSeekHoldUntilMs) {
+			val progress = (currentPos.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+			_progressFlow.value = progress
+		}
+
+		val speedBytesPerSec = playbackNetworkMonitor.currentBytesPerSecond()
+		val isTransferring = playbackNetworkMonitor.isTransferring()
+		_networkSpeedBytesPerSecFlow.value = speedBytesPerSec
+
+		val exoBuffered = if (durationMs > 0L) {
+			(bufferedPos.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+		} else {
+			0f
+		}
+
+		val bufferedProgress = when {
+			song == null -> 0f
+			song.id.startsWith("radio_") -> 0f
+			song.id.startsWith("device:") -> 1f
+			song.id in downloadManager.downloadedSongs.value -> 1f
+			else -> {
+				val playbackBitrateKbps = state.playbackBitrate?.takeIf { it > 0 }?.div(1000)
+				val songBitrateKbps = song.bitRate?.takeIf { it > 0 } ?: playbackBitrateKbps
+				val songTotalBytes = song.fileSize.takeIf { it > 0L }
+				val songDurationMs = durationMs.takeIf { it > 0L } ?: song.duration.inWholeMilliseconds
+				val cachedFraction = withContext(Dispatchers.IO) {
+					if (downloadManager.getDownloadedFilePath(song.id) != null) {
+						1f
+					} else {
+						streamPreloadManager.getCachedFraction(
+							songId = song.id,
+							totalBytes = songTotalBytes,
+							durationMs = songDurationMs,
+							bitrateKbps = songBitrateKbps
+						)
+					}
+				}
+				maxOf(exoBuffered, cachedFraction).coerceIn(0f, 1f)
+			}
+		}
+
+		if (_uiState.value.currentSong?.id == song?.id) {
+			_bufferedProgressFlow.value = bufferedProgress
+		}
+
+		return PlaybackPollSnapshot(
+			isPlaying = isPlaying,
+			isBuffering = isBuffering,
+			isTransferring = isTransferring,
+			isPreloading = streamPreloadManager.isPreloading(song?.id),
+			speedBytesPerSec = speedBytesPerSec
+		)
+	}
+
 	private fun updateProgress() = controller?.also { player ->
+		val nowMs = System.nanoTime() / 1_000_000L
+		if (nowMs < pendingSeekHoldUntilMs) return@also
 		val duration = player.effectiveDurationMs()
 		if (duration > 0) {
 			val pos = player.currentPosition
@@ -873,7 +1016,11 @@ class MediaPlayer(
 	}
 
 	fun clearQueue() = this@MediaPlayer.launch {
+		lastPreloadedSongId = null
+		streamPreloadManager.cancel()
 		_progressFlow.value = 0f
+		_bufferedProgressFlow.value = 0f
+		_networkSpeedBytesPerSecFlow.value = 0L
 		_uiState.update {
 			it.copy(
 				queue = emptyList(),
@@ -881,6 +1028,7 @@ class MediaPlayer(
 				currentSong = null,
 				currentIndex = -1,
 				isPaused = true,
+				isActuallyPlaying = false,
 				isLoading = false,
 				progress = 0f
 			)
@@ -1020,7 +1168,11 @@ class MediaPlayer(
 			player.play()
 		}
 
+		lastPreloadedSongId = null
+		streamPreloadManager.cancel()
 		_progressFlow.value = 0f
+		_bufferedProgressFlow.value = 0f
+		_networkSpeedBytesPerSecFlow.value = 0L
 		_uiState.update { state ->
 			state.copy(
 				queue = listOf(dummyRadioSong),
@@ -1028,10 +1180,12 @@ class MediaPlayer(
 				currentIndex = 0,
 				currentSong = dummyRadioSong,
 				isPaused = false,
+				isActuallyPlaying = false,
 				progress = 0f,
 				isLoading = true
 			)
 		}
+		ensureProgressAndBufferLoop(immediate = true)
 	}
 
 	fun shufflePlay(collection: DomainSongCollection) = this@MediaPlayer.launch {
@@ -1068,7 +1222,7 @@ class MediaPlayer(
 	}
 
 	fun pause() = launch(Dispatchers.Main.immediate) {
-		_uiState.update { it.copy(isPaused = true, isLoading = false) }
+		_uiState.update { it.copy(isPaused = true, isActuallyPlaying = false, isLoading = false) }
 		controller?.pause()
 	}
 
@@ -1120,8 +1274,10 @@ class MediaPlayer(
 		controller?.let {
 			val clamped = normalized.coerceIn(0f, 1f)
 			val target = (it.effectiveDurationMs() * clamped).toLong()
+			pendingSeekHoldUntilMs = System.nanoTime() / 1_000_000L + 600L
 			it.seekTo(target)
 			_progressFlow.value = clamped
+			ensureProgressAndBufferLoop(immediate = false)
 		}
 	}
 

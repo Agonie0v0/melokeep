@@ -81,7 +81,7 @@ fun SettingsNowPlayingScreen() {
 						checked = preferenceManager.swipeToSkip,
 						onCheckedChange = { preferenceManager.swipeToSkip = it },
 						content = { Text(stringResource(R.string.option_swipe_to_skip)) },
-						shapes = SegmentedListItemDefaults.segmentedShapes(index = 0, count = 4)
+						shapes = SegmentedListItemDefaults.segmentedShapes(index = 0, count = 5)
 					)
 					SettingsChoiceItem(
 						content = { Text(stringResource(R.string.option_cover_art_action)) },
@@ -89,7 +89,7 @@ fun SettingsNowPlayingScreen() {
 						selectedChoice = preferenceManager.nowPlayingCoverArtAction,
 						onChoiceSelected = { preferenceManager.nowPlayingCoverArtAction = it },
 						label = { stringResource(it.displayName) },
-						shapes = SegmentedListItemDefaults.segmentedShapes(index = 1, count = 4)
+						shapes = SegmentedListItemDefaults.segmentedShapes(index = 1, count = 5)
 					)
 					SettingsChoiceItem(
 						content = { Text(stringResource(R.string.option_now_playing_background_style)) },
@@ -98,13 +98,20 @@ fun SettingsNowPlayingScreen() {
 						selectedChoice = preferenceManager.nowPlayingBackgroundStyle,
 						onChoiceSelected = { preferenceManager.nowPlayingBackgroundStyle = it },
 						label = { stringResource(it.displayName) },
-						shapes = SegmentedListItemDefaults.segmentedShapes(index = 2, count = 4)
+						shapes = SegmentedListItemDefaults.segmentedShapes(index = 2, count = 5)
 					)
 					SegmentedListItem(
 						onClick = { sliderStyleDialogOpen = true },
 						content = { Text(stringResource(R.string.option_now_playing_slider_style)) },
 						supportingContent = { Text(stringResource(preferenceManager.nowPlayingSliderStyle.displayName)) },
-						shapes = SegmentedListItemDefaults.segmentedShapes(index = 3, count = 4)
+						shapes = SegmentedListItemDefaults.segmentedShapes(index = 3, count = 5)
+					)
+					SettingsToggleItem(
+						checked = preferenceManager.nowPlayingSliderWaveEnabled,
+						onCheckedChange = { preferenceManager.nowPlayingSliderWaveEnabled = it },
+						content = { Text(stringResource(R.string.option_now_playing_slider_wave)) },
+						supportingContent = { Text(stringResource(R.string.subtitle_now_playing_slider_wave)) },
+						shapes = SegmentedListItemDefaults.segmentedShapes(index = 4, count = 5)
 					)
 				}
 

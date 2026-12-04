@@ -110,11 +110,14 @@ fun NowPlayingSliderStyleDialog(
 											)
 										},
 										track = { sliderState ->
+											val wavelength = if (isYoyo) 32.dp else 26.dp
 											SpermSliderDefaults.Track(
 												sliderState = sliderState,
 												gapSize = if (isYoyo) 0.dp else 6.dp,
-												wavelength = if (isYoyo) 32.dp else 26.dp,
-												amplitude = { 1f }
+												wavelength = wavelength,
+												waveSpeed = if (preferenceManager.nowPlayingSliderWaveEnabled) wavelength else 0.dp,
+												amplitude = { 1f },
+												bufferedProgress = 0.85f
 											)
 										}
 									)
@@ -124,6 +127,7 @@ fun NowPlayingSliderStyleDialog(
 									SlimSlider(
 										state = sliderState,
 										onValueChange = onValueChange,
+										bufferedProgress = 0.85f,
 										modifier = Modifier
 											.requiredWidth(200.dp)
 											.scale(.5f)

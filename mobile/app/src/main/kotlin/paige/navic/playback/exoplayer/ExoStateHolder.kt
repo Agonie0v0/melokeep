@@ -274,7 +274,7 @@ class ExoStateHolder : KoinComponent {
 	private val loadControl: LoadControl = DefaultLoadControl.Builder().apply {
 		setBufferDurationsMs(
 			/* minBufferMs = */ 32_000,
-			/* maxBufferMs = */ 64_000,
+			/* maxBufferMs = */ 120_000,
 			/* bufferForPlaybackMs = */ 2_500,
 			/* bufferForPlaybackAfterRebufferMs = */ 5_000
 		)

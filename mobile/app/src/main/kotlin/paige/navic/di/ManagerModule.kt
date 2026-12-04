@@ -17,8 +17,10 @@ import paige.navic.discord.CoverArtUploadManager
 import paige.navic.domain.download.DownloadProcessor
 import paige.navic.domain.manager.playback.AudioGainManager
 import paige.navic.domain.manager.playback.EqualizerManager
+import paige.navic.domain.manager.playback.PlaybackNetworkMonitor
 import paige.navic.domain.manager.playback.SleepTimerManager
 import paige.navic.domain.manager.playback.StreamCacheManager
+import paige.navic.domain.manager.playback.StreamPreloadManager
 import paige.navic.domain.manager.runtime.NotificationManager
 import paige.navic.domain.manager.runtime.PermissionManager
 import paige.navic.domain.manager.runtime.PreferenceManager
@@ -63,6 +65,7 @@ val managerModule = module {
 	singleOf(::SnackBarManager)
 	singleOf(::StorageManager)
 	singleOf(::StreamCacheManager)
+	single { PlaybackNetworkMonitor() }
 	singleOf(::SyncActionProcessor)
 	singleOf(::SyncCoordinator)
 	single(createdAtStart = true) {
@@ -71,6 +74,7 @@ val managerModule = module {
 	single<() -> DataSource.Factory> {
 		val preferenceManager: PreferenceManager = get()
 		val dnsResolver = get<NavicDnsResolver>()
+		val networkMonitor = get<PlaybackNetworkMonitor>()
 
 		@OptIn(UnstableApi::class)
 		val provider: () -> DataSource.Factory = {
@@ -87,7 +91,7 @@ val managerModule = module {
 					IcyHeaders.REQUEST_HEADER_ENABLE_METADATA_NAME to
 						IcyHeaders.REQUEST_HEADER_ENABLE_METADATA_VALUE
 				)
-			)
+			).setTransferListener(networkMonitor)
 		}
 		provider
 	}
@@ -96,6 +100,15 @@ val managerModule = module {
 			context = get(),
 			downloadManager = get(),
 			sessionManager = get(),
+			streamCacheManager = get(),
+			preferenceManager = get(),
+			connectivityManager = get(),
+			upstreamFactoryProvider = get()
+		)
+	}
+	single {
+		StreamPreloadManager(
+			navicDataSourceFactory = get(),
 			streamCacheManager = get(),
 			preferenceManager = get(),
 			connectivityManager = get(),

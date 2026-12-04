@@ -96,6 +96,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.ImageLoader
 import io.github.agonie0v0.melokeep.shared.MeloKeepApiClient
 import io.github.agonie0v0.melokeep.shared.MeloLocalLibraryController
+import io.github.agonie0v0.melokeep.shared.MeloPlaybackBufferMetrics
+import io.github.agonie0v0.melokeep.shared.MeloPreloadMode
 import io.github.agonie0v0.melokeep.shared.MeloSearchController
 import io.github.agonie0v0.melokeep.shared.MeloServerProfile
 import io.github.agonie0v0.melokeep.shared.MeloSettingsController
@@ -139,6 +141,7 @@ import paige.navic.domain.model.settings.ThemeMode
 import paige.navic.domain.model.settings.UpdateCheckFrequency
 import paige.navic.domain.sync.SyncCoordinator
 import paige.navic.generated.BuildInfo
+import paige.navic.playback.MediaPlayer
 import paige.navic.playback.exoplayer.ExoStateHolder
 import paige.navic.statusbar.HyperOsEnvironment
 import paige.navic.ui.component.common.VerticalSlider
@@ -1897,6 +1900,7 @@ internal fun SettingsPlaybackAndQualityPanel(
 	nestedInSheet: Boolean = false
 ) {
 	val preferenceManager = koinInject<PreferenceManager>()
+	val player = koinInject<MediaPlayer>()
 
 	LazyColumn(
 		modifier = modifier.background(MaterialTheme.colorScheme.background),
@@ -1934,6 +1938,13 @@ internal fun SettingsPlaybackAndQualityPanel(
 					}
 				}
 			}
+		}
+
+		item(key = "playback-preload") {
+			AudioPreloadSettingsCard(
+				preferenceManager = preferenceManager,
+				player = player
+			)
 		}
 
 		item(key = "playback-behavior") {
@@ -3967,6 +3978,15 @@ internal fun SettingsInterfaceGesturesPanel(
 							}
 						}
 					}
+
+					MeloHairlineDivider(startIndent = 16.dp)
+
+					SettingsToggleRow(
+						title = "进度条波浪摆动",
+						subtitle = "默认静止；开启后仅在波浪/跳动样式真实推进时摆动",
+						checked = preferenceManager.nowPlayingSliderWaveEnabled,
+						onCheckedChange = { preferenceManager.nowPlayingSliderWaveEnabled = it }
+					)
 				}
 			}
 		}
@@ -3988,6 +4008,7 @@ internal fun SettingsStorageCachePanel(
 	val storageManager = koinInject<StorageManager>()
 	val downloadManager = koinInject<DownloadManager>()
 	val preferenceManager = koinInject<PreferenceManager>()
+	val player = koinInject<MediaPlayer>()
 	val imageLoader = koinInject<ImageLoader>()
 	val snackBarState = LocalSnackBarState.current
 	val scope = rememberCoroutineScope()
@@ -4120,7 +4141,15 @@ internal fun SettingsStorageCachePanel(
 			}
 		}
 
-		// 2. 下载存储位置
+		// 2. 音频预加载策略
+		item(key = "storage-audio-preload") {
+			AudioPreloadSettingsCard(
+				preferenceManager = preferenceManager,
+				player = player
+			)
+		}
+
+		// 3. 下载存储位置
 		item(key = "storage-download-location") {
 			Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
 				MeloSectionLabel(title = "下载存储位置")
@@ -4265,6 +4294,153 @@ internal fun SettingsStorageCachePanel(
 				}
 			}
 		)
+	}
+}
+
+@Composable
+private fun AudioPreloadSettingsCard(
+	preferenceManager: PreferenceManager,
+	player: MediaPlayer
+) {
+	val mode = preferenceManager.streamPreloadMode
+	val sizeMb = MeloPlaybackBufferMetrics.sanitizeSizeMb(preferenceManager.streamPreloadSizeMb)
+	val percent = MeloPlaybackBufferMetrics.sanitizePercent(preferenceManager.streamPreloadPercent)
+
+	Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+		MeloSectionLabel(
+			title = "音频预加载",
+			trailing = {
+				Text(
+					text = when (mode) {
+						MeloPreloadMode.AUTO -> "自动"
+						MeloPreloadMode.FIXED_MB -> "${sizeMb} MB"
+						MeloPreloadMode.PERCENT -> "${percent}%"
+					},
+					style = MaterialTheme.typography.labelSmall.tabularNums(),
+					color = MaterialTheme.colorScheme.primary,
+					fontWeight = FontWeight.SemiBold
+				)
+			}
+		)
+		MeloGroupedCard {
+			Column(
+				modifier = Modifier.padding(16.dp),
+				verticalArrangement = Arrangement.spacedBy(12.dp)
+			) {
+				Row(
+					modifier = Modifier.fillMaxWidth(),
+					horizontalArrangement = Arrangement.spacedBy(6.dp)
+				) {
+					listOf(
+						MeloPreloadMode.AUTO to "自动",
+						MeloPreloadMode.FIXED_MB to "固定大小 (MB)",
+						MeloPreloadMode.PERCENT to "按比例 (%)"
+					).forEach { (itemMode, label) ->
+						SettingsChoicePill(
+							label = label,
+							selected = mode == itemMode,
+							onClick = {
+								if (preferenceManager.streamPreloadMode != itemMode) {
+									preferenceManager.streamPreloadMode = itemMode
+									player.refreshStreamPreload()
+								}
+							},
+							modifier = Modifier.weight(1f)
+						)
+					}
+				}
+
+				when (mode) {
+					MeloPreloadMode.AUTO -> {
+						Text(
+							text = "自动模式：由系统播放器按当前网络与解码状态动态调节前向缓冲（最高约 120 秒），切歌或暂停时不额外后台整段预拉。",
+							style = MaterialTheme.typography.bodySmall,
+							color = MaterialTheme.colorScheme.onSurfaceVariant
+						)
+					}
+
+					MeloPreloadMode.FIXED_MB -> {
+						SettingsSliderHeader(
+							title = "单曲预加载上限",
+							valueText = "${sizeMb} MB",
+							highlightValue = true
+						)
+						CompactSettingsSlider(
+							value = sizeMb.toFloat(),
+							valueRange = MeloPlaybackBufferMetrics.MIN_PRELOAD_SIZE_MB.toFloat()..MeloPlaybackBufferMetrics.MAX_PRELOAD_SIZE_MB.toFloat(),
+							onValueChange = { raw ->
+								val next = MeloPlaybackBufferMetrics.sanitizeSizeMb(raw.roundToInt())
+								if (next != preferenceManager.streamPreloadSizeMb) {
+									preferenceManager.streamPreloadSizeMb = next
+									player.refreshStreamPreload()
+								}
+							}
+						)
+						Row(
+							modifier = Modifier.fillMaxWidth(),
+							horizontalArrangement = Arrangement.spacedBy(6.dp)
+						) {
+							listOf(10, 20, 50, 100, 200).forEach { presetMb ->
+								CompactStepButton(
+									label = "${presetMb}M",
+									highlighted = sizeMb == presetMb,
+									onClick = {
+										preferenceManager.streamPreloadSizeMb = presetMb
+										player.refreshStreamPreload()
+									},
+									modifier = Modifier.weight(1f)
+								)
+							}
+						}
+						Text(
+							text = "起播 0.5 秒后在后台按设定上限预拉远程曲目至流媒体缓存；切歌或切回自动时立即取消。",
+							style = MaterialTheme.typography.bodySmall,
+							color = MaterialTheme.colorScheme.onSurfaceVariant
+						)
+					}
+
+					MeloPreloadMode.PERCENT -> {
+						SettingsSliderHeader(
+							title = "单曲预加载比例",
+							valueText = "${percent}%",
+							highlightValue = true
+						)
+						CompactSettingsSlider(
+							value = percent.toFloat(),
+							valueRange = MeloPlaybackBufferMetrics.MIN_PRELOAD_PERCENT.toFloat()..MeloPlaybackBufferMetrics.MAX_PRELOAD_PERCENT.toFloat(),
+							onValueChange = { raw ->
+								val next = MeloPlaybackBufferMetrics.sanitizePercent(raw.roundToInt())
+								if (next != preferenceManager.streamPreloadPercent) {
+									preferenceManager.streamPreloadPercent = next
+									player.refreshStreamPreload()
+								}
+							}
+						)
+						Row(
+							modifier = Modifier.fillMaxWidth(),
+							horizontalArrangement = Arrangement.spacedBy(6.dp)
+						) {
+							listOf(10, 30, 50, 75, 100).forEach { presetPct ->
+								CompactStepButton(
+									label = "${presetPct}%",
+									highlighted = percent == presetPct,
+									onClick = {
+										preferenceManager.streamPreloadPercent = presetPct
+										player.refreshStreamPreload()
+									},
+									modifier = Modifier.weight(1f)
+								)
+							}
+						}
+						Text(
+							text = "按曲目实际或估算总大小比例后台预拉至缓存（100% 即缓存整首），本地与已离线曲目自动跳过。",
+							style = MaterialTheme.typography.bodySmall,
+							color = MaterialTheme.colorScheme.onSurfaceVariant
+						)
+					}
+				}
+			}
+		}
 	}
 }
 

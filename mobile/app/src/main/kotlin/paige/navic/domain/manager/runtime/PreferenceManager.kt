@@ -11,6 +11,8 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.setValue
 import com.materialkolor.PaletteStyle
 import com.materialkolor.dynamiccolor.ColorSpec
+import io.github.agonie0v0.melokeep.shared.MeloPlaybackBufferMetrics
+import io.github.agonie0v0.melokeep.shared.MeloPreloadMode
 import paige.navic.playback.exoplayer.impl.listeners.ExoDiscordIntegration
 import paige.navic.domain.manager.runtime.base.BasePreferenceManager
 import paige.navic.domain.model.DomainAlbumListType
@@ -185,6 +187,9 @@ class PreferenceManager(
 	var gaplessPlayback by preference(true)
 	var audioOffload by preference(false)
 	var floatOutputEnabled by preference(false)
+	var streamPreloadMode by preference(MeloPreloadMode.AUTO)
+	var streamPreloadSizeMb by preference(MeloPlaybackBufferMetrics.DEFAULT_PRELOAD_SIZE_MB)
+	var streamPreloadPercent by preference(MeloPlaybackBufferMetrics.DEFAULT_PRELOAD_PERCENT)
 
 	// TODO: better names and strings for these transcoding settings
 	var streamingQualityWifi by preference(StreamingQuality.Lossless)
@@ -221,6 +226,7 @@ class PreferenceManager(
 	var nowPlayingToolbarPosition by preference(ToolbarPosition.Bottom)
 	var nowPlayingSongInfo by preference(true)
 	var nowPlayingSliderStyle by preference(NowPlayingSliderStyle.Squiggly)
+	var nowPlayingSliderWaveEnabled by preference(false)
 	var nowPlayingCoverArtAction by preference(CoverArtTapAction.ShowLyrics)
 	var nowPlayingShowTimeRemaining by preference(false)
 	var customHeaders by preference("")
