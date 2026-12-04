@@ -1279,3 +1279,9 @@ func TestRunHelperRollbackErrorReporting(t *testing.T) {
 		}
 	})
 }
+
+func TestDefaultHealthWaitTimeout(t *testing.T) {
+	if DefaultHealthWaitTimeout != 120*time.Second {
+		t.Fatalf("DefaultHealthWaitTimeout = %v, want %v", DefaultHealthWaitTimeout, 120*time.Second)
+	}
+}

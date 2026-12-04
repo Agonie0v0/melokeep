@@ -152,6 +152,138 @@ class RuntimeConfigSecurityTests(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         runtime_config.initialize_environment(project)
 
+    def test_canonical_environment_three_tier_precedence(self):
+        self.assertEqual(runtime_config.PREVIOUS_NAMES, ('melodock',))
+        self.assertEqual(runtime_config.LEGACY_ENV_PREFIXES, ('musicdl', 'melodock'))
+        canonical = runtime_config.canonical_environment({
+            'MUSICDL_USER': 'dl-user',
+            'MELODOCK_USER': 'dock-user',
+            'MELOKEEP_USER': 'keep-user',
+            'MUSICDL_PASS': 'dl-pass',
+            'MELODOCK_PASS': 'dock-pass',
+            'MUSICDL_PORT': '9001',
+            'PATH': '/usr/bin',
+        })
+        self.assertEqual(canonical, {
+            'MELOKEEP_USER': 'keep-user',
+            'MELOKEEP_PASS': 'dock-pass',
+            'MELOKEEP_PORT': '9001',
+            'PATH': '/usr/bin',
+        })
+
+    def test_second_boot_maps_legacy_prefixes_when_runtime_json_exists(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp) / 'app'
+            data_dir = Path(tmp) / 'data'
+            project.mkdir()
+            data_dir.mkdir()
+
+            # Simulate melokeep-runtime.json left behind by v1.0.31 containing legacy auth/privileged keys.
+            (data_dir / 'melokeep-runtime.json').write_text(
+                json.dumps({
+                    'version': 1,
+                    'environment': {
+                        'MELOKEEP_USER': 'stale-json-user',
+                        'MELOKEEP_PASS': 'stale-json-pass',
+                        'PUID': '0',
+                        'MELOKEEP_SEARCH_WORKERS': '2',
+                    },
+                }),
+                encoding='utf-8',
+            )
+
+            # Case 1: Second boot with MUSICDL_* credentials and MUSICDL_DATA_DIR fallback.
+            musicdl_env = {
+                'MELOKEEP_CONTAINER': '1',
+                'MUSICDL_DATA_DIR': str(data_dir),
+                'MUSICDL_USER': 'musicdl-admin',
+                'MUSICDL_PASS': 'StrongMusicdlPass!2026',
+                'MUSICDL_PORT': '9100',
+            }
+            with mock.patch.dict(os.environ, musicdl_env, clear=True):
+                runtime_config.initialize_environment(project)
+                self.assertEqual(os.environ.get('MELOKEEP_USER'), 'musicdl-admin')
+                self.assertEqual(os.environ.get('MELOKEEP_PASS'), 'StrongMusicdlPass!2026')
+                self.assertEqual(os.environ.get('MELOKEEP_PORT'), '9100')
+                self.assertEqual(os.environ.get('MELOKEEP_DATA_DIR'), str(data_dir))
+                self.assertEqual(os.environ.get('MELOKEEP_SEARCH_WORKERS'), '2')
+                self.assertNotIn('PUID', os.environ)
+                for legacy in ('MUSICDL_DATA_DIR', 'MUSICDL_USER', 'MUSICDL_PASS', 'MUSICDL_PORT'):
+                    self.assertNotIn(legacy, os.environ)
+
+            # Case 2: Three-tier precedence MELOKEEP_* > MELODOCK_* > MUSICDL_* on second boot.
+            mixed_env = {
+                'MELOKEEP_CONTAINER': '1',
+                'MELOKEEP_DATA_DIR': str(data_dir),
+                'MUSICDL_USER': 'dl-user',
+                'MELODOCK_USER': 'dock-user',
+                'MELOKEEP_USER': 'keep-user',
+                'MUSICDL_PASS': 'dl-pass-1234567890',
+                'MELODOCK_PASS': 'dock-pass-12345678',
+                'MUSICDL_PORT': '9200',
+                'MUSICDL_SEARCH_WORKERS': '6',
+            }
+            with mock.patch.dict(os.environ, mixed_env, clear=True):
+                runtime_config.initialize_environment(project)
+                self.assertEqual(os.environ.get('MELOKEEP_USER'), 'keep-user')
+                self.assertEqual(os.environ.get('MELOKEEP_PASS'), 'dock-pass-12345678')
+                self.assertEqual(os.environ.get('MELOKEEP_PORT'), '9200')
+                # Explicit legacy tuning env must win over runtime JSON value ('2').
+                self.assertEqual(os.environ.get('MELOKEEP_SEARCH_WORKERS'), '6')
+                for legacy in (
+                    'MUSICDL_USER',
+                    'MELODOCK_USER',
+                    'MUSICDL_PASS',
+                    'MELODOCK_PASS',
+                    'MUSICDL_PORT',
+                    'MUSICDL_SEARCH_WORKERS',
+                ):
+                    self.assertNotIn(legacy, os.environ)
+
+            # Case 3: Without explicit env vars, auth keys in melokeep-runtime.json remain blocked.
+            with mock.patch.dict(
+                os.environ,
+                {'MELOKEEP_CONTAINER': '1', 'MELOKEEP_DATA_DIR': str(data_dir)},
+                clear=True,
+            ):
+                runtime_config.initialize_environment(project)
+                self.assertNotIn('MELOKEEP_USER', os.environ)
+                self.assertNotIn('MELOKEEP_PASS', os.environ)
+                self.assertNotIn('PUID', os.environ)
+                self.assertEqual(os.environ.get('MELOKEEP_SEARCH_WORKERS'), '2')
+
+    def test_first_boot_non_container_migrates_musicdl_and_melodock_dotenv(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp) / 'app'
+            data_dir = Path(tmp) / 'data'
+            project.mkdir()
+            data_dir.mkdir()
+            env_path = project / '.env'
+            env_path.write_text(
+                'MUSICDL_USER=dl-admin\n'
+                'MUSICDL_PASS=${MUSICDL_SECRET}\n'
+                'MELODOCK_PORT=${MELODOCK_CUSTOM_PORT}\n',
+                encoding='utf-8',
+            )
+
+            with mock.patch.dict(
+                os.environ,
+                {'MUSICDL_DATA_DIR': str(data_dir)},
+                clear=True,
+            ):
+                runtime_config.initialize_environment(project)
+                self.assertEqual(os.environ.get('MELOKEEP_USER'), 'dl-admin')
+                self.assertNotIn('MUSICDL_USER', os.environ)
+                self.assertNotIn('MELODOCK_PORT', os.environ)
+                self.assertNotIn('MUSICDL_DATA_DIR', os.environ)
+
+            migrated_env = env_path.read_text(encoding='utf-8')
+            self.assertIn('MELOKEEP_USER="dl-admin"', migrated_env)
+            self.assertIn('MELOKEEP_PASS="${MELOKEEP_SECRET}"', migrated_env)
+            self.assertIn('MELOKEEP_PORT="${MELOKEEP_CUSTOM_PORT}"', migrated_env)
+            self.assertNotIn('MUSICDL_', migrated_env)
+            self.assertNotIn('MELODOCK_', migrated_env)
+
 
 class EntrypointSymlinkSafetyTests(unittest.TestCase):
     def test_repair_owner_skips_symlink_without_chown_or_chmod(self):

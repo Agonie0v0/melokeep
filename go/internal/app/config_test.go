@@ -224,3 +224,130 @@ func TestMergeDotEnvAndCORSOriginsConfig(t *testing.T) {
 		t.Fatalf("expected process MELOKEEP_BIND=127.0.0.1 not shadowed by .env MELOKEEP_HOST=0.0.0.0, got %q", cfgBind.Host)
 	}
 }
+
+func TestLoadConfigLegacyPrefixPrecedence(t *testing.T) {
+	tmp := t.TempDir()
+	dataDir := filepath.Join(tmp, "data")
+	musicRoot := filepath.Join(tmp, "music")
+
+	// Startup using MUSICDL_* credentials alone must succeed cleanly.
+	musicdlCfg := app.LoadConfig([]string{
+		"MUSICDL_HOST=0.0.0.0",
+		"MUSICDL_PORT=9123",
+		"MUSICDL_DATA_DIR=" + dataDir,
+		"MUSICDL_FILE_ROOT=" + musicRoot,
+		"MUSICDL_USER=musicdl-admin",
+		"MUSICDL_PASS=VeryStrongMusicdlPass!2026",
+	}, app.ConfigOverrides{})
+	if musicdlCfg.ConfigError != "" {
+		t.Fatalf("unexpected ConfigError with MUSICDL_* credentials: %s", musicdlCfg.ConfigError)
+	}
+	if musicdlCfg.Host != "0.0.0.0" || musicdlCfg.Port != 9123 ||
+		musicdlCfg.DataDir != dataDir || !reflect.DeepEqual(musicdlCfg.MusicRoots, []string{musicRoot}) ||
+		musicdlCfg.AuthUser != "musicdl-admin" || musicdlCfg.AuthPass != "VeryStrongMusicdlPass!2026" {
+		t.Fatalf("unexpected LoadConfig from MUSICDL_*: %+v", musicdlCfg)
+	}
+
+	// Verify 3-tier precedence: MELOKEEP_* > MELODOCK_* > MUSICDL_*.
+	mixedCfg := app.LoadConfig([]string{
+		"MUSICDL_HOST=192.168.1.10",
+		"MELODOCK_HOST=192.168.1.20",
+		"MELOKEEP_HOST=127.0.0.1",
+		"MUSICDL_USER=dl-user",
+		"MELODOCK_USER=dock-user",
+		"MELOKEEP_USER=keep-user",
+		"MUSICDL_PASS=dl-pass-1234567890",
+		"MELODOCK_PASS=dock-pass-12345678",
+		"MUSICDL_PORT=9333",
+	}, app.ConfigOverrides{})
+	if mixedCfg.ConfigError != "" {
+		t.Fatalf("unexpected ConfigError with mixed legacy prefixes: %s", mixedCfg.ConfigError)
+	}
+	if mixedCfg.Host != "127.0.0.1" || mixedCfg.Port != 9333 ||
+		mixedCfg.AuthUser != "keep-user" || mixedCfg.AuthPass != "dock-pass-12345678" {
+		t.Fatalf("unexpected precedence result: %+v", mixedCfg)
+	}
+}
+
+func TestMergeDotEnvLegacyPrefixesAndProcessPrecedence(t *testing.T) {
+	tmp := t.TempDir()
+	dotenvPath := filepath.Join(tmp, ".env")
+	dotenvContent := strings.Join([]string{
+		"MUSICDL_USER=dotenv-dl-user",
+		"MELODOCK_USER=dotenv-dock-user",
+		"MUSICDL_PASS=dotenv-dl-pass-1234",
+		"MELODOCK_PASS=dotenv-dock-pass-1234",
+		"MELOKEEP_PASS=dotenv-keep-pass-1234",
+		"MUSICDL_PORT=9456",
+		"MELOKEEP_BIND=127.0.0.1",
+		"MUSICDL_HOST=0.0.0.0",
+		"MUSICDL_PASS_FILE=/tmp/should-be-skipped-pass.txt",
+		"PUID=0",
+		"LD_PRELOAD=/tmp/evil.so",
+		"PATH=/tmp/evil",
+	}, "\n")
+	if err := os.WriteFile(dotenvPath, []byte(dotenvContent), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Empty process env: .env legacy entries are normalized to MELOKEEP_* with MELOKEEP_* > MELODOCK_* > MUSICDL_*.
+	merged := app.MergeDotEnv(nil, dotenvPath)
+	mergedMap := make(map[string]string, len(merged))
+	for _, kv := range merged {
+		if k, v, ok := strings.Cut(kv, "="); ok {
+			mergedMap[k] = v
+		}
+	}
+	if mergedMap["MELOKEEP_USER"] != "dotenv-dock-user" {
+		t.Fatalf("expected MELODOCK_USER to beat MUSICDL_USER in .env, got %q", mergedMap["MELOKEEP_USER"])
+	}
+	if mergedMap["MELOKEEP_PASS"] != "dotenv-keep-pass-1234" {
+		t.Fatalf("expected MELOKEEP_PASS to beat MELODOCK_PASS and MUSICDL_PASS in .env, got %q", mergedMap["MELOKEEP_PASS"])
+	}
+	if mergedMap["MELOKEEP_PORT"] != "9456" {
+		t.Fatalf("expected MUSICDL_PORT mapped to MELOKEEP_PORT=9456, got %q", mergedMap["MELOKEEP_PORT"])
+	}
+	if mergedMap["MELOKEEP_BIND"] != "127.0.0.1" {
+		t.Fatalf("expected MELOKEEP_BIND=127.0.0.1, got %q", mergedMap["MELOKEEP_BIND"])
+	}
+	if _, exists := mergedMap["MELOKEEP_HOST"]; exists {
+		t.Fatalf("expected MUSICDL_HOST not to shadow MELOKEEP_BIND inside .env")
+	}
+	if _, exists := mergedMap["MELOKEEP_PASS_FILE"]; exists {
+		t.Fatalf("expected MUSICDL_PASS_FILE not to conflict with MELOKEEP_PASS inside .env")
+	}
+	for _, forbidden := range []string{"MUSICDL_USER", "MELODOCK_USER", "MUSICDL_PASS", "MELODOCK_PASS", "MUSICDL_PORT", "PUID", "LD_PRELOAD", "PATH"} {
+		if _, exists := mergedMap[forbidden]; exists {
+			t.Fatalf("unexpected non-canonical or forbidden key %q in merged env", forbidden)
+		}
+	}
+
+	// 2. Process env with MUSICDL_USER / MELODOCK_USER must not be overridden by .env MELOKEEP_USER or MELODOCK_USER.
+	dotenvKeepUser := filepath.Join(tmp, ".env.keep")
+	if err := os.WriteFile(dotenvKeepUser, []byte("MELOKEEP_USER=dotenv-user\nMELOKEEP_PASS=dotenv-pass-123456\nMELOKEEP_HOST=0.0.0.0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mergedMusicdl := app.MergeDotEnv([]string{"MUSICDL_USER=proc-musicdl-user", "MUSICDL_BIND=127.0.0.1"}, dotenvKeepUser)
+	cfgMusicdl := app.LoadConfig(mergedMusicdl, app.ConfigOverrides{})
+	if cfgMusicdl.ConfigError != "" || cfgMusicdl.AuthUser != "proc-musicdl-user" || cfgMusicdl.AuthPass != "dotenv-pass-123456" || cfgMusicdl.Host != "127.0.0.1" {
+		t.Fatalf("expected process MUSICDL_* to win over .env MELOKEEP_*, got err=%q cfg=%+v", cfgMusicdl.ConfigError, cfgMusicdl)
+	}
+
+	// 3. Process env with both MELOKEEP_USER and MUSICDL_USER preserves MELOKEEP_USER.
+	mergedBoth := app.MergeDotEnv([]string{"MUSICDL_USER=proc-musicdl-user", "MELOKEEP_USER=proc-melokeep-user"}, dotenvKeepUser)
+	cfgBoth := app.LoadConfig(mergedBoth, app.ConfigOverrides{})
+	if cfgBoth.AuthUser != "proc-melokeep-user" || cfgBoth.AuthPass != "dotenv-pass-123456" {
+		t.Fatalf("expected process MELOKEEP_USER to beat MUSICDL_USER and .env, got %+v", cfgBoth)
+	}
+
+	// 4. Process MUSICDL_PASS_FILE must not collide with .env MELOKEEP_PASS.
+	passFile := filepath.Join(tmp, "musicdl-pass.txt")
+	if err := os.WriteFile(passFile, []byte("from-musicdl-secret-file-123456\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mergedPassFile := app.MergeDotEnv([]string{"MUSICDL_USER=admin", "MUSICDL_PASS_FILE=" + passFile}, dotenvKeepUser)
+	cfgPassFile := app.LoadConfig(mergedPassFile, app.ConfigOverrides{})
+	if cfgPassFile.ConfigError != "" || cfgPassFile.AuthPass != "from-musicdl-secret-file-123456" {
+		t.Fatalf("expected process MUSICDL_PASS_FILE to win cleanly over .env MELOKEEP_PASS, got err=%q pass=%q", cfgPassFile.ConfigError, cfgPassFile.AuthPass)
+	}
+}

@@ -13,6 +13,7 @@ from dotenv import load_dotenv, dotenv_values
 
 # These names are read only by the migration, never by the application runtime.
 PREVIOUS_NAMES = ('melodock',)
+LEGACY_ENV_PREFIXES = ('musicdl', 'melodock')
 
 # Strict allowlist of non-privileged business tuning keys permitted in
 # /data/melokeep-runtime.json. Privileged, linker, binary-path, filesystem-root,
@@ -49,8 +50,8 @@ def filter_runtime_json_environment(values):
 
 def canonical_environment(values):
     result = {key: value for key, value in values.items()
-              if not any(key.startswith(name.upper() + '_') for name in PREVIOUS_NAMES)}
-    for name in reversed(PREVIOUS_NAMES):
+              if not any(key.startswith(name.upper() + '_') for name in LEGACY_ENV_PREFIXES)}
+    for name in reversed(LEGACY_ENV_PREFIXES):
         for key, value in values.items():
             if key.startswith(name.upper() + '_'):
                 result.setdefault('MELOKEEP_' + key[len(name) + 1:], value)
@@ -170,23 +171,28 @@ def initialize_environment(project):
         load_dotenv(env_file)
     data = os.environ.get('MELOKEEP_DATA_DIR')
     if not data:
-        data = next((os.environ[name.upper() + '_DATA_DIR'] for name in reversed(PREVIOUS_NAMES)
+        data = next((os.environ[name.upper() + '_DATA_DIR'] for name in reversed(LEGACY_ENV_PREFIXES)
                      if os.environ.get(name.upper() + '_DATA_DIR')),
                     '/data' if in_container else str(project / 'data'))
     state = Path(data) / 'melokeep-runtime.json'
     if state.is_symlink():
         raise ValueError(f'{state} 不能是符号链接')
+    raw_environ = dict(os.environ)
+    canonical_env = canonical_environment(raw_environ)
+    for key, value in canonical_env.items():
+        if key.startswith('MELOKEEP_'):
+            os.environ.setdefault(key, value)
     if state.exists():
         saved = json.loads(state.read_text(encoding='utf-8'))
         safe_environment = filter_runtime_json_environment(
             saved.get('environment') if isinstance(saved, dict) else None
         )
     else:
-        canonical = canonical_environment(dict(os.environ))
+        canonical = dict(canonical_env)
         imported = {
             key: value
             for key, value in canonical.items()
-            if key in ALLOWED_RUNTIME_JSON_KEYS and key not in os.environ and isinstance(value, str)
+            if key in ALLOWED_RUNTIME_JSON_KEYS and key not in raw_environ and isinstance(value, str)
         }
         for key in ('MELOKEEP_FILE_ROOT', 'MELOKEEP_DOWNLOAD_DIR', 'MELOKEEP_WORKDIR'):
             if canonical.get(key):
@@ -209,7 +215,7 @@ def initialize_environment(project):
                     if value is None:
                         lines.append(key)
                         continue
-                    value = re.sub(r'\$\{(' + '|'.join(name.upper() for name in PREVIOUS_NAMES) + r')_', '${MELOKEEP_', value)
+                    value = re.sub(r'\$\{(' + '|'.join(name.upper() for name in LEGACY_ENV_PREFIXES) + r')_', '${MELOKEEP_', value)
                     if key in ('MELOKEEP_FILE_ROOT', 'MELOKEEP_DOWNLOAD_DIR', 'MELOKEEP_WORKDIR'):
                         value = migrated_path(value, project)
                     escaped = value.replace('\\', '\\\\').replace('"', '\\"').replace('\n', '\\n').replace('\r', '\\r')
@@ -224,7 +230,7 @@ def initialize_environment(project):
     for key, value in safe_environment.items():
         os.environ.setdefault(key, value)
     for name in list(os.environ):
-        if any(name.startswith(prefix.upper() + '_') for prefix in PREVIOUS_NAMES):
+        if any(name.startswith(prefix.upper() + '_') for prefix in LEGACY_ENV_PREFIXES):
             del os.environ[name]
     if in_container:
         defaults = {'MELOKEEP_HOST': '0.0.0.0', 'MELOKEEP_BIND': '0.0.0.0',

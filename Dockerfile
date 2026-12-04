@@ -52,5 +52,5 @@ ENV HOME=/data/home TZ=Asia/Shanghai MELOKEEP_CONTAINER=1 MELOKEEP_HOST=0.0.0.0 
 EXPOSE 8765
 VOLUME ["/music", "/data"]
 ENTRYPOINT ["python", "/app/docker-entrypoint.py"]
-HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 CMD curl -fsS http://127.0.0.1:8765/api/health || exit 1
+HEALTHCHECK --interval=15s --timeout=5s --start-period=20s --retries=3 CMD curl -fsS http://127.0.0.1:8765/api/health || exit 1
 CMD ["/usr/local/bin/melokeep"]

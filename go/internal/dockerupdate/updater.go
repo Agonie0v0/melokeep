@@ -27,7 +27,7 @@ const (
 	DefaultSocketPath         = "/var/run/docker.sock"
 	DefaultHelperBinary       = "/usr/local/bin/melokeep"
 	OfficialImageRepository   = "ghcr.io/agonie0v0/melokeep"
-	DefaultHealthWaitTimeout  = 60 * time.Second
+	DefaultHealthWaitTimeout  = 120 * time.Second
 	DefaultHealthPollInterval = 1 * time.Second
 	DefaultStableRunningTime  = 3 * time.Second
 	ReasonSocketMissing       = "请在 docker-compose.yml 中挂载 /var/run/docker.sock:/var/run/docker.sock 后重启容器，即可启用单容器一键更新"

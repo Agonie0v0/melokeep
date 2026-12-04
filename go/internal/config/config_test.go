@@ -85,3 +85,24 @@ func TestSourceAliasesAndSnapshotRevision(t *testing.T) {
 		t.Fatalf("expected distinct non-empty revisions: %q vs %q", s1.Revision, s2.Revision)
 	}
 }
+
+func TestCanonicalEnvThreeTierPrecedence(t *testing.T) {
+	gotEnv := config.CanonicalEnv(map[string]string{
+		"MUSICDL_PORT":     "7000",
+		"MELODOCK_PORT":    "8000",
+		"MELOKEEP_PORT":    "8765",
+		"MUSICDL_USER":     "dl-user",
+		"MELODOCK_USER":    "dock-user",
+		"MUSICDL_DATA_DIR": "/musicdl/data",
+		"OTHER_VAR":        "keep-me",
+	})
+	wantEnv := map[string]string{
+		"MELOKEEP_PORT":     "8765",
+		"MELOKEEP_USER":     "dock-user",
+		"MELOKEEP_DATA_DIR": "/musicdl/data",
+		"OTHER_VAR":         "keep-me",
+	}
+	if !reflect.DeepEqual(gotEnv, wantEnv) {
+		t.Fatalf("CanonicalEnv 3-tier precedence mismatch: got=%v want=%v", gotEnv, wantEnv)
+	}
+}

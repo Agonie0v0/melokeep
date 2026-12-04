@@ -7,10 +7,10 @@ import (
 
 const HiddenPlaceholder = "[已隐藏]"
 
-var previousNames = []string{"melodock"}
+var previousNames = []string{"musicdl", "melodock"}
 
-// CanonicalEnv normalizes legacy MELODOCK_* variables into MELOKEEP_*.
-// Precedence: MELOKEEP_* > MELODOCK_*.
+// CanonicalEnv normalizes legacy MUSICDL_* and MELODOCK_* variables into MELOKEEP_*.
+// Precedence: MELOKEEP_* > MELODOCK_* > MUSICDL_*.
 func CanonicalEnv(values map[string]string) map[string]string {
 	out := make(map[string]string, len(values))
 	for k, v := range values {
