@@ -223,7 +223,7 @@ func invokeCompiledPlugin(
 
 	var emitStopErr error
 	ctxObj := vm.NewObject()
-	newHTTPBridge(runCtx, cfg.pool, rc, pluginID, cfg.allowedOrigins).install(vm, ctxObj)
+	newHTTPBridge(runCtx, cfg.pool, rc, pluginID, cfg.allowedOrigins, pluginAPIOrigins(compiled.Manifest, effectiveSettings)).install(vm, ctxObj)
 	installCryptoAndEncodingBridge(vm, ctxObj)
 	installHTMLBridge(vm, ctxObj)
 	installReadOnlyMap(vm, ctxObj, "settings", effectiveSettings)
