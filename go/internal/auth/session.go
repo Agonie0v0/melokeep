@@ -626,13 +626,6 @@ func ClearSessionCookie(w http.ResponseWriter, secure bool) {
 	})
 }
 
-// VerifyCredentials compares username and password in constant time.
-func VerifyCredentials(expectedUser, expectedPass, user, pass string) bool {
-	uOK := subtle.ConstantTimeCompare([]byte(expectedUser), []byte(user)) == 1
-	pOK := subtle.ConstantTimeCompare([]byte(expectedPass), []byte(pass)) == 1
-	return uOK && pOK
-}
-
 // LoginRateLimiter enforces 8 failed attempts per 300 seconds per source key.
 type LoginRateLimiter struct {
 	mu       sync.Mutex

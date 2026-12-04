@@ -33,6 +33,9 @@ func (s *Server) serveIndexHTML(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	// The SPA shell must not be framed by other origins (clickjacking).
+	w.Header().Set("X-Frame-Options", "SAMEORIGIN")
+	w.Header().Set("Content-Security-Policy", "frame-ancestors 'self'")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(data)
 }
