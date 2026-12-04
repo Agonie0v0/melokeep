@@ -2465,6 +2465,155 @@ func TestUIPreferencesLyricsCustomizationAndBounds(t *testing.T) {
 	}
 }
 
+func TestPreferencesPreloadSanitizationAndPersistence(t *testing.T) {
+	srv, _, _ := newTestServer(t, nil)
+
+	putPrefs := func(payload string) model.UIPreferencesDTO {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPut, "/api/preferences", strings.NewReader(payload))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set(auth.CSRFHeaderName, auth.CSRFHeaderValue)
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("PUT /api/preferences failed: %d %s", rec.Code, rec.Body.String())
+		}
+		var out model.UIPreferencesDTO
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatalf("decode prefs: %v", err)
+		}
+		return out
+	}
+
+	// 1. Invalid / blank preload_mode values are ignored initially; out-of-bounds low clamps apply.
+	gotLow := putPrefs(`{
+		"player": {
+			"preload_mode": "  none  ",
+			"preload_size_mb": 0,
+			"preload_percent": 4
+		}
+	}`)
+	if gotLow.Player == nil {
+		t.Fatalf("expected player preferences object, got nil")
+	}
+	if gotLow.Player.PreloadMode != "" {
+		t.Fatalf("expected invalid preload_mode ignored, got %q", gotLow.Player.PreloadMode)
+	}
+	if gotLow.Player.PreloadSizeMB == nil || *gotLow.Player.PreloadSizeMB != 1 {
+		t.Fatalf("expected preload_size_mb clamped to 1, got %+v", gotLow.Player.PreloadSizeMB)
+	}
+	if gotLow.Player.PreloadPercent == nil || *gotLow.Player.PreloadPercent != 5 {
+		t.Fatalf("expected preload_percent clamped to 5, got %+v", gotLow.Player.PreloadPercent)
+	}
+
+	// 2. Negative low bounds and out-of-bounds high values clamp cleanly; whitespace-only mode ignored.
+	gotHigh := putPrefs(`{
+		"player": {
+			"preload_mode": "   ",
+			"preload_size_mb": -15,
+			"preload_percent": -10
+		}
+	}`)
+	if gotHigh.Player == nil || *gotHigh.Player.PreloadSizeMB != 1 || *gotHigh.Player.PreloadPercent != 5 {
+		t.Fatalf("expected negative preload values clamped to 1 and 5, got %+v", gotHigh.Player)
+	}
+
+	gotHigh = putPrefs(`{
+		"player": {
+			"preload_size_mb": 999,
+			"preload_percent": 150
+		}
+	}`)
+	if gotHigh.Player == nil || gotHigh.Player.PreloadSizeMB == nil || *gotHigh.Player.PreloadSizeMB != 500 {
+		t.Fatalf("expected preload_size_mb clamped to 500, got %+v", gotHigh.Player)
+	}
+	if gotHigh.Player.PreloadPercent == nil || *gotHigh.Player.PreloadPercent != 100 {
+		t.Fatalf("expected preload_percent clamped to 100, got %+v", gotHigh.Player)
+	}
+
+	// 3. Exact inclusive bounds [1, 500] and [5, 100] are preserved as-is.
+	gotExactLow := putPrefs(`{
+		"player": {
+			"preload_size_mb": 1,
+			"preload_percent": 5
+		}
+	}`)
+	if gotExactLow.Player == nil || *gotExactLow.Player.PreloadSizeMB != 1 || *gotExactLow.Player.PreloadPercent != 5 {
+		t.Fatalf("expected exact low bounds 1 and 5 preserved, got %+v", gotExactLow.Player)
+	}
+	gotExactHigh := putPrefs(`{
+		"player": {
+			"preload_size_mb": 500,
+			"preload_percent": 100
+		}
+	}`)
+	if gotExactHigh.Player == nil || *gotExactHigh.Player.PreloadSizeMB != 500 || *gotExactHigh.Player.PreloadPercent != 100 {
+		t.Fatalf("expected exact high bounds 500 and 100 preserved, got %+v", gotExactHigh.Player)
+	}
+
+	// 4. Valid preload_mode normalization (trim + lowercase) for all allowed modes.
+	modeCases := []struct {
+		in   string
+		want string
+	}{
+		{in: "  AUTO  ", want: "auto"},
+		{in: " Fixed_MB ", want: "fixed_mb"},
+		{in: "PERCENT", want: "percent"},
+		{in: "\tMeTaDaTa\n", want: "metadata"},
+	}
+	for _, tc := range modeCases {
+		payload, err := json.Marshal(map[string]any{
+			"player": map[string]any{
+				"preload_mode": tc.in,
+			},
+		})
+		if err != nil {
+			t.Fatalf("marshal payload: %v", err)
+		}
+		gotMode := putPrefs(string(payload))
+		if gotMode.Player == nil || gotMode.Player.PreloadMode != tc.want {
+			t.Fatalf("preload_mode %q -> got %+v, want %q", tc.in, gotMode.Player, tc.want)
+		}
+	}
+
+	// 5. Persist valid preload values and ensure invalid mode / partial update preserves them across PUT -> GET.
+	_ = putPrefs(`{
+		"player": {
+			"preload_mode": "  Fixed_MB ",
+			"preload_size_mb": 64,
+			"preload_percent": 45
+		}
+	}`)
+	_ = putPrefs(`{
+		"player": {
+			"preload_mode": "unknown_mode",
+			"volume": 0.75
+		}
+	}`)
+	_ = putPrefs(`{
+		"player": {
+			"preload_mode": ""
+		}
+	}`)
+
+	getRec := httptest.NewRecorder()
+	srv.ServeHTTP(getRec, httptest.NewRequest(http.MethodGet, "/api/preferences", nil))
+	if getRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/preferences status = %d %s", getRec.Code, getRec.Body.String())
+	}
+	var final model.UIPreferencesDTO
+	if err := json.Unmarshal(getRec.Body.Bytes(), &final); err != nil {
+		t.Fatalf("decode GET /api/preferences: %v", err)
+	}
+	if final.Player == nil ||
+		final.Player.PreloadMode != "fixed_mb" ||
+		final.Player.PreloadSizeMB == nil || *final.Player.PreloadSizeMB != 64 ||
+		final.Player.PreloadPercent == nil || *final.Player.PreloadPercent != 45 ||
+		final.Player.Volume == nil || *final.Player.Volume != 0.75 {
+		t.Fatalf("unexpected persisted preload preferences: %+v", final.Player)
+	}
+}
+
 func TestLibraryProcessAndApplyAsyncAndSyncEndpoints(t *testing.T) {
 	emptyITunes := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{"results":[]}`))
