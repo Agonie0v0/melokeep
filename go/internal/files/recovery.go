@@ -445,7 +445,7 @@ func (c *Coordinator) Restore(ctx context.Context, prevOpID string) (OperationRe
 	}
 
 	for _, f := range prev.Files {
-		_, hasSrc := c.resolveRefPath(f.SourceRefJSON, false)
+		srcPath, hasSrc := c.resolveRefPath(f.SourceRefJSON, false)
 		tgtPath, hasTgt := c.resolveRefPath(f.TargetRefJSON, false)
 		backupPath, hasBackup := c.resolveRefPath(f.BackupRefJSON, true)
 		var pair FileIdentityPair
@@ -456,6 +456,13 @@ func (c *Coordinator) Restore(ctx context.Context, prevOpID string) (OperationRe
 			}
 			if !fileHashEquals(backupPath, f.BeforeHash) {
 				return OperationResult{}, model.NewError(model.ErrConflict, http.StatusConflict, "原件备份校验失败，已取消恢复")
+			}
+		}
+		if prev.Operation.Kind == "delete" && hasSrc {
+			if _, stErr := os.Lstat(srcPath); stErr == nil {
+				return OperationResult{}, model.NewError(model.ErrConflict, http.StatusConflict, "原路径已存在同名文件，已取消恢复以避免覆盖")
+			} else if !errors.Is(stErr, os.ErrNotExist) {
+				return OperationResult{}, model.WrapError(model.ErrConflict, http.StatusConflict, "检查原路径状态失败，已取消恢复", stErr)
 			}
 		}
 		if hasTgt {

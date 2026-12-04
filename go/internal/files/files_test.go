@@ -948,6 +948,90 @@ func TestCoordinatorDeleteBackupRevisionAndRestore(t *testing.T) {
 	}
 }
 
+func TestCoordinatorRestoreDeleteGuardsExistingFiles(t *testing.T) {
+	ctx := context.Background()
+
+	runCase := func(t *testing.T, occupySidecarOnly bool) {
+		t.Helper()
+		tmp := t.TempDir()
+		rootDir := filepath.Join(tmp, "music")
+		historyDir := filepath.Join(tmp, "data", "go", "history")
+		if err := os.MkdirAll(rootDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		st := openTestStore(t)
+		root := registerTestRoot(t, st, rootDir)
+		coord := NewCoordinator(st, NewAssetLockManager(2*time.Second), []Root{root})
+		coord.SetHistoryDir(historyDir)
+
+		srcPath := filepath.Join(root.CanonicalPath, "Inbox", "track.flac")
+		lrcPath := filepath.Join(root.CanonicalPath, "Inbox", "track.lrc")
+		if err := os.MkdirAll(filepath.Dir(srcPath), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(srcPath, []byte("ORIGINAL_AUDIO"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(lrcPath, []byte("[00:01.00]original"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		asset, err := st.UpsertAsset(ctx, store.AssetRecord{
+			RootID: root.ID, RelPath: "Inbox/track.flac", PathKey: ComputePathKey(root.CaseMode, "Inbox/track.flac"),
+			Folder: "Inbox", Name: "track.flac", Status: "active", Editable: true, Size: 14, Title: "Track",
+		}, 0, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		res, err := coord.Execute(ctx, OperationRequest{
+			Kind: "delete", AssetID: asset.ID, ExpectedRevision: asset.Revision, SourcePath: srcPath,
+		})
+		if err != nil {
+			t.Fatalf("delete failed: %v", err)
+		}
+
+		occupiedPath := srcPath
+		occupiedContent := "NEWER_AUDIO"
+		absentPath := lrcPath
+		if occupySidecarOnly {
+			occupiedPath = lrcPath
+			occupiedContent = "[00:01.00]newer"
+			absentPath = srcPath
+		}
+		if err := os.MkdirAll(filepath.Dir(occupiedPath), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(occupiedPath, []byte(occupiedContent), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		_, err = coord.Restore(ctx, res.OperationID)
+		if err == nil {
+			t.Fatalf("expected ErrConflict when restoring delete over existing file %s", occupiedPath)
+		}
+		de, ok := model.AsDomainError(err)
+		if !ok || de.Code != model.ErrConflict || de.HTTPStatus() != http.StatusConflict {
+			t.Fatalf("expected 409 ErrConflict, got %v", err)
+		}
+		if got, rErr := os.ReadFile(occupiedPath); rErr != nil || string(got) != occupiedContent {
+			t.Fatalf("existing file at %s was overwritten or unreadable: got=%q err=%v", occupiedPath, string(got), rErr)
+		}
+		if _, stErr := os.Lstat(absentPath); !errors.Is(stErr, os.ErrNotExist) {
+			t.Fatalf("sibling %s should remain absent after aborted restore, got err=%v", absentPath, stErr)
+		}
+		if got, ok, _ := st.GetAsset(ctx, asset.ID); !ok || got.Status != "deleted" {
+			t.Fatalf("expected asset to stay deleted after aborted restore, got %+v ok=%v", got, ok)
+		}
+	}
+
+	t.Run("audio_exists", func(t *testing.T) {
+		runCase(t, false)
+	})
+	t.Run("sidecar_exists", func(t *testing.T) {
+		runCase(t, true)
+	})
+}
+
 func TestTrashFolderMovesTreeIntoHistoryAndExpires(t *testing.T) {
 	ctx := context.Background()
 	tmp := t.TempDir()
