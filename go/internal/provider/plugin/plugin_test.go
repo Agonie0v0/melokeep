@@ -1779,15 +1779,24 @@ func TestPluginMemoryWatchdogInterruptsRunawayAllocation(t *testing.T) {
 				capabilities: { search: true }
 			},
 			search(ctx, opts) {
-				// Sustained, materialized allocation (typed arrays): grows
-				// the retained heap by ~8 MiB per iteration up to ~2 GiB,
-				// slowly enough for the memory watchdog to sample it.
+				// Retain ~768 MiB (over both the 256 MiB heap-growth cap
+				// and the 512 MiB cumulative-allocation cap), then stay
+				// alive in a bounded busy loop so the memory watchdog
+				// gets many samples while allocation is over the caps.
+				// The original burst-only version raced the watchdog: on
+				// a fast machine the allocation finished before the first
+				// sample and the call wrongly succeeded. If the watchdog
+				// works it interrupts during the busy loop; if it does
+				// not, the call returns normally after ~3s and the test
+				// fails without risking an OOM.
 				const parts = [];
-				for (let i = 0; i < 256; i++) {
+				for (let i = 0; i < 96; i++) {
 					const b = new Uint8Array(8 << 20);
 					for (let j = 0; j < b.length; j += 65536) { b[j] = i; }
 					parts.push(b);
 				}
+				const start = Date.now();
+				while (Date.now() - start < 3000) { }
 				return [{ sourceId: "x", title: "" + parts.length, artist: "y" }];
 			},
 			resolve(ctx, track) { return []; }
