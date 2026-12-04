@@ -377,3 +377,34 @@ func TestExtractEmbeddedCoverAllContainers(t *testing.T) {
 		t.Fatalf("WMA cover mismatch: ok=%v mime=%q len=%d", ok, mime, len(got))
 	}
 }
+
+func TestTagServicePCMVerifyDegradesWithoutFFmpeg(t *testing.T) {
+	stub := &stubTagger{}
+	dir := t.TempDir()
+	stage := filepath.Join(dir, "stage.flac")
+	if err := os.WriteFile(stage, []byte("fLaC-fake-bytes"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// A runner whose configured ffmpeg path does not exist must report
+	// unavailable, and WriteStagedTags must then skip PCM verification
+	// instead of failing the tag write.
+	runner := NewRunner(config.DefaultResourceBudgets(), filepath.Join(dir, "no-such-ffmpeg"), "", "")
+	if runner.Available("ffmpeg") {
+		t.Fatalf("expected ffmpeg to be unavailable for bogus configured path")
+	}
+	for _, svc := range []*TagService{
+		func() *TagService { s := NewTagService(stub, runner); s.VerifyPCM = true; return s }(),
+		func() *TagService { s := NewTagService(stub, nil); s.VerifyPCM = true; return s }(),
+	} {
+		if _, err := svc.WriteStagedTags(context.Background(), helper.WriteTagsRequest{
+			AllowedStageRoot: dir,
+			StagePath:        stage,
+			Tags:             map[string]string{"title": "T"},
+		}); err != nil {
+			t.Fatalf("WriteStagedTags with VerifyPCM but no ffmpeg must degrade, got %v", err)
+		}
+	}
+	if stub.writeCalls != 2 {
+		t.Fatalf("expected both degraded writes to reach the tagger, got %d", stub.writeCalls)
+	}
+}

@@ -258,6 +258,10 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 	// 9. Media runner, tag service, library indexer, search.
 	a.Media = media.NewRunner(cfg.Budgets, cfg.FFmpegPath, cfg.FFprobePath, cfg.FpcalcPath)
 	a.Tags = media.NewTagService(a.Tagger, a.Media)
+	// Verify PCM integrity around tag writes in production too (previously
+	// only tests enabled it). WriteStagedTags degrades gracefully when ffmpeg
+	// is unavailable: the hash comparison is skipped and the write proceeds.
+	a.Tags.VerifyPCM = true
 	a.Indexer = index.NewIndexer(a.Store, a.AssetLocks, a.Tags)
 	a.Search = search.NewService(a.Store, a.Providers, cfg.Budgets, search.WithLogger(a.Logs.Push))
 
