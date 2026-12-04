@@ -1014,3 +1014,52 @@ func TestTrashFolderMovesTreeIntoHistoryAndExpires(t *testing.T) {
 		t.Fatalf("expected trashed tree removed after expiry")
 	}
 }
+
+func TestDisableBackupStillProtectsOperationItself(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	rootDir := filepath.Join(t.TempDir(), "library")
+	if err := os.MkdirAll(rootDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	root := registerTestRoot(t, st, rootDir)
+	coord := NewCoordinator(st, NewAssetLockManager(200*time.Millisecond), []Root{root})
+
+	srcPath := filepath.Join(root.CanonicalPath, "a.flac")
+	dstPath := filepath.Join(root.CanonicalPath, "b.flac")
+	if err := os.WriteFile(srcPath, []byte("TRANSIENT_ORIGINAL"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// A crash after publishing a DisableBackup move must still roll back from the
+	// operation-period backup, even though no backup is retained on success.
+	sentinel := errors.New("crash after publish with DisableBackup")
+	_, err := coord.Execute(ctx, OperationRequest{
+		Kind:          "move",
+		SourcePath:    srcPath,
+		TargetPath:    dstPath,
+		DisableBackup: true,
+		HookAfterPhase: func(p string) error {
+			if p == "file_published" {
+				return sentinel
+			}
+			return nil
+		},
+	})
+	if !errors.Is(err, sentinel) {
+		t.Fatalf("expected sentinel crash, got %v", err)
+	}
+	rep, err := coord.RecoverOnStartup(ctx)
+	if err != nil {
+		t.Fatalf("recover: %v", err)
+	}
+	if rep.NeedsAttentionOps != 0 {
+		t.Fatalf("expected clean rollback from transient backup, got %+v", rep)
+	}
+	if got, _ := os.ReadFile(srcPath); string(got) != "TRANSIENT_ORIGINAL" {
+		t.Fatalf("source not restored from transient backup: %q", string(got))
+	}
+	if _, err := os.Lstat(dstPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected published target rolled back")
+	}
+}
