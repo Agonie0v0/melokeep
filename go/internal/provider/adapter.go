@@ -266,7 +266,9 @@ func (a *TransportAdapter) ProbeAudioWithAllowedOrigins(ctx context.Context, eng
 		MaxResponseBytes:       -1, // Bounded manually during header read below.
 		AllowedInternalOrigins: matchedAllowed,
 		Idempotent:             true,
-		AllowHTTPSDowngrade:    true,
+		// AllowHTTPSDowngrade stays false: an https media URL must never be
+		// redirected to plaintext http. Sources that legitimately serve plain
+		// http use an http initial URL, which is unaffected.
 	}
 	resp, err := a.pool.Do(ctx, req, opts)
 	if err != nil {
