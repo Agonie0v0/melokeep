@@ -29,8 +29,16 @@ const (
 	// It is a pragmatic ceiling, not an exact per-VM accounting: concurrent
 	// invocations share the process heap, so a busy process may trip it early.
 	MaxPluginHeapGrowth = 256 << 20 // 256 MiB
+	// MaxPluginTotalAlloc bounds cumulative bytes allocated (MemStats.TotalAlloc
+	// delta) during a single invocation. Net HeapAlloc alone is not a reliable
+	// signal: GC freeing unrelated heap during the call can mask retained
+	// growth. TotalAlloc is monotonic, so it cannot be masked; it also counts
+	// transient churn, hence the larger cap. A hook whose HTTP responses are
+	// capped at 4 MiB each has no legitimate need to allocate this much.
+	MaxPluginTotalAlloc = 512 << 20 // 512 MiB
 	// pluginMemSampleInterval is how often the memory watchdog samples heap usage.
-	pluginMemSampleInterval = 100 * time.Millisecond
+	// Kept short so a fast allocation burst cannot complete between samples.
+	pluginMemSampleInterval = 20 * time.Millisecond
 )
 
 var errEmitLimitReached = errors.New("plugin emit limit reached")
@@ -40,6 +48,12 @@ func readHeapAlloc() uint64 {
 	var m runtime.MemStats
 	runtime.ReadMemStats(&m)
 	return m.HeapAlloc
+}
+
+func readMemStats() (heapAlloc, totalAlloc uint64) {
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m)
+	return m.HeapAlloc, m.TotalAlloc
 }
 
 // heapGrowthExceeded reports whether current heap usage has grown more
@@ -265,7 +279,7 @@ func invokeCompiledPlugin(
 	stopWatch := make(chan struct{})
 	watchDone := make(chan struct{})
 	var memExceeded atomic.Bool
-	heapBaseline := readHeapAlloc()
+	heapBaseline, totalBaseline := readMemStats()
 	go func() {
 		defer close(watchDone)
 		ticker := time.NewTicker(pluginMemSampleInterval)
@@ -281,8 +295,12 @@ func invokeCompiledPlugin(
 				// The 15s interrupt bounds CPU time but not allocation: a
 				// plugin allocating in a tight loop could OOM the whole
 				// single-process server on a small NAS. Interrupt it when
-				// heap growth attributable to this call exceeds the cap.
-				if heapGrowthExceeded(heapBaseline, readHeapAlloc(), MaxPluginHeapGrowth) {
+				// retained heap growth OR cumulative allocation attributable
+				// to this call exceeds its cap (see MaxPluginTotalAlloc for
+				// why net heap growth alone can be masked by GC).
+				heapNow, totalNow := readMemStats()
+				if heapGrowthExceeded(heapBaseline, heapNow, MaxPluginHeapGrowth) ||
+					heapGrowthExceeded(totalBaseline, totalNow, MaxPluginTotalAlloc) {
 					memExceeded.Store(true)
 					vm.Interrupt(errPluginHeapLimit)
 					return
