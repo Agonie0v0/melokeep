@@ -1779,3 +1779,123 @@ func TestDownloadPreflightFailsFastBeforeHTTPTransfer(t *testing.T) {
 		}
 	}
 }
+
+func TestTransferHTTPContentHashVerification(t *testing.T) {
+	payload := append([]byte("ID3\x03\x00\x00\x00\x00\x00\x00"), bytes.Repeat([]byte("HASHFRAME"), 4096)...)
+	wantSum := fmt.Sprintf("%x", sha256.Sum256(payload))
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.Header().Set("ETag", `"hash-v1"`)
+		w.Header().Set("Content-Type", "audio/mpeg")
+		w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(payload)
+	}))
+	defer srv.Close()
+
+	prov := &stubProvider{
+		id: "AudiusMusicClient",
+		resolve: func(ctx context.Context, track model.ProviderTrack, policy model.QualityPolicy) ([]model.ResolvedMedia, error) {
+			return []model.ResolvedMedia{{VariantID: "mp3_320", Variant: track.Variants[0], URL: srv.URL + "/h.mp3", Codec: "mp3"}}, nil
+		},
+	}
+	st, svc, _, _ := setupDownloadEnv(t, prov, nil)
+	ctx := context.Background()
+	actor := auth.WebAdminActor("admin")
+	snap := config.NewSnapshot(config.DefaultRuntimeConfig(), config.DefaultResourceBudgets())
+	_ = snap
+	pubID := seedTrack(t, st, "AudiusMusicClient", "hash-1", "HashSong", "Tester")
+	rc := provider.RequestContext{Config: snap}
+	urlFP := fmt.Sprintf("%x", sha256.Sum256([]byte(srv.URL+"/h.mp3")))
+	tot := int64(len(payload))
+
+	mkDL := func(id string) model.Download {
+		if _, err := st.CreateDownload(ctx, store.CreateDownloadParams{
+			ID: id, PublicID: pubID, QualityID: "mp3_320", QualityLabel: "320",
+			DownloadSource: "AudiusMusicClient", ActorKey: actor.Key(), DedupeKey: "k-" + id,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return model.Download{ID: id, Attempt: 1}
+	}
+
+	// A. Completed checkpoint + same-size tampered .part must be rejected
+	//    and re-downloaded instead of trusted by size alone.
+	dlA := mkDL("dl-hash-a")
+	partA := filepath.Join(t.TempDir(), "a.part")
+	tampered := append([]byte(nil), payload...)
+	for i := range tampered {
+		tampered[i] ^= 0xFF
+	}
+	if err := os.WriteFile(partA, tampered, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpsertTransferCheckpoint(ctx, model.TransferCheckpoint{
+		DownloadID: "dl-hash-a", Attempt: 1, TempPath: filepath.Base(partA),
+		Bytes: tot, TotalBytes: &tot, ContentSHA256: wantSum,
+	}, urlFP, "ETag", `"hash-v1"`, true); err != nil {
+		t.Fatal(err)
+	}
+	hits.Store(0)
+	n, _, _, err := transferHTTP(ctx, svc.pool, st, dlA, model.ResolvedMedia{URL: srv.URL + "/h.mp3"}, rc, partA, 10<<20, 10*time.Second, nil)
+	if err != nil {
+		t.Fatalf("tampered part re-download failed: %v", err)
+	}
+	if n != tot || hits.Load() == 0 {
+		t.Fatalf("expected tampered part to be re-downloaded, n=%d hits=%d", n, hits.Load())
+	}
+	gotA, _ := os.ReadFile(partA)
+	if fmt.Sprintf("%x", sha256.Sum256(gotA)) != wantSum {
+		t.Fatal("re-downloaded content hash mismatch")
+	}
+	cpA, ok, err := st.GetTransferCheckpoint(ctx, "dl-hash-a")
+	if err != nil || !ok || cpA.Checkpoint.ContentSHA256 != wantSum || !cpA.Complete {
+		t.Fatalf("expected completed checkpoint with content hash, ok=%v cp=%+v err=%v", ok, cpA, err)
+	}
+
+	// B. Untouched completed .part with a recorded hash is trusted without
+	//    any network hit.
+	hits.Store(0)
+	nB, _, _, err := transferHTTP(ctx, svc.pool, st, dlA, model.ResolvedMedia{URL: srv.URL + "/h.mp3"}, rc, partA, 10<<20, 10*time.Second, nil)
+	if err != nil || nB != tot || hits.Load() != 0 {
+		t.Fatalf("expected hash-verified shortcut with no fetch, n=%d hits=%d err=%v", nB, hits.Load(), err)
+	}
+
+	// C. Legacy checkpoint without a hash: file is accepted, hash is
+	//    recomputed and persisted.
+	dlC := mkDL("dl-hash-c")
+	partC := filepath.Join(t.TempDir(), "c.part")
+	if err := os.WriteFile(partC, payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpsertTransferCheckpoint(ctx, model.TransferCheckpoint{
+		DownloadID: "dl-hash-c", Attempt: 1, TempPath: filepath.Base(partC), Bytes: tot, TotalBytes: &tot,
+	}, urlFP, "ETag", `"hash-v1"`, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := transferHTTP(ctx, svc.pool, st, dlC, model.ResolvedMedia{URL: srv.URL + "/h.mp3"}, rc, partC, 10<<20, 10*time.Second, nil); err != nil {
+		t.Fatalf("legacy checkpoint shortcut failed: %v", err)
+	}
+	cpC, ok, _ := st.GetTransferCheckpoint(ctx, "dl-hash-c")
+	if !ok || cpC.Checkpoint.ContentSHA256 != wantSum {
+		t.Fatalf("expected recomputed hash persisted for legacy checkpoint, cp=%+v", cpC)
+	}
+
+	// D. Provider-supplied ExpectedSHA256: correct passes, wrong rejects
+	//    and removes the .part.
+	dlD := mkDL("dl-hash-d")
+	partD := filepath.Join(t.TempDir(), "d.part")
+	if _, _, _, err := transferHTTP(ctx, svc.pool, st, dlD, model.ResolvedMedia{URL: srv.URL + "/h.mp3", ExpectedSHA256: wantSum}, rc, partD, 10<<20, 10*time.Second, nil); err != nil {
+		t.Fatalf("correct ExpectedSHA256 should pass: %v", err)
+	}
+	dlE := mkDL("dl-hash-e")
+	partE := filepath.Join(t.TempDir(), "e.part")
+	badSum := fmt.Sprintf("%x", sha256.Sum256([]byte("something else")))
+	if _, _, _, err := transferHTTP(ctx, svc.pool, st, dlE, model.ResolvedMedia{URL: srv.URL + "/h.mp3", ExpectedSHA256: badSum}, rc, partE, 10<<20, 10*time.Second, nil); err == nil {
+		t.Fatal("expected ExpectedSHA256 mismatch to fail the transfer")
+	}
+	if _, err := os.Stat(partE); !os.IsNotExist(err) {
+		t.Fatalf("expected mismatched .part to be removed, stat err=%v", err)
+	}
+}
