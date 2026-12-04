@@ -17,12 +17,12 @@ import (
 )
 
 type RecoveryReport struct {
-	RecoveredOps         int
-	PausedOps            int
-	CleanedCommittedOps  int
-	NeedsAttentionOps    int
-	PausedDownloads      int
-	Details              []string
+	RecoveredOps        int
+	PausedOps           int
+	CleanedCommittedOps int
+	NeedsAttentionOps   int
+	PausedDownloads     int
+	Details             []string
 }
 
 // RecoverOnStartup executes the storage-and-recovery.md §6.3 crash recovery matrix
@@ -374,8 +374,8 @@ func (c *Coordinator) Restore(ctx context.Context, prevOpID string) (OperationRe
 	if prev.Operation.State != "cleaned" && prev.Operation.State != "committed" {
 		return OperationResult{}, model.NewError(model.ErrConflict, http.StatusConflict, "仅支持恢复已完成的文件操作")
 	}
-	if prev.Operation.Kind != "edit" && prev.Operation.Kind != "move" {
-		return OperationResult{}, model.NewError(model.ErrConflict, http.StatusConflict, "仅支持恢复编辑或移动类型的文件操作")
+	if prev.Operation.Kind != "edit" && prev.Operation.Kind != "move" && prev.Operation.Kind != "delete" {
+		return OperationResult{}, model.NewError(model.ErrConflict, http.StatusConflict, "仅支持恢复编辑、移动或删除类型的文件操作")
 	}
 	if prev.AssetID != "" {
 		release, err := c.locks.AcquireWrite(ctx, prev.AssetID)

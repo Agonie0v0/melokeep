@@ -95,11 +95,11 @@ type DownloadPublishSpec struct {
 	ExpectedRevision int64
 	TrackID          string
 	PublicID         string
-	Source         string
-	SourceID       string
-	ActorKey       string
-	AutoOrganize   *store.AutoOrganizeJobSpec
-	SidecarOutputs []SidecarOutput
+	Source           string
+	SourceID         string
+	ActorKey         string
+	AutoOrganize     *store.AutoOrganizeJobSpec
+	SidecarOutputs   []SidecarOutput
 }
 
 type OperationResult struct {
@@ -1003,6 +1003,22 @@ func (c *Coordinator) executeDelete(ctx context.Context, req OperationRequest) (
 	if err != nil {
 		return OperationResult{}, err
 	}
+
+	var existingAsset store.AssetRecord
+	var hasAsset bool
+	if req.AssetID != "" {
+		existingAsset, hasAsset, err = c.store.GetAsset(ctx, req.AssetID)
+		if err != nil {
+			return OperationResult{}, err
+		}
+		if !hasAsset {
+			return OperationResult{}, model.NewError(model.ErrNotFound, http.StatusNotFound, "资产记录不存在")
+		}
+		if req.ExpectedRevision > 0 && existingAsset.Revision != req.ExpectedRevision {
+			return OperationResult{}, model.NewError(model.ErrConflict, http.StatusConflict, "资产版本已变化，请重新预览")
+		}
+	}
+
 	srcHash, _, err := HashFileSHA256(srcVal.AbsPath)
 	if err != nil {
 		return OperationResult{}, err
@@ -1012,34 +1028,111 @@ func (c *Coordinator) executeDelete(ctx context.Context, req OperationRequest) (
 		return OperationResult{}, err
 	}
 	sidecars := DiscoverSidecars(srcVal.AbsPath)
+	// Sidecars are only removed when no sibling audio shares the stem; only those
+	// sidecars are part of the operation (and therefore of its backup/restore).
+	deleteSidecars := len(sidecars) > 0 && !hasSiblingAudioWithSameStem(srcVal.AbsPath, srcVal.Root.CaseMode == "insensitive")
+	if !deleteSidecars {
+		sidecars = nil
+	}
 
 	opID := model.NewUUID()
-	if _, err := c.store.CreateFileOperation(ctx, store.CreateFileOperationParams{
-		Operation: model.FileOperation{ID: opID, Kind: "delete", State: "planned"},
-		AssetID:   req.AssetID,
-		Files: []store.OperationFileSpec{
-			{
-				Ordinal:       0,
-				Role:          "audio",
-				SourceRefJSON: marshalRef(srcVal.Root.ID, srcVal.RelPath),
-				BackupRefJSON: "{}",
-				BeforeHash:    srcHash,
-				Phase:         "planned",
-				IdentityJSON:  marshalPair(FileIdentityPair{Source: srcIdent}),
-			},
+	// Deletion is destructive, so it always takes a verified backup first (like edit/move);
+	// BackupDays only controls how long that backup is retained, never whether it exists.
+	backupDir, backupAudio, backupAudioRef := c.resolveBackupTarget(srcVal.Root, opID, srcVal.Name)
+	specs := []store.OperationFileSpec{
+		{
+			Ordinal:       0,
+			Role:          "audio",
+			SourceRefJSON: marshalRef(srcVal.Root.ID, srcVal.RelPath),
+			BackupRefJSON: backupAudioRef,
+			BeforeHash:    srcHash,
+			Phase:         "planned",
+			IdentityJSON:  marshalPair(FileIdentityPair{Source: srcIdent}),
 		},
+	}
+	type sidecarPlan struct {
+		srcPath    string
+		backupPath string
+	}
+	var scPlans []sidecarPlan
+	for i, compPath := range sidecars {
+		ext := filepath.Ext(compPath)
+		cHash, _, err := HashFileSHA256(compPath)
+		if err != nil {
+			return OperationResult{}, model.WrapError(model.ErrUnavailable, http.StatusServiceUnavailable, "读取附属文件摘要失败", err)
+		}
+		cIdent, err := StatIdentity(compPath)
+		if err != nil {
+			return OperationResult{}, model.WrapError(model.ErrUnavailable, http.StatusServiceUnavailable, "读取附属文件身份失败", err)
+		}
+		_, bComp, bCompRef := c.resolveBackupTarget(srcVal.Root, opID, filepath.Base(compPath))
+		role := "sidecar_cover"
+		if strings.EqualFold(ext, ".lrc") {
+			role = "sidecar_lrc"
+		}
+		srcCompRel, _ := filepath.Rel(srcVal.Root.CanonicalPath, compPath)
+		specs = append(specs, store.OperationFileSpec{
+			Ordinal:       i + 1,
+			Role:          role,
+			SourceRefJSON: marshalRef(srcVal.Root.ID, filepath.ToSlash(srcCompRel)),
+			BackupRefJSON: bCompRef,
+			BeforeHash:    cHash,
+			Phase:         "planned",
+			IdentityJSON:  marshalPair(FileIdentityPair{Source: cIdent}),
+		})
+		scPlans = append(scPlans, sidecarPlan{srcPath: compPath, backupPath: bComp})
+	}
+
+	backupDays := req.BackupDays
+	if backupDays <= 0 {
+		backupDays = 7
+	}
+	exp := time.Now().UTC().Add(time.Duration(backupDays) * 24 * time.Hour).UnixMilli()
+	beforeAssetJSON, _ := json.Marshal(existingAsset)
+	if _, err := c.store.CreateFileOperation(ctx, store.CreateFileOperationParams{
+		Operation:       model.FileOperation{ID: opID, Kind: "delete", State: "planned"},
+		AssetID:         req.AssetID,
+		BeforeAssetJSON: string(beforeAssetJSON),
+		ExpiresAt:       &exp,
+		Files:           specs,
 	}); err != nil {
 		return OperationResult{}, err
 	}
+	if err := callHook(req.HookAfterPhase, "planned"); err != nil {
+		return OperationResult{}, err
+	}
+
+	// Back up audio + sidecars and verify hashes before anything is removed.
+	// A failed backup aborts the delete with the originals untouched.
+	if bHash, _, err := CopyFileDurable(srcVal.AbsPath, backupAudio); err != nil || bHash != srcHash {
+		_ = os.RemoveAll(backupDir)
+		_ = c.store.SetFileOperationState(ctx, opID, "rolled_back", errJSON("backup failed"))
+		if err != nil {
+			return OperationResult{}, err
+		}
+		return OperationResult{}, model.NewError(model.ErrInternal, http.StatusInternalServerError, "备份校验失败，已保留原文件")
+	}
+	for i, sp := range scPlans {
+		if bHash, _, err := CopyFileDurable(sp.srcPath, sp.backupPath); err != nil || bHash != specs[i+1].BeforeHash {
+			_ = os.RemoveAll(backupDir)
+			_ = c.store.SetFileOperationState(ctx, opID, "rolled_back", errJSON("companion backup failed"))
+			if err != nil {
+				return OperationResult{}, err
+			}
+			return OperationResult{}, model.NewError(model.ErrInternal, http.StatusInternalServerError, "附属文件备份校验失败，已保留原文件")
+		}
+	}
+	if err := callHook(req.HookAfterPhase, "backed_up"); err != nil {
+		return OperationResult{}, err
+	}
+
 	_ = c.store.SetFileOperationState(ctx, opID, "publishing", "{}")
 	if err := os.Remove(srcVal.AbsPath); err != nil {
 		_ = c.store.SetFileOperationState(ctx, opID, "rolled_back", errJSON(err.Error()))
 		return OperationResult{}, model.WrapError(model.ErrConflict, http.StatusConflict, "删除文件失败（可能正在被占用）", err)
 	}
-	if len(sidecars) > 0 && !hasSiblingAudioWithSameStem(srcVal.AbsPath, srcVal.Root.CaseMode == "insensitive") {
-		for _, sc := range sidecars {
-			_ = os.Remove(sc)
-		}
+	for _, sp := range scPlans {
+		_ = os.Remove(sp.srcPath)
 	}
 	if req.AssetID != "" {
 		if err := c.store.SoftDeleteAsset(ctx, req.AssetID); err != nil {
