@@ -1063,3 +1063,47 @@ func TestDisableBackupStillProtectsOperationItself(t *testing.T) {
 		t.Fatalf("expected published target rolled back")
 	}
 }
+
+func TestUnindexedFileOperationsUsePathLock(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	rootDir := filepath.Join(t.TempDir(), "library")
+	if err := os.MkdirAll(rootDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	root := registerTestRoot(t, st, rootDir)
+	coord := NewCoordinator(st, NewAssetLockManager(150*time.Millisecond), []Root{root})
+
+	loosePath := filepath.Join(root.CanonicalPath, "loose.flac")
+	if err := os.WriteFile(loosePath, []byte("LOOSE_AUDIO"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Hold the path-keyed write lock: an unindexed delete must now conflict
+	// instead of running lock-free.
+	key := "path:" + root.ID + ":" + ComputePathKey(root.CaseMode, "loose.flac")
+	release, err := coord.Locks().AcquireWrite(ctx, key)
+	if err != nil {
+		t.Fatalf("acquire path lock: %v", err)
+	}
+	_, err = coord.Execute(ctx, OperationRequest{Kind: "delete", SourcePath: loosePath})
+	if err == nil {
+		release()
+		t.Fatalf("expected lock conflict for unindexed delete while path lock held")
+	} else if de, ok := model.AsDomainError(err); !ok || de.Code != model.ErrConflict {
+		release()
+		t.Fatalf("expected ErrConflict for locked unindexed file, got %v", err)
+	}
+	if _, err := os.Lstat(loosePath); err != nil {
+		release()
+		t.Fatalf("file must survive lock-rejected delete: %v", err)
+	}
+	release()
+
+	if _, err := coord.Execute(ctx, OperationRequest{Kind: "delete", SourcePath: loosePath}); err != nil {
+		t.Fatalf("unindexed delete after lock release failed: %v", err)
+	}
+	if _, err := os.Lstat(loosePath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected unindexed file deleted after lock release")
+	}
+}
