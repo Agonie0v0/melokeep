@@ -2,6 +2,7 @@ package files
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"net/http"
 	"os"
@@ -944,5 +945,72 @@ func TestCoordinatorDeleteBackupRevisionAndRestore(t *testing.T) {
 	}
 	if got, ok, _ := st.GetAsset(ctx, asset.ID); !ok || got.Status != "active" || got.RelPath != "Inbox/gone.flac" {
 		t.Fatalf("expected asset reactivated at original path, got %+v ok=%v", got, ok)
+	}
+}
+
+func TestTrashFolderMovesTreeIntoHistoryAndExpires(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	rootDir := filepath.Join(tmp, "music")
+	historyDir := filepath.Join(tmp, "data", "go", "history")
+	if err := os.MkdirAll(rootDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	st := openTestStore(t)
+	root := registerTestRoot(t, st, rootDir)
+	coord := NewCoordinator(st, NewAssetLockManager(2*time.Second), []Root{root})
+	coord.SetHistoryDir(historyDir)
+
+	albumDir := filepath.Join(root.CanonicalPath, "Singer", "Album")
+	if err := os.MkdirAll(filepath.Join(albumDir, "Disc2"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(albumDir, "song.flac"), []byte("ALBUM_AUDIO"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(albumDir, "notes.txt"), []byte("not audio"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(albumDir, "Disc2", "song2.flac"), []byte("DISC2_AUDIO"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	opID, err := coord.TrashFolder(ctx, root, albumDir, "Singer/Album")
+	if err != nil {
+		t.Fatalf("TrashFolder failed: %v", err)
+	}
+	if _, err := os.Lstat(albumDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected source folder gone after trash")
+	}
+	// Whole tree, including non-audio files, must be preserved under history/<opID>/.
+	for rel, want := range map[string]string{
+		"song.flac":        "ALBUM_AUDIO",
+		"notes.txt":        "not audio",
+		"Disc2/song2.flac": "DISC2_AUDIO",
+	} {
+		got, err := os.ReadFile(filepath.Join(historyDir, opID, "Album", filepath.FromSlash(rel)))
+		if err != nil || string(got) != want {
+			t.Fatalf("trashed file %s: got %q err=%v", rel, string(got), err)
+		}
+	}
+	op, ok, err := coord.loadOperationByID(ctx, opID)
+	if err != nil || !ok || op.Operation.Kind != "delete" || op.Operation.State != "cleaned" || len(op.Files) != 1 || op.Files[0].Role != "folder" {
+		t.Fatalf("expected cleaned folder-delete operation record, got %+v ok=%v err=%v", op.Operation, ok, err)
+	}
+
+	// Once the backup retention expires, ExpireBackups removes the trashed tree.
+	past := time.Now().UTC().Add(-time.Hour).UnixMilli()
+	if err := st.WithTx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `UPDATE file_operations SET expires_at = ? WHERE id = ?`, past, opID)
+		return err
+	}); err != nil {
+		t.Fatalf("force expiry: %v", err)
+	}
+	n, err := coord.ExpireBackups(ctx, time.Now())
+	if err != nil || n != 1 {
+		t.Fatalf("expected 1 expired trash operation, got %d (%v)", n, err)
+	}
+	if _, err := os.Lstat(filepath.Join(historyDir, opID)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected trashed tree removed after expiry")
 	}
 }
