@@ -206,8 +206,9 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	ip := s.clientIP(r)
+	rateKey := loginRateLimitKey(ip, req.Username)
 	if s.deps.RateLimiter != nil {
-		if err := s.deps.RateLimiter.Allow(ip); err != nil {
+		if err := s.deps.RateLimiter.Allow(rateKey); err != nil {
 			writeDomainError(w, err)
 			return
 		}
@@ -219,7 +220,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		pOK := subtle.ConstantTimeCompare(pSum[:], s.deps.AuthPassDigest[:]) == 1
 		if !(uOK && pOK) {
 			if s.deps.RateLimiter != nil {
-				s.deps.RateLimiter.RecordFailure(ip)
+				s.deps.RateLimiter.RecordFailure(rateKey)
 			}
 			s.pushLog("warning", "Web 登录失败：用户名或密码错误 ("+ip+")", "system", "")
 			writeError(w, http.StatusUnauthorized, "用户名或密码错误")
@@ -227,7 +228,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if s.deps.RateLimiter != nil {
-		s.deps.RateLimiter.Reset(ip)
+		s.deps.RateLimiter.Reset(rateKey)
 	}
 	if !s.deps.AuthEnabled {
 		if isApp {
