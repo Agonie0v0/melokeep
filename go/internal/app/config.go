@@ -66,7 +66,7 @@ type ConfigOverrides struct {
 	AuthPass   string
 }
 
-// LoadConfig resolves canonical MELOKEEP_* / MELODOCK_* environment variables
+// LoadConfig resolves canonical MELOKEEP_* / MELODOCK_* / MUSICDL_* environment variables
 // and applies explicit CLI overrides.
 func LoadConfig(environ []string, ov ConfigOverrides) Config {
 	raw := make(map[string]string, len(environ))
@@ -420,7 +420,8 @@ func IsLoopbackHost(host string) bool {
 const maxDotEnvBytes = 1 << 20
 
 // MergeDotEnv reads a lightweight dotenv file at dotenvPath and appends unset
-// MELOKEEP_* variables to a copy of environ without overriding any existing process variable.
+// MELOKEEP_* (or legacy MELODOCK_* / MUSICDL_* mapped to MELOKEEP_*) variables
+// to a copy of environ without overriding any existing process variable.
 func MergeDotEnv(environ []string, dotenvPath string) []string {
 	out := make([]string, len(environ))
 	copy(out, environ)
@@ -436,43 +437,51 @@ func MergeDotEnv(environ []string, dotenvPath string) []string {
 		return out
 	}
 
-	existing := make(map[string]string, len(environ))
+	rawExisting := make(map[string]string, len(environ))
 	for _, kv := range environ {
 		idx := strings.IndexByte(kv, '=')
 		if idx <= 0 {
 			continue
 		}
-		existing[strings.ToUpper(kv[:idx])] = kv[idx+1:]
+		rawExisting[strings.ToUpper(kv[:idx])] = kv[idx+1:]
 	}
+	existing := config.CanonicalEnv(rawExisting)
 
 	parsed := parseDotEnv(string(raw))
-	for _, kv := range parsed {
-		key := kv.key
-		upper := strings.ToUpper(key)
-		if !strings.HasPrefix(key, "MELOKEEP_") {
-			continue
-		}
-		if _, exists := existing[upper]; exists {
-			continue
-		}
-		// Avoid shadowing host alias already set in process environment.
-		if upper == "MELOKEEP_HOST" && strings.TrimSpace(existing["MELOKEEP_BIND"]) != "" {
-			continue
-		}
-		if upper == "MELOKEEP_BIND" && strings.TrimSpace(existing["MELOKEEP_HOST"]) != "" {
-			continue
-		}
-		// Avoid creating a SECRET vs SECRET_FILE conflict with an explicit process env var.
-		if strings.HasSuffix(upper, "_FILE") {
-			base := strings.TrimSuffix(upper, "_FILE")
-			if strings.TrimSpace(existing[base]) != "" {
+	// Process prefixes in precedence order so MELOKEEP_* > MELODOCK_* > MUSICDL_* wins per suffix.
+	prefixes := []string{"MELOKEEP_", "MELODOCK_", "MUSICDL_"}
+	for _, prefix := range prefixes {
+		for _, kv := range parsed {
+			if !strings.HasPrefix(kv.key, prefix) {
 				continue
 			}
-		} else if strings.TrimSpace(existing[upper+"_FILE"]) != "" {
-			continue
+			suffix := kv.key[len(prefix):]
+			if suffix == "" {
+				continue
+			}
+			target := "MELOKEEP_" + suffix
+			if _, exists := existing[target]; exists {
+				continue
+			}
+			// Avoid shadowing host alias already set in process environment.
+			if target == "MELOKEEP_HOST" && strings.TrimSpace(existing["MELOKEEP_BIND"]) != "" {
+				continue
+			}
+			if target == "MELOKEEP_BIND" && strings.TrimSpace(existing["MELOKEEP_HOST"]) != "" {
+				continue
+			}
+			// Avoid creating a SECRET vs SECRET_FILE conflict with an explicit process env var.
+			if strings.HasSuffix(target, "_FILE") {
+				base := strings.TrimSuffix(target, "_FILE")
+				if strings.TrimSpace(existing[base]) != "" {
+					continue
+				}
+			} else if strings.TrimSpace(existing[target+"_FILE"]) != "" {
+				continue
+			}
+			existing[target] = kv.val
+			out = append(out, target+"="+kv.val)
 		}
-		existing[upper] = kv.val
-		out = append(out, key+"="+kv.val)
 	}
 	return out
 }
