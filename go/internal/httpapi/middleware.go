@@ -328,6 +328,24 @@ func isMediaStreamPath(rawPath string) bool {
 	}
 }
 
+// isMediaTokenPath reports whether a media_token query parameter may authorize
+// this path. It is isMediaStreamPath minus the download endpoints:
+// /api/files/content serves arbitrary-type files as attachments and
+// /api/navidrome/download/ serves whole-track downloads — both are downloads,
+// not streaming, and must require full session/Bearer auth. A media_token ends
+// up in player URLs, proxy logs and browser history, so it must only ever
+// grant streaming/playback access.
+func isMediaTokenPath(rawPath string) bool {
+	if !isMediaStreamPath(rawPath) {
+		return false
+	}
+	cleanPath := stdpath.Clean(rawPath)
+	if cleanPath == "/api/files/content" || strings.HasPrefix(cleanPath, "/api/navidrome/download/") {
+		return false
+	}
+	return true
+}
+
 func parseCORSOrigin(raw string, allowConfigNormalization bool) (canon, scheme, host string, ok bool) {
 	origin := raw
 	if allowConfigNormalization {
@@ -428,7 +446,7 @@ func (s *Server) authenticateAPIRequest(r *http.Request) (auth.Actor, error) {
 	if err == nil {
 		return a, nil
 	}
-	if (r.Method == http.MethodGet || r.Method == http.MethodHead) && isMediaStreamPath(r.URL.Path) {
+	if (r.Method == http.MethodGet || r.Method == http.MethodHead) && isMediaTokenPath(r.URL.Path) {
 		if mediaTok := strings.TrimSpace(r.URL.Query().Get("media_token")); mediaTok != "" {
 			if userID, ok := s.deps.Sessions.VerifyMediaToken(mediaTok); ok {
 				return auth.MediaReadActor(userID), nil
