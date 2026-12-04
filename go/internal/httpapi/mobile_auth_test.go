@@ -585,12 +585,21 @@ func TestMediaTokenStreamingAndRejection(t *testing.T) {
 		t.Fatalf("cover failed: code=%d len=%d", covRec.Code, covRec.Body.Len())
 	}
 
-	// 4. /api/files/content GET -> 200 OK.
+	// 4. /api/files/content is a download endpoint (arbitrary file types as
+	// attachments): media_token must NOT authorize it — full auth is required.
 	cntReq := httptest.NewRequest(http.MethodGet, "/api/files/content?path=asset:asset-mt-1&media_token="+mt, nil)
 	cntRec := httptest.NewRecorder()
 	srv.ServeHTTP(cntRec, cntReq)
-	if cntRec.Code != http.StatusOK || !bytes.Equal(cntRec.Body.Bytes(), audioData) {
-		t.Fatalf("content failed: code=%d len=%d", cntRec.Code, cntRec.Body.Len())
+	if cntRec.Code != http.StatusUnauthorized {
+		t.Fatalf("files/content must reject media_token with 401, got code=%d len=%d", cntRec.Code, cntRec.Body.Len())
+	}
+
+	// 4b. Same for the Navidrome whole-track download endpoint.
+	navDlReq := httptest.NewRequest(http.MethodGet, "/api/navidrome/download/s1?media_token="+mt, nil)
+	navDlRec := httptest.NewRecorder()
+	srv.ServeHTTP(navDlRec, navDlReq)
+	if navDlRec.Code != http.StatusUnauthorized {
+		t.Fatalf("navidrome/download must reject media_token with 401, got %d", navDlRec.Code)
 	}
 
 	// 5. /api/stream/{sid} GET -> 200 OK.
