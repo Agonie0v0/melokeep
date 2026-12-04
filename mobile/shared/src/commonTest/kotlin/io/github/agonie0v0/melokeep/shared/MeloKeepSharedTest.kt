@@ -5972,31 +5972,56 @@ class MeloKeepSharedTest {
 		)
 		store.switchProfile("primary")
 
-		var authStatusCalls = 0
-		var primaryStatusPayload = """{"required":true,"authenticated":true}"""
-		var backupStatusPayload = """{"required":true,"authenticated":false}"""
+		val authStatusCalls = MutableStateFlow(0)
+		val primaryAuthenticated = MutableStateFlow(true)
+		val backupAuthenticated = MutableStateFlow(false)
 		val primaryGate = MutableStateFlow<CompletableDeferred<Unit>?>(null)
+		val primaryGateReached = MutableStateFlow<CompletableDeferred<Unit>?>(null)
 
 		val engine = MockEngine { request ->
 			val host = request.url.host
 			val path = request.url.encodedPath
+			val hostAuthenticated = when (host) {
+				"primary.example.com" -> primaryAuthenticated.value
+				"backup.example.com" -> backupAuthenticated.value
+				else -> false
+			}
 			when {
 				path == "/api/auth/status" && host == "primary.example.com" -> {
-					authStatusCalls++
-					primaryGate.value?.await()
-					respond(primaryStatusPayload, HttpStatusCode.OK, jsonHeaders)
+					authStatusCalls.update { it + 1 }
+					val gate = primaryGate.value
+					if (gate != null) {
+						primaryGateReached.value?.complete(Unit)
+						gate.await()
+					}
+					respond(
+						"""{"required":true,"authenticated":${primaryAuthenticated.value}}""",
+						HttpStatusCode.OK,
+						jsonHeaders,
+					)
 				}
 				path == "/api/auth/status" && host == "backup.example.com" -> {
-					authStatusCalls++
-					respond(backupStatusPayload, HttpStatusCode.OK, jsonHeaders)
+					authStatusCalls.update { it + 1 }
+					respond(
+						"""{"required":true,"authenticated":${backupAuthenticated.value}}""",
+						HttpStatusCode.OK,
+						jsonHeaders,
+					)
 				}
-				path == "/api/config" && host == "primary.example.com" -> {
-					respond("""{"sources":["AudiusMusicClient"],"available_sources":[]}""", HttpStatusCode.OK, jsonHeaders)
+				path == "/api/config" -> {
+					if (hostAuthenticated) {
+						respond("""{"sources":["AudiusMusicClient"],"available_sources":[]}""", HttpStatusCode.OK, jsonHeaders)
+					} else {
+						respond("""{"detail":"expired"}""", HttpStatusCode.Unauthorized, jsonHeaders)
+					}
 				}
-				path == "/api/config" && host == "backup.example.com" -> {
-					respond("""{"detail":"expired"}""", HttpStatusCode.Unauthorized, jsonHeaders)
+				path == "/api/auth/devices" -> {
+					if (hostAuthenticated) {
+						respond("""{"devices":[]}""", HttpStatusCode.OK, jsonHeaders)
+					} else {
+						respond("""{"detail":"expired"}""", HttpStatusCode.Unauthorized, jsonHeaders)
+					}
 				}
-				path == "/api/auth/devices" -> respond("""{"devices":[]}""", HttpStatusCode.OK, jsonHeaders)
 				path == "/api/auth/login" -> respond(
 					"""{"success":true,"auth_enabled":true,"token":"tok-relogin","token_id":"tid-r","media_token":"","media_token_expires_at":0}""",
 					HttpStatusCode.OK,
@@ -6014,75 +6039,78 @@ class MeloKeepSharedTest {
 
 		// Controller init must start as CHECKING (not CONNECTED) and must NOT trigger unsolicited HTTP calls
 		assertEquals(MeloConnectionHealth.CHECKING, controller.state.value.connectionHealth)
-		assertEquals(0, authStatusCalls)
+		assertEquals(0, authStatusCalls.value)
 
 		// 1. Initial verifyConnection -> CONNECTED
 		controller.verifyConnection()
-		controller.awaitVerifyForTest()
+		controller.awaitPendingJobsForTest()
 		assertEquals(MeloConnectionHealth.CONNECTED, controller.state.value.connectionHealth)
-		assertEquals(1, authStatusCalls)
+		assertEquals(1, authStatusCalls.value)
 
 		// 2. Within 15_000ms -> throttled (no extra HTTP request)
 		fakeNowMs += 14_999L
 		controller.verifyConnection()
-		controller.awaitVerifyForTest()
-		assertEquals(1, authStatusCalls)
+		controller.awaitPendingJobsForTest()
+		assertEquals(1, authStatusCalls.value)
 
 		// 3. force = true bypasses 15s throttle
 		controller.verifyConnection(force = true)
-		controller.awaitVerifyForTest()
-		assertEquals(2, authStatusCalls)
+		controller.awaitPendingJobsForTest()
+		assertEquals(2, authStatusCalls.value)
 
 		// 4. After >= 15_000ms elapsed -> non-forced verifyConnection runs again
 		fakeNowMs += 15_000L
 		controller.verifyConnection()
-		controller.awaitVerifyForTest()
-		assertEquals(3, authStatusCalls)
+		controller.awaitPendingJobsForTest()
+		assertEquals(3, authStatusCalls.value)
 
 		// 5. Mid-flight verifyConnection must NOT overwrite health if activeProfileId / baseUrl changes (even without cancellation)
 		val slowGate = CompletableDeferred<Unit>()
+		val slowGateReached = CompletableDeferred<Unit>()
+		primaryGateReached.value = slowGateReached
 		primaryGate.value = slowGate
-		primaryStatusPayload = """{"required":true,"authenticated":false}"""
+		primaryAuthenticated.value = false
 		val staleProbeJob = backgroundScope.launch { client.verifyConnection() }
 		withContext(Dispatchers.Default) {
 			withTimeout(5_000L) {
-				while (authStatusCalls < 4) {
-					kotlinx.coroutines.delay(10L)
-				}
+				slowGateReached.await()
 			}
 		}
+		assertEquals(4, authStatusCalls.value)
 		// Switch to backup while uncancelled primary probe is still in-flight
-		backupStatusPayload = """{"required":true,"authenticated":true}"""
+		backupAuthenticated.value = true
 		controller.switchProfile("backup")
-		controller.awaitVerifyForTest()
+		controller.awaitPendingJobsForTest()
 		assertEquals("backup", controller.state.value.activeProfileId)
 		assertEquals(MeloConnectionHealth.CONNECTED, controller.state.value.connectionHealth)
 		// Let stale primary probe (which returned authenticated=false) finish; backup must stay CONNECTED!
 		slowGate.complete(Unit)
 		staleProbeJob.join()
 		primaryGate.value = null
+		primaryGateReached.value = null
 		assertEquals(MeloConnectionHealth.CONNECTED, client.connectionHealth.value)
 		assertEquals(MeloConnectionHealth.CONNECTED, controller.state.value.connectionHealth)
 
 		// 6. Switch back to primary (whose auth is now expired) -> syncs to CHECKING then resolves AUTH_EXPIRED
 		controller.switchProfile("primary")
-		controller.awaitVerifyForTest()
+		controller.awaitPendingJobsForTest()
 		assertEquals("primary", controller.state.value.activeProfileId)
 		assertEquals(MeloConnectionHealth.AUTH_EXPIRED, controller.state.value.connectionHealth)
 
 		// 7. Even within 15s, non-CONNECTED state (AUTH_EXPIRED) is NOT throttled
-		primaryStatusPayload = """{"required":true,"authenticated":true}"""
+		primaryAuthenticated.value = true
 		controller.verifyConnection(force = false)
-		controller.awaitVerifyForTest()
+		controller.awaitPendingJobsForTest()
 		assertEquals(MeloConnectionHealth.CONNECTED, controller.state.value.connectionHealth)
 
 		// 8. Delete active profile -> falls back to backup and verifies; delete last profile -> UNCONFIGURED
-		backupStatusPayload = """{"required":true,"authenticated":false}"""
+		backupAuthenticated.value = false
 		controller.deleteProfile("primary")
-		controller.awaitVerifyForTest()
+		controller.awaitPendingJobsForTest()
 		assertEquals("backup", controller.state.value.activeProfileId)
 		assertEquals(MeloConnectionHealth.AUTH_EXPIRED, controller.state.value.connectionHealth)
 		// Re-login directly recovers CONNECTED
+		backupAuthenticated.value = true
 		client.login("https://backup.example.com", "bob", "secret", profileId = "backup")
 		withContext(Dispatchers.Default) {
 			withTimeout(5_000L) {
@@ -6096,8 +6124,10 @@ class MeloKeepSharedTest {
 				controller.state.first { it.connectionHealth == MeloConnectionHealth.UNCONFIGURED }
 			}
 		}
+		controller.awaitPendingJobsForTest()
 
 		controller.deleteProfile("backup")
+		controller.awaitPendingJobsForTest()
 		assertEquals(MeloConnectionHealth.UNCONFIGURED, controller.state.value.connectionHealth)
 
 		controllerScope.cancel()
