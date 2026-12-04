@@ -346,15 +346,7 @@ func (c *Coordinator) executeEditOrMove(ctx context.Context, req OperationReques
 		})
 	}
 
-	var expiresAtPtr *int64
-	if !req.DisableBackup {
-		backupDays := req.BackupDays
-		if backupDays <= 0 {
-			backupDays = 7
-		}
-		exp := time.Now().UTC().Add(time.Duration(backupDays) * 24 * time.Hour).UnixMilli()
-		expiresAtPtr = &exp
-	}
+	expiresAtPtr := retentionExpiryMS(req.DisableBackup, req.BackupDays)
 	beforeAssetJSON, _ := json.Marshal(existingAsset)
 
 	if _, err := c.store.CreateFileOperation(ctx, store.CreateFileOperationParams{
@@ -662,14 +654,8 @@ func (c *Coordinator) executeEditOrMove(ctx context.Context, req OperationReques
 	for _, cp := range compPlans {
 		_ = os.Remove(cp.stagePath)
 	}
-	if transientBackup && backupDir != "" {
-		_ = os.RemoveAll(backupDir)
-		if c.HistoryDir() == "" {
-			// Keep the "no retained backup" promise artifact-free: drop the
-			// legacy in-root history container too when it is now empty
-			// (os.Remove is a no-op for a non-empty directory).
-			_ = os.Remove(filepath.Join(srcVal.Root.CanonicalPath, ".melokeep-history"))
-		}
+	if transientBackup {
+		c.cleanupTransientBackupDir(backupDir, srcVal.Root.CanonicalPath)
 	}
 	if len(warnings) == 0 {
 		_ = c.store.SetFileOperationState(ctx, opID, "cleaned", "{}")
@@ -1055,8 +1041,10 @@ func (c *Coordinator) executeDelete(ctx context.Context, req OperationRequest) (
 	}
 
 	opID := model.NewUUID()
-	// Deletion is destructive, so it always takes a verified backup first (like edit/move);
-	// BackupDays only controls how long that backup is retained, never whether it exists.
+	transientBackup := req.DisableBackup
+	// Deletion is destructive, so it always takes a verified backup during the
+	// operation (like edit/move) before touching the source; DisableBackup skips
+	// long-term retention and deletes the transient backup after commit.
 	backupDir, backupAudio, backupAudioRef := c.resolveBackupTarget(srcVal.Root, opID, srcVal.Name)
 	specs := []store.OperationFileSpec{
 		{
@@ -1102,17 +1090,13 @@ func (c *Coordinator) executeDelete(ctx context.Context, req OperationRequest) (
 		scPlans = append(scPlans, sidecarPlan{srcPath: compPath, backupPath: bComp})
 	}
 
-	backupDays := req.BackupDays
-	if backupDays <= 0 {
-		backupDays = 7
-	}
-	exp := time.Now().UTC().Add(time.Duration(backupDays) * 24 * time.Hour).UnixMilli()
+	expiresAtPtr := retentionExpiryMS(req.DisableBackup, req.BackupDays)
 	beforeAssetJSON, _ := json.Marshal(existingAsset)
 	if _, err := c.store.CreateFileOperation(ctx, store.CreateFileOperationParams{
 		Operation:       model.FileOperation{ID: opID, Kind: "delete", State: "planned"},
 		AssetID:         req.AssetID,
 		BeforeAssetJSON: string(beforeAssetJSON),
-		ExpiresAt:       &exp,
+		ExpiresAt:       expiresAtPtr,
 		Files:           specs,
 	}); err != nil {
 		return OperationResult{}, err
@@ -1147,6 +1131,9 @@ func (c *Coordinator) executeDelete(ctx context.Context, req OperationRequest) (
 
 	_ = c.store.SetFileOperationState(ctx, opID, "publishing", "{}")
 	if err := os.Remove(srcVal.AbsPath); err != nil {
+		if transientBackup {
+			c.cleanupTransientBackupDir(backupDir, srcVal.Root.CanonicalPath)
+		}
 		_ = c.store.SetFileOperationState(ctx, opID, "rolled_back", errJSON(err.Error()))
 		return OperationResult{}, model.WrapError(model.ErrConflict, http.StatusConflict, "删除文件失败（可能正在被占用）", err)
 	}
@@ -1160,8 +1147,35 @@ func (c *Coordinator) executeDelete(ctx context.Context, req OperationRequest) (
 	}
 	_ = c.store.CommitFileOperation(ctx, store.CommitFileOperationParams{OperationID: opID})
 	SafeRemoveEmptyParents(filepath.Dir(srcVal.AbsPath), roots)
+	if transientBackup {
+		c.cleanupTransientBackupDir(backupDir, srcVal.Root.CanonicalPath)
+	}
 	_ = c.store.SetFileOperationState(ctx, opID, "cleaned", "{}")
 	return OperationResult{OperationID: opID, State: "cleaned"}, nil
+}
+
+func retentionExpiryMS(disableBackup bool, backupDays int) *int64 {
+	if disableBackup {
+		return nil
+	}
+	if backupDays <= 0 {
+		backupDays = 7
+	}
+	exp := time.Now().UTC().Add(time.Duration(backupDays) * 24 * time.Hour).UnixMilli()
+	return &exp
+}
+
+func (c *Coordinator) cleanupTransientBackupDir(backupDir, rootCanon string) {
+	if backupDir == "" {
+		return
+	}
+	_ = os.RemoveAll(backupDir)
+	if c.HistoryDir() == "" && rootCanon != "" {
+		// Keep the "no retained backup" promise artifact-free: drop the
+		// legacy in-root history container too when it is now empty
+		// (os.Remove is a no-op for a non-empty directory).
+		_ = os.Remove(filepath.Join(rootCanon, ".melokeep-history"))
+	}
 }
 
 func hasSiblingAudioWithSameStem(deletedAudioPath string, caseInsensitive bool) bool {

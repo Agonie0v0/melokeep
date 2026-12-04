@@ -1295,3 +1295,163 @@ func TestDurableWritesAreAtomicAndLeaveNoTemps(t *testing.T) {
 		}
 	}
 }
+
+func TestExecuteDeleteDisableBackupLeavesNoHistory(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	rootDir := filepath.Join(tmp, "music")
+	historyDir := filepath.Join(tmp, "data", "go", "history")
+	if err := os.MkdirAll(rootDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	st := openTestStore(t)
+	root := registerTestRoot(t, st, rootDir)
+	coord := NewCoordinator(st, NewAssetLockManager(2*time.Second), []Root{root})
+	coord.SetHistoryDir(historyDir)
+
+	srcPath := filepath.Join(root.CanonicalPath, "Inbox", "no-retain.flac")
+	lrcPath := filepath.Join(root.CanonicalPath, "Inbox", "no-retain.lrc")
+	if err := os.MkdirAll(filepath.Dir(srcPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(srcPath, []byte("NO_RETAIN_AUDIO"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(lrcPath, []byte("[00:00.00]no retain"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	asset, err := st.UpsertAsset(ctx, store.AssetRecord{
+		RootID: root.ID, RelPath: "Inbox/no-retain.flac", PathKey: ComputePathKey(root.CaseMode, "Inbox/no-retain.flac"),
+		Folder: "Inbox", Name: "no-retain.flac", Status: "active", Editable: true, Size: 15, Title: "No Retain",
+	}, 0, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := coord.Execute(ctx, OperationRequest{
+		Kind:             "delete",
+		AssetID:          asset.ID,
+		ExpectedRevision: asset.Revision,
+		SourcePath:       srcPath,
+		BackupDays:       0,
+		DisableBackup:    true,
+	})
+	if err != nil {
+		t.Fatalf("delete with DisableBackup failed: %v", err)
+	}
+	if _, err := os.Lstat(srcPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected audio deleted, got err=%v", err)
+	}
+	if _, err := os.Lstat(lrcPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected sidecar deleted, got err=%v", err)
+	}
+	if entries, rErr := os.ReadDir(historyDir); rErr == nil && len(entries) != 0 {
+		t.Fatalf("expected zero entries in historyDir when DisableBackup=true, got %d", len(entries))
+	} else if rErr != nil && !errors.Is(rErr, os.ErrNotExist) {
+		t.Fatalf("readdir historyDir: %v", rErr)
+	}
+	if _, err := os.Lstat(filepath.Join(root.CanonicalPath, ".melokeep-history")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected no .melokeep-history inside root, got err=%v", err)
+	}
+	var expiresAt sql.NullInt64
+	if err := st.Reader().QueryRowContext(ctx, `SELECT expires_at FROM file_operations WHERE id = ?`, res.OperationID).Scan(&expiresAt); err != nil {
+		t.Fatalf("query file_operations: %v", err)
+	}
+	if expiresAt.Valid {
+		t.Fatalf("expected NULL expires_at when DisableBackup=true, got %d", expiresAt.Int64)
+	}
+	if _, err := coord.Restore(ctx, res.OperationID); err == nil {
+		t.Fatalf("expected Restore rejected when backup was disabled")
+	}
+}
+
+func TestDeleteFolderRespectsBackupDays(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("backup_days_0_removes_without_history", func(t *testing.T) {
+		tmp := t.TempDir()
+		rootDir := filepath.Join(tmp, "music")
+		historyDir := filepath.Join(tmp, "data", "go", "history")
+		if err := os.MkdirAll(rootDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		st := openTestStore(t)
+		root := registerTestRoot(t, st, rootDir)
+		coord := NewCoordinator(st, NewAssetLockManager(2*time.Second), []Root{root})
+		coord.SetHistoryDir(historyDir)
+
+		albumDir := filepath.Join(root.CanonicalPath, "Singer", "Album")
+		if err := os.MkdirAll(albumDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(albumDir, "song.flac"), []byte("AUDIO"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		opID, err := coord.DeleteFolder(ctx, root, albumDir, "Singer/Album", 0)
+		if err != nil {
+			t.Fatalf("DeleteFolder(0) failed: %v", err)
+		}
+		if _, err := os.Lstat(albumDir); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("expected albumDir deleted, got err=%v", err)
+		}
+		if entries, rErr := os.ReadDir(historyDir); rErr == nil && len(entries) != 0 {
+			t.Fatalf("expected zero entries in historyDir when backupDays=0, got %d", len(entries))
+		} else if rErr != nil && !errors.Is(rErr, os.ErrNotExist) {
+			t.Fatalf("readdir historyDir: %v", rErr)
+		}
+		if _, err := os.Lstat(filepath.Join(root.CanonicalPath, ".melokeep-history")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("expected no .melokeep-history inside root, got err=%v", err)
+		}
+		var state string
+		var expiresAt sql.NullInt64
+		if err := st.Reader().QueryRowContext(ctx, `SELECT state, expires_at FROM file_operations WHERE id = ?`, opID).Scan(&state, &expiresAt); err != nil {
+			t.Fatalf("query op: %v", err)
+		}
+		if state != "cleaned" || expiresAt.Valid {
+			t.Fatalf("expected cleaned state and NULL expires_at, got state=%q expiresAt=%+v", state, expiresAt)
+		}
+	})
+
+	t.Run("backup_days_3_retains_with_custom_expiry", func(t *testing.T) {
+		tmp := t.TempDir()
+		rootDir := filepath.Join(tmp, "music")
+		historyDir := filepath.Join(tmp, "data", "go", "history")
+		if err := os.MkdirAll(rootDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		st := openTestStore(t)
+		root := registerTestRoot(t, st, rootDir)
+		coord := NewCoordinator(st, NewAssetLockManager(2*time.Second), []Root{root})
+		coord.SetHistoryDir(historyDir)
+
+		albumDir := filepath.Join(root.CanonicalPath, "Singer", "Album")
+		if err := os.MkdirAll(albumDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(albumDir, "song.flac"), []byte("AUDIO3"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		before := time.Now().UTC()
+		opID, err := coord.DeleteFolder(ctx, root, albumDir, "Singer/Album", 3)
+		if err != nil {
+			t.Fatalf("DeleteFolder(3) failed: %v", err)
+		}
+		if got, err := os.ReadFile(filepath.Join(historyDir, opID, "Album", "song.flac")); err != nil || string(got) != "AUDIO3" {
+			t.Fatalf("expected trashed song in historyDir, got %q err=%v", string(got), err)
+		}
+		var expiresAt sql.NullInt64
+		if err := st.Reader().QueryRowContext(ctx, `SELECT expires_at FROM file_operations WHERE id = ?`, opID).Scan(&expiresAt); err != nil {
+			t.Fatalf("query op: %v", err)
+		}
+		if !expiresAt.Valid {
+			t.Fatalf("expected non-null expires_at for backupDays=3")
+		}
+		minExp := before.Add(71 * time.Hour).UnixMilli()
+		maxExp := time.Now().UTC().Add(73 * time.Hour).UnixMilli()
+		if expiresAt.Int64 < minExp || expiresAt.Int64 > maxExp {
+			t.Fatalf("expected expires_at ~3d ahead (%d..%d), got %d", minExp, maxExp, expiresAt.Int64)
+		}
+	})
+}

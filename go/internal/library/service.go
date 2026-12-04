@@ -3238,6 +3238,7 @@ func (s *Service) handleWatchFailures(ctx context.Context, actor auth.Actor, set
 			SourcePath:       it.OriginalPath,
 			TargetPath:       target,
 			BackupDays:       settings.BackupDays,
+			DisableBackup:    settings.BackupDays <= 0,
 			JobID:            jobMeta.JobID,
 			ItemID:           it.ID,
 			ItemOrdinal:      &ord,

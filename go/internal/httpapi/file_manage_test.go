@@ -4,15 +4,19 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/agonie0v0/melokeep/internal/auth"
 	"github.com/agonie0v0/melokeep/internal/files"
+	"github.com/agonie0v0/melokeep/internal/library"
 	"github.com/agonie0v0/melokeep/internal/library/index"
 	"github.com/agonie0v0/melokeep/internal/media"
 	"github.com/agonie0v0/melokeep/internal/model"
@@ -748,5 +752,132 @@ func TestCrossDeviceRenameError(t *testing.T) {
 				t.Fatalf("expected ErrInvalidInput for cross-device rename, got %v", err)
 			}
 		}
+	}
+}
+
+func TestFileOperationsRespectLibraryBackupDays(t *testing.T) {
+	ctx := context.Background()
+	var historyDir string
+	var libSvc *library.Service
+	srv, st, musicRoot := newTestServer(t, func(d *Dependencies, _ string) {
+		historyDir = filepath.Join(t.TempDir(), "data", "go", "history")
+		d.Files.SetHistoryDir(historyDir)
+		libSvc = library.NewService(d.Store, d.Files, nil, nil, nil, library.ServiceOptions{})
+		d.Library = libSvc
+	})
+	t.Cleanup(func() {
+		if libSvc != nil {
+			_ = libSvc.Close()
+		}
+	})
+
+	cfg := library.DefaultSettings()
+	cfg.BackupDays = 0
+	if _, err := libSvc.SaveSettings(ctx, auth.SystemActor(), cfg); err != nil {
+		t.Fatalf("SaveSettings(BackupDays=0): %v", err)
+	}
+
+	destDir := filepath.Join(musicRoot, "Dest")
+	dropFolder := filepath.Join(musicRoot, "DropBox")
+	if err := os.MkdirAll(destDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dropFolder, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	moveAudio := filepath.Join(musicRoot, "move-me.wav")
+	moveLrc := filepath.Join(musicRoot, "move-me.lrc")
+	batchDelAudio := filepath.Join(musicRoot, "batch-del.wav")
+	singleDelAudio := filepath.Join(musicRoot, "single-del.wav")
+	dropAudio := filepath.Join(dropFolder, "inside.wav")
+	keepAudio := filepath.Join(musicRoot, "keep-backup.wav")
+	for _, p := range []string{moveAudio, batchDelAudio, singleDelAudio, dropAudio, keepAudio} {
+		if err := os.WriteFile(p, []byte("RIFF\x00\x00\x00\x00WAVEfmt "), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(moveLrc, []byte("[00:00.00]move"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	regRoot, rootRec, err := files.RegisterRoot(musicRoot, "root-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpsertRoot(ctx, rootRec); err != nil {
+		t.Fatal(err)
+	}
+	srv.deps.Files.UpdateRoots([]files.Root{regRoot})
+	aMove, err := st.UpsertAsset(ctx, store.AssetRecord{
+		RootID: "root-1", RelPath: "move-me.wav", PathKey: files.ComputePathKey(regRoot.CaseMode, "move-me.wav"),
+		Name: "move-me.wav", Status: "active", Editable: true, Size: 16, Title: "Move Me",
+	}, 0, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	doJSON := func(method, target string, body any) *httptest.ResponseRecorder {
+		var rBody *bytes.Reader
+		if body != nil {
+			raw, _ := json.Marshal(body)
+			rBody = bytes.NewReader(raw)
+		} else {
+			rBody = bytes.NewReader(nil)
+		}
+		req := httptest.NewRequest(method, target, rBody)
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		req.Header.Set(auth.CSRFHeaderName, auth.CSRFHeaderValue)
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. Move file + sidecar with BackupDays=0.
+	if rec := doJSON(http.MethodPost, "/api/files/move", map[string]any{
+		"files":         []string{"asset:" + aMove.ID},
+		"target_root":   musicRoot,
+		"target_folder": "Dest",
+	}); rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/files/move failed: %d %s", rec.Code, rec.Body.String())
+	}
+	if _, err := os.Stat(filepath.Join(destDir, "move-me.wav")); err != nil {
+		t.Fatalf("expected moved wav in Dest: %v", err)
+	}
+
+	// 2. Batch-delete folder + loose audio file with BackupDays=0.
+	if rec := doJSON(http.MethodPost, "/api/files/batch-delete", map[string]any{
+		"files":   []string{batchDelAudio},
+		"folders": []map[string]string{{"root": musicRoot, "folder": "DropBox"}},
+	}); rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/files/batch-delete failed: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// 3. Single-file DELETE /api/files?path=... with BackupDays=0.
+	if rec := doJSON(http.MethodDelete, "/api/files?path="+url.QueryEscape(singleDelAudio), nil); rec.Code != http.StatusOK {
+		t.Fatalf("DELETE /api/files failed: %d %s", rec.Code, rec.Body.String())
+	}
+
+	if entries, rErr := os.ReadDir(historyDir); rErr == nil && len(entries) != 0 {
+		t.Fatalf("expected empty historyDir when BackupDays=0, got %d entries", len(entries))
+	} else if rErr != nil && !errors.Is(rErr, os.ErrNotExist) {
+		t.Fatalf("readdir historyDir: %v", rErr)
+	}
+	if _, err := os.Lstat(filepath.Join(regRoot.CanonicalPath, ".melokeep-history")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected no .melokeep-history inside musicRoot, got err=%v", err)
+	}
+
+	// 4. Positive check: BackupDays=5 retains history backup on DELETE /api/files.
+	cfg.BackupDays = 5
+	if _, err := libSvc.SaveSettings(ctx, auth.SystemActor(), cfg); err != nil {
+		t.Fatalf("SaveSettings(BackupDays=5): %v", err)
+	}
+	if rec := doJSON(http.MethodDelete, "/api/files?path="+url.QueryEscape(keepAudio), nil); rec.Code != http.StatusOK {
+		t.Fatalf("DELETE /api/files(BackupDays=5) failed: %d %s", rec.Code, rec.Body.String())
+	}
+	if entries, rErr := os.ReadDir(historyDir); rErr != nil || len(entries) != 1 {
+		t.Fatalf("expected 1 retained history entry when BackupDays=5, got len=%d err=%v", len(entries), rErr)
 	}
 }

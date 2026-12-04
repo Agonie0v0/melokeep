@@ -246,11 +246,14 @@ func (s *Server) handleDownloadDelete(w http.ResponseWriter, r *http.Request) {
 					assetID = asset.ID
 					expectedRev = asset.Revision
 				}
+				backupDays, disableBackup := s.libraryBackupRetention(r.Context())
 				if _, opErr := s.deps.Files.Execute(r.Context(), files.OperationRequest{
 					Kind:             "delete",
 					AssetID:          assetID,
 					ExpectedRevision: expectedRev,
 					SourcePath:       vp.AbsPath,
+					BackupDays:       backupDays,
+					DisableBackup:    disableBackup,
 				}); opErr != nil {
 					if !isNotFoundFileErr(opErr) {
 						writeDomainError(w, opErr)
@@ -945,11 +948,14 @@ func (s *Server) handleDeleteLibraryFile(w http.ResponseWriter, r *http.Request)
 		assetID = asset.ID
 		expectedRev = asset.Revision
 	}
+	backupDays, disableBackup := s.libraryBackupRetention(r.Context())
 	if _, opErr := s.deps.Files.Execute(r.Context(), files.OperationRequest{
 		Kind:             "delete",
 		AssetID:          assetID,
 		ExpectedRevision: expectedRev,
 		SourcePath:       vp.AbsPath,
+		BackupDays:       backupDays,
+		DisableBackup:    disableBackup,
 	}); opErr != nil {
 		writeDomainError(w, opErr)
 		return
@@ -1011,11 +1017,14 @@ func (s *Server) handleLegacyDeleteFile(w http.ResponseWriter, r *http.Request) 
 			expectedRev = asset.Revision
 		}
 	}
+	backupDays, disableBackup := s.libraryBackupRetention(r.Context())
 	if _, opErr := s.deps.Files.Execute(r.Context(), files.OperationRequest{
 		Kind:             "delete",
 		AssetID:          assetID,
 		ExpectedRevision: expectedRev,
 		SourcePath:       vp.AbsPath,
+		BackupDays:       backupDays,
+		DisableBackup:    disableBackup,
 	}); opErr != nil {
 		writeDomainError(w, opErr)
 		return
