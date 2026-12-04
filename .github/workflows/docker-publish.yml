@@ -47,6 +47,7 @@ jobs:
 
       - name: 生成版本号
         id: ver
+        shell: bash
         env:
           INPUT_VERSION: ${{ inputs.version }}
           INPUT_BUILD_MOBILE: ${{ inputs.build_mobile }}
@@ -75,11 +76,22 @@ jobs:
                 version="v1.0.0"
               else
                 base="${latest#v}"
-                major="${base%%.*}"
+                major=$((10#${base%%.*}))
                 rest="${base#*.}"
-                minor="${rest%%.*}"
-                patch="${rest#*.}"
-                version="v${major}.${minor}.$((patch + 1))"
+                minor=$((10#${rest%%.*}))
+                patch=$((10#${rest#*.}))
+                if [ "$patch" -ge 9 ]; then
+                  patch=0
+                  if [ "$minor" -ge 9 ]; then
+                    minor=0
+                    major=$((major + 1))
+                  else
+                    minor=$((minor + 1))
+                  fi
+                else
+                  patch=$((patch + 1))
+                fi
+                version="v${major}.${minor}.${patch}"
               fi
             fi
           fi
