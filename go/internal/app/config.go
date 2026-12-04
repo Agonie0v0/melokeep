@@ -119,9 +119,16 @@ func LoadConfig(environ []string, ov ConfigOverrides) Config {
 		cfgErrors = append(cfgErrors, "MELOKEEP_PASS 不能使用示例占位符密码，请改用你自己的强密码（推荐至少16位）后再启动")
 	}
 	if len(cfgErrors) == 0 {
-		// Backward compatibility: a short (but real) password must not break an
-		// existing deployment — warn loudly at startup instead of failing.
-		cfg.ConfigWarning = WeakPasswordWarning(authPassTrim)
+		// Backward compatibility: these conditions must not break an existing
+		// deployment — warn loudly at startup instead of failing.
+		var warnings []string
+		if w := WeakPasswordWarning(authPassTrim); w != "" {
+			warnings = append(warnings, w)
+		}
+		if authUserTrim != "" && authPassTrim != "" && !IsLoopbackHost(cfg.Host) && !cfg.CookieSecure {
+			warnings = append(warnings, "服务监听非回环地址且已启用登录，但会话 Cookie 未启用 Secure（MELOKEEP_COOKIE_SECURE 未设置）：明文 HTTP 下登录口令与会话 Cookie 可被局域网嗅探；请通过 HTTPS 反向代理访问并设置 MELOKEEP_COOKIE_SECURE=1，或确保仅在受信任内网使用")
+		}
+		cfg.ConfigWarning = strings.Join(warnings, "；")
 	}
 	if len(cfgErrors) == 0 && authUserTrim == "" && authPassTrim == "" && !IsLoopbackHost(cfg.Host) && !cfg.AllowInsecureNoAuth {
 		cfgErrors = append(cfgErrors, fmt.Sprintf("监听非回环地址 %q 时必须同时设置 MELOKEEP_USER 与 MELOKEEP_PASS；如确认仅在受信任内网运行，可显式设置 MELOKEEP_ALLOW_INSECURE_NO_AUTH=1", cfg.Host))
