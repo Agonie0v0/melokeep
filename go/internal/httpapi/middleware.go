@@ -224,6 +224,25 @@ func extractRemoteIP(remoteAddr string) net.IP {
 	return net.ParseIP(host)
 }
 
+// sessionCookieSecure decides the Secure attribute for the session cookie of
+// this request: it honours the configured CookieSecure flag, and additionally
+// treats the cookie as Secure when the request demonstrably arrived over HTTPS
+// — i.e. the direct peer is a configured trusted proxy and it reports
+// X-Forwarded-Proto: https. X-Forwarded-Proto from an untrusted peer is ignored.
+func (s *Server) sessionCookieSecure(r *http.Request) bool {
+	if s.deps.CookieSecure {
+		return true
+	}
+	if r == nil {
+		return false
+	}
+	remoteIP := extractRemoteIP(r.RemoteAddr)
+	if remoteIP == nil || !s.trustedProxies.matches(remoteIP) {
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https")
+}
+
 func (s *Server) clientIP(r *http.Request) string {
 	remoteIP := extractRemoteIP(r.RemoteAddr)
 	if remoteIP != nil && s.trustedProxies.matches(remoteIP) {
