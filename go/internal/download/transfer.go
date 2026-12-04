@@ -804,15 +804,17 @@ func buildTransferTransportOpts(resolved model.ResolvedMedia, rc provider.Reques
 		domain = transport.DomainAccountProvider
 	}
 	return transport.RequestOptions{
-		Domain:              domain,
-		ConfigRevision:      rc.Config.Revision,
-		ProxyURL:            proxyURL,
-		Account:             acct,
-		Timeout:             timeout,
-		MaxResponseBytes:    maxBytes,
-		Idempotent:          true,
-		HasSideEffects:      false,
-		AllowHTTPSDowngrade: true,
+		Domain:           domain,
+		ConfigRevision:   rc.Config.Revision,
+		ProxyURL:         proxyURL,
+		Account:          acct,
+		Timeout:          timeout,
+		MaxResponseBytes: maxBytes,
+		Idempotent:       true,
+		HasSideEffects:   false,
+		// AllowHTTPSDowngrade stays false: an https download/cover/HLS URL
+		// must never be redirected to plaintext http (an http initial URL
+		// is unaffected, so plain-http sources keep working).
 	}
 }
 
@@ -902,13 +904,13 @@ func fetchBoundedAsset(ctx context.Context, pool *transport.Pool, rawURL string,
 	req.Header.Set("User-Agent", provider.DefaultUserAgent)
 	proxyURL, _, _ := provider.SourceRequestOptions(rc, rc.Account.Source)
 	resp, err := pool.Do(ctx, req, transport.RequestOptions{
-		Domain:              transport.DomainPublicMedia,
-		ConfigRevision:      rc.Config.Revision,
-		ProxyURL:            proxyURL,
-		Timeout:             15 * time.Second,
-		MaxResponseBytes:    8 << 20,
-		Idempotent:          true,
-		AllowHTTPSDowngrade: true,
+		Domain:           transport.DomainPublicMedia,
+		ConfigRevision:   rc.Config.Revision,
+		ProxyURL:         proxyURL,
+		Timeout:          15 * time.Second,
+		MaxResponseBytes: 8 << 20,
+		Idempotent:       true,
+		// AllowHTTPSDowngrade stays false (see buildTransferTransportOpts).
 	})
 	if err != nil {
 		return nil, "", err

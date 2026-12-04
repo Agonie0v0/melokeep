@@ -330,3 +330,33 @@ func TestNormalizeResolvedBitrateAndIsTrialAudio(t *testing.T) {
 		t.Fatal("expected full audio clip not to be flagged as trial")
 	}
 }
+
+func TestProbeAudioRejectsHTTPSDowngrade(t *testing.T) {
+	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("ID3\x03\x00\x00\x00\x00\x00\x00plain-audio-bytes"))
+	}))
+	defer plain.Close()
+
+	tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, plain.URL+"/track.mp3", http.StatusFound)
+	}))
+	defer tlsSrv.Close()
+
+	tlsCfg := tlsSrv.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
+	pool := transport.NewPool(transport.WithAllowTestLoopback(true), transport.WithTLSConfig(tlsCfg))
+	defer pool.CloseAll()
+	adapter := provider.NewTransportAdapter(pool)
+	snap := config.NewSnapshot(config.DefaultRuntimeConfig(), config.DefaultResourceBudgets())
+	ctx := provider.WithRequestContext(context.Background(), provider.RequestContext{Config: snap})
+
+	// An https URL redirecting to http must now be rejected (previously
+	// ProbeAudioWithAllowedOrigins allowed the downgrade).
+	if _, err := adapter.ProbeAudio(ctx, "TestClient", tlsSrv.URL+"/track.mp3", nil, nil, false); err == nil {
+		t.Fatal("expected https->http downgrade during probe to be rejected")
+	}
+
+	// A plain-http initial URL is unaffected and still probes successfully.
+	if _, err := adapter.ProbeAudio(ctx, "TestClient", plain.URL+"/track.mp3", nil, nil, false); err != nil {
+		t.Fatalf("expected plain http probe to keep working, got %v", err)
+	}
+}
