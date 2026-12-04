@@ -1107,3 +1107,53 @@ func TestUnindexedFileOperationsUsePathLock(t *testing.T) {
 		t.Fatalf("expected unindexed file deleted after lock release")
 	}
 }
+
+func TestRecoverOnStartupSweepsStaleCaseTemps(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	rootDir := filepath.Join(t.TempDir(), "library")
+	if err := os.MkdirAll(rootDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	root := registerTestRoot(t, st, rootDir)
+	coord := NewCoordinator(st, nil, []Root{root})
+
+	// Orphan whose original never came back: must be restored, not deleted.
+	orphan := filepath.Join(root.CanonicalPath, "lost.flac.melokeep-case-deadop")
+	if err := os.WriteFile(orphan, []byte("ONLY_COPY"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Orphan whose original is back in place: duplicate, must be removed.
+	dupeOrig := filepath.Join(root.CanonicalPath, "dupe.flac")
+	dupeTmp := dupeOrig + ".melokeep-case-deadop"
+	if err := os.WriteFile(dupeOrig, []byte("CURRENT"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dupeTmp, []byte("CURRENT"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Unrelated files must be untouched.
+	keep := filepath.Join(root.CanonicalPath, "keep.flac")
+	if err := os.WriteFile(keep, []byte("KEEP"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := coord.RecoverOnStartup(ctx); err != nil {
+		t.Fatalf("RecoverOnStartup: %v", err)
+	}
+	if got, _ := os.ReadFile(filepath.Join(root.CanonicalPath, "lost.flac")); string(got) != "ONLY_COPY" {
+		t.Fatalf("expected orphan restored to original path, got %q", string(got))
+	}
+	if _, err := os.Lstat(orphan); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected orphan temp path gone after restore")
+	}
+	if _, err := os.Lstat(dupeTmp); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected duplicate case temp removed")
+	}
+	if got, _ := os.ReadFile(dupeOrig); string(got) != "CURRENT" {
+		t.Fatalf("original must be untouched, got %q", string(got))
+	}
+	if got, _ := os.ReadFile(keep); string(got) != "KEEP" {
+		t.Fatalf("unrelated file must be untouched, got %q", string(got))
+	}
+}
