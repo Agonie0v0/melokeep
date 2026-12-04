@@ -1811,3 +1811,86 @@ func TestPluginMemoryWatchdogInterruptsRunawayAllocation(t *testing.T) {
 		t.Fatalf("expected memory-limit error, got %v", err)
 	}
 }
+
+func TestHTTPBridgeCookieAutoAttachScoping(t *testing.T) {
+	echo := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"cookie": r.Header.Get("Cookie")})
+	})
+	apiSrv := httptest.NewServer(echo)
+	defer apiSrv.Close()
+	otherSrv := httptest.NewServer(echo)
+	defer otherSrv.Close()
+
+	// Loopback test servers act as public API origins in this test.
+	pool := transport.NewPool(transport.WithAllowTestLoopback(true))
+	defer pool.CloseAll()
+
+	script := `
+		module.exports = {
+			manifest: {
+				apiVersion: 1,
+				id: "cookie-scope-test",
+				name: "Cookie Scope",
+				version: "1.0.0",
+				capabilities: { search: true },
+				settings: [{ key: "endpoint", label: "Endpoint", type: "url", defaultValue: "` + apiSrv.URL + `" }]
+			},
+			search(ctx, opts) {
+				if (opts.keyword === "api") {
+					const r = ctx.http.request({ url: "` + apiSrv.URL + `/echo" });
+					return [{ sourceId: "a", title: "api-cookie=[" + r.json().cookie + "]", artist: "x" }];
+				}
+				if (opts.keyword === "other") {
+					const r = ctx.http.request({ url: "` + otherSrv.URL + `/echo" });
+					return [{ sourceId: "o", title: "other-cookie=[" + r.json().cookie + "]", artist: "x" }];
+				}
+				if (opts.keyword === "explicit") {
+					const r = ctx.http.request({ url: "` + otherSrv.URL + `/echo", headers: { "Cookie": ctx.cookie.header() } });
+					return [{ sourceId: "e", title: "explicit-cookie=[" + r.json().cookie + "]", artist: "x" }];
+				}
+				return [];
+			},
+			resolve(ctx, track) { return []; }
+		};
+	`
+	compiled, err := plugin.ParseAndCompile(script)
+	if err != nil {
+		t.Fatalf("ParseAndCompile: %v", err)
+	}
+	// Note: AllowedOrigins is empty - the api origin comes from the
+	// plugin's own url-type "endpoint" setting.
+	prov, err := plugin.NewProvider(compiled, plugin.ProviderOptions{Pool: pool})
+	if err != nil {
+		t.Fatalf("NewProvider: %v", err)
+	}
+	rt := config.DefaultRuntimeConfig()
+	rt.SourceSettings["cookie-scope-test"] = model.SourceSettingDTO{Cookie: "sess=topsecret"}
+	snap := config.NewSnapshot(rt, config.DefaultResourceBudgets())
+	reqCtx := provider.WithRequestContext(context.Background(), provider.RequestContext{Config: snap})
+
+	searchOne := func(keyword string) string {
+		var tracks []model.ProviderTrack
+		_, err := prov.Search(reqCtx, model.SearchOptions{Keyword: keyword}, func(tr model.ProviderTrack) error {
+			tracks = append(tracks, tr)
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("search %q: %v", keyword, err)
+		}
+		if len(tracks) != 1 {
+			t.Fatalf("search %q: expected 1 track, got %d", keyword, len(tracks))
+		}
+		return tracks[0].Title
+	}
+
+	if got := searchOne("api"); got != "api-cookie=[sess=topsecret]" {
+		t.Fatalf("source's own API origin must keep auto-attached cookie, got %q", got)
+	}
+	if got := searchOne("other"); got != "other-cookie=[]" {
+		t.Fatalf("third-party origin must NOT receive auto-attached cookie, got %q", got)
+	}
+	if got := searchOne("explicit"); got != "explicit-cookie=[sess=topsecret]" {
+		t.Fatalf("explicit Cookie header via ctx.cookie must keep working, got %q", got)
+	}
+}

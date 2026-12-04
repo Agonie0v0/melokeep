@@ -107,7 +107,41 @@ type httpBridge struct {
 	pluginID          string
 	allowedOrigins    map[string]bool
 	allowedOriginList []string
-	reqCount          atomic.Int32
+	// apiOrigins holds the plugin's own API origins (derived from its
+	// url-type settings, e.g. an "endpoint" setting). Source cookies are
+	// auto-attached only to these origins and to allowedOrigins.
+	apiOrigins map[string]bool
+	reqCount   atomic.Int32
+}
+
+// pluginAPIOrigins derives a plugin's own API origins from the effective
+// values of its url-type manifest settings (defaults included). Plugins
+// conventionally declare their API base URL this way, so cookies keep
+// being auto-attached to the source's own API with no configuration
+// change, while arbitrary third-party destinations no longer receive
+// them automatically.
+func pluginAPIOrigins(manifest model.PluginManifestDTO, settings map[string]string) []string {
+	var out []string
+	seen := make(map[string]bool)
+	for _, f := range manifest.Settings {
+		if !strings.EqualFold(strings.TrimSpace(f.Type), "url") {
+			continue
+		}
+		raw := strings.TrimSpace(settings[f.Key])
+		if raw == "" {
+			continue
+		}
+		u, err := url.Parse(raw)
+		if err != nil || u.Hostname() == "" {
+			continue
+		}
+		key := originKey(u)
+		if !seen[key] {
+			seen[key] = true
+			out = append(out, key)
+		}
+	}
+	return out
 }
 
 type httpReqSpec struct {
@@ -125,7 +159,7 @@ type httpResponseData struct {
 	Body     []byte
 }
 
-func newHTTPBridge(ctx context.Context, pool *transport.Pool, rc provider.RequestContext, pluginID string, allowedOrigins []string) *httpBridge {
+func newHTTPBridge(ctx context.Context, pool *transport.Pool, rc provider.RequestContext, pluginID string, allowedOrigins []string, apiOrigins []string) *httpBridge {
 	if pool == nil {
 		pool = transport.NewPool()
 	}
@@ -140,6 +174,7 @@ func newHTTPBridge(ctx context.Context, pool *transport.Pool, rc provider.Reques
 		pluginID:          pluginID,
 		allowedOrigins:    buildOriginSet(normOrigins),
 		allowedOriginList: normOrigins,
+		apiOrigins:        buildOriginSet(apiOrigins),
 	}
 }
 
@@ -338,7 +373,13 @@ func (b *httpBridge) doOne(spec httpReqSpec) (httpResponseData, error) {
 			req.Header.Set(k, v)
 		}
 	}
-	if len(cfgCookies) > 0 {
+	// Auto-attach source cookies ONLY to the plugin's own API origins and
+	// to admin-allowed origins. Previously they were attached to every
+	// ctx.http destination, silently leaking the source credential to any
+	// third-party host a plugin fetched (cover art, redirect targets, ...).
+	// Plugins can still read ctx.cookie and set a Cookie header explicitly
+	// for any destination; an explicit header below overrides this default.
+	if len(cfgCookies) > 0 && (b.allowedOrigins[originKey(parsed)] || b.apiOrigins[originKey(parsed)]) {
 		req.Header.Set("Cookie", provider.FormatCookieHeader(cfgCookies))
 	}
 	for k, v := range spec.Headers {
