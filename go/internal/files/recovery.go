@@ -86,6 +86,15 @@ func (c *Coordinator) RecoverOnStartup(ctx context.Context) (RecoveryReport, err
 		}
 	}
 
+	// Sweep orphaned case-rename temp copies (*.melokeep-case-<opID>) left behind
+	// by a crash between the two-step case-only rename and its cleanup. Recovery
+	// runs before any service starts under the instance lock, so every such file
+	// found here belongs to a dead operation: restore it when the original path
+	// is missing, remove it when the original is back in place (duplicate).
+	if swept, details := c.cleanupStaleCaseTemps(); swept > 0 {
+		report.Details = append(report.Details, details...)
+	}
+
 	for _, dl := range work.InterruptedDownloads {
 		if dl.Download.Status == model.DownloadPaused {
 			continue
@@ -112,6 +121,51 @@ func (c *Coordinator) RecoverOnStartup(ctx context.Context) (RecoveryReport, err
 	}
 
 	return report, nil
+}
+
+const caseTempMarker = ".melokeep-case-"
+
+// cleanupStaleCaseTemps scans all roots for leftover case-rename temp paths
+// (files and folders) and reconciles each one against its original path.
+func (c *Coordinator) cleanupStaleCaseTemps() (int, []string) {
+	var swept int
+	var details []string
+	for _, root := range c.Roots() {
+		_ = filepath.WalkDir(root.CanonicalPath, func(path string, d os.DirEntry, err error) error {
+			if err != nil || path == root.CanonicalPath {
+				return nil
+			}
+			name := d.Name()
+			idx := strings.Index(name, caseTempMarker)
+			if idx <= 0 {
+				if d.IsDir() && strings.HasPrefix(name, ".melokeep-") {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			origPath := filepath.Join(filepath.Dir(path), name[:idx])
+			if _, stErr := os.Lstat(origPath); stErr != nil {
+				// Original never came back: the temp copy is the only one left.
+				if rErr := os.Rename(path, origPath); rErr == nil {
+					swept++
+					details = append(details, fmt.Sprintf("已恢复大小写重命名临时文件: %s", origPath))
+				}
+			} else if !d.IsDir() {
+				// Original is in place again (rolled back or committed): the
+				// temp file is a duplicate and can go. Directories are left
+				// for manual inspection rather than deleted blindly.
+				if rmErr := os.Remove(path); rmErr == nil {
+					swept++
+					details = append(details, fmt.Sprintf("已清理大小写重命名孤儿副本: %s", path))
+				}
+			}
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		})
+	}
+	return swept, details
 }
 
 func (c *Coordinator) recoverPlanned(ctx context.Context, op store.RecoveryOperation) (string, string) {
