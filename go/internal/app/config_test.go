@@ -147,6 +147,44 @@ func TestPlaceholderPasswordsBlockedByConfigError(t *testing.T) {
 	}
 }
 
+func TestShortPasswordWarnsButStillStarts(t *testing.T) {
+	tmp := t.TempDir()
+	// Helper-level behaviour.
+	if w := app.WeakPasswordWarning("short123"); w == "" {
+		t.Fatal("expected weak-password warning for a short password")
+	}
+	if w := app.WeakPasswordWarning("VeryStrongPassphrase!2026"); w != "" {
+		t.Fatalf("expected no warning for a long password, got %q", w)
+	}
+	if w := app.WeakPasswordWarning(""); w != "" {
+		t.Fatalf("expected no warning for an empty password, got %q", w)
+	}
+	if w := app.WeakPasswordWarning("change_me_please"); w != "" {
+		t.Fatalf("placeholder passwords are a hard error, not a warning, got %q", w)
+	}
+
+	// A short real password must NOT fail config loading (backward compatibility
+	// for existing deployments); it only produces a startup warning.
+	cfg := app.LoadConfig([]string{
+		"MELOKEEP_USER=admin",
+		"MELOKEEP_PASS=short123",
+	}, app.ConfigOverrides{
+		DataDir:   filepath.Join(tmp, "data"),
+		MusicRoot: filepath.Join(tmp, "music"),
+	})
+	if cfg.ConfigError != "" {
+		t.Fatalf("short password must not fail startup, got ConfigError %q", cfg.ConfigError)
+	}
+	if cfg.ConfigWarning == "" {
+		t.Fatal("expected ConfigWarning for a short password")
+	}
+	a, err := app.New(context.Background(), cfg)
+	if err != nil {
+		t.Fatalf("app.New with short password must succeed: %v", err)
+	}
+	_ = a.Close()
+}
+
 func TestMergeDotEnvAndCORSOriginsConfig(t *testing.T) {
 	tmp := t.TempDir()
 	dotenvPath := filepath.Join(tmp, ".env")

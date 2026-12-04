@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/agonie0v0/melokeep/internal/config"
 	"github.com/agonie0v0/melokeep/internal/model"
@@ -56,14 +57,14 @@ type Config struct {
 
 // ConfigOverrides supplies explicit CLI flag overrides on top of environment variables.
 type ConfigOverrides struct {
-	Host       string
-	Port       int
-	DataDir    string
-	MusicRoot  string
-	StaticDir  string
-	ReadOnly   *bool
-	AuthUser   string
-	AuthPass   string
+	Host      string
+	Port      int
+	DataDir   string
+	MusicRoot string
+	StaticDir string
+	ReadOnly  *bool
+	AuthUser  string
+	AuthPass  string
 }
 
 // LoadConfig resolves canonical MELOKEEP_* / MELODOCK_* / MUSICDL_* environment variables
@@ -115,7 +116,12 @@ func LoadConfig(environ []string, ov ConfigOverrides) Config {
 		cfgErrors = append(cfgErrors, "MELOKEEP_USER 与 MELOKEEP_PASS 必须同时设置；拒绝以半配置认证启动")
 	}
 	if len(cfgErrors) == 0 && authPassTrim != "" && IsPlaceholderPassword(authPassTrim) {
-		cfgErrors = append(cfgErrors, "MELOKEEP_PASS 不能使用示例占位符密码，请设置为至少16位的强密码后再启动")
+		cfgErrors = append(cfgErrors, "MELOKEEP_PASS 不能使用示例占位符密码，请改用你自己的强密码（推荐至少16位）后再启动")
+	}
+	if len(cfgErrors) == 0 {
+		// Backward compatibility: a short (but real) password must not break an
+		// existing deployment — warn loudly at startup instead of failing.
+		cfg.ConfigWarning = WeakPasswordWarning(authPassTrim)
 	}
 	if len(cfgErrors) == 0 && authUserTrim == "" && authPassTrim == "" && !IsLoopbackHost(cfg.Host) && !cfg.AllowInsecureNoAuth {
 		cfgErrors = append(cfgErrors, fmt.Sprintf("监听非回环地址 %q 时必须同时设置 MELOKEEP_USER 与 MELOKEEP_PASS；如确认仅在受信任内网运行，可显式设置 MELOKEEP_ALLOW_INSECURE_NO_AUTH=1", cfg.Host))
@@ -387,6 +393,24 @@ func parseBool(v string) bool {
 	default:
 		return false
 	}
+}
+
+// RecommendedMinPasswordLength is the recommended minimum length for MELOKEEP_PASS.
+// Shorter passwords still start (existing deployments must keep working unchanged);
+// LoadConfig/app.New surface a loud startup warning instead of failing.
+const RecommendedMinPasswordLength = 16
+
+// WeakPasswordWarning returns a startup warning when a non-empty configured
+// password is shorter than RecommendedMinPasswordLength, or "" when it is not.
+func WeakPasswordWarning(pass string) string {
+	trimmed := strings.TrimSpace(pass)
+	if trimmed == "" || IsPlaceholderPassword(trimmed) {
+		return ""
+	}
+	if utf8.RuneCountInString(trimmed) >= RecommendedMinPasswordLength {
+		return ""
+	}
+	return fmt.Sprintf("MELOKEEP_PASS 长度不足 %d 位，口令过短容易被爆破；服务将继续启动，但强烈建议改用至少 %d 位的强密码", RecommendedMinPasswordLength, RecommendedMinPasswordLength)
 }
 
 // IsPlaceholderPassword reports whether pass matches any publicly shipped placeholder password.
