@@ -173,6 +173,69 @@ class MeloKeepSharedTest {
 	}
 
 	@Test
+	fun resolveMediaUrlExcludesDownloadEndpointsFromMediaTokenWhileSanitizeStillStrips() {
+		val store = MeloSettingsStore(InMemorySettings())
+		store.saveSession(
+			baseUrl = "https://melo.example.com/",
+			username = "alice",
+			bearerToken = "b-tok",
+			tokenId = "tid",
+			mediaToken = "1900000000.deadbeef",
+			mediaTokenExpiresAt = 1900000000L,
+			authEnabled = true,
+		)
+		val client = MeloKeepApiClient(store, MockEngine { respond("") })
+
+		assertEquals(
+			"https://melo.example.com/api/files/audio?path=a&media_token=1900000000.deadbeef",
+			client.resolveMediaUrl("/api/files/audio?path=a"),
+		)
+		assertEquals(
+			"https://melo.example.com/api/files/cover?path=a&media_token=1900000000.deadbeef",
+			client.resolveMediaUrl("/api/files/cover?path=a"),
+		)
+		assertEquals(
+			"https://melo.example.com/api/stream/s1?media_token=1900000000.deadbeef",
+			client.resolveMediaUrl("/api/stream/s1"),
+		)
+		assertEquals(
+			"https://melo.example.com/api/navidrome/stream/s1?media_token=1900000000.deadbeef",
+			client.resolveMediaUrl("/api/navidrome/stream/s1"),
+		)
+
+		assertEquals(
+			"https://melo.example.com/api/files/content?path=a",
+			client.resolveMediaUrl("/api/files/content?path=a"),
+		)
+		assertEquals(
+			"https://melo.example.com/api/navidrome/download/s1",
+			client.resolveMediaUrl("/api/navidrome/download/s1"),
+		)
+		assertEquals(
+			"https://melo.example.com/api/files/content?path=a",
+			client.resolveMediaUrl("https://melo.example.com/api/files/content?path=a"),
+		)
+		assertEquals(
+			"https://melo.example.com/api/navidrome/download/s1",
+			client.resolveMediaUrl("https://melo.example.com/api/navidrome/download/s1"),
+		)
+
+		assertEquals(
+			"/api/files/content?path=a",
+			client.sanitizeMediaUrlForStorage("/api/files/content?path=a&media_token=tok"),
+		)
+		assertEquals(
+			"/api/files/content?path=a",
+			client.sanitizeMediaUrlForStorage("https://melo.example.com/api/files/content?path=a&media_token=tok"),
+		)
+		assertEquals(
+			"/api/navidrome/download/s1",
+			client.sanitizeMediaUrlForStorage("/api/navidrome/download/s1?media_token=tok"),
+		)
+		client.close()
+	}
+
+	@Test
 	fun modelsDeserializeBackendDtoPayloadsSafely() {
 		val trackJson = """
 			{

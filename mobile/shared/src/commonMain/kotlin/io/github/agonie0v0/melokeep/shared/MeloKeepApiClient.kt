@@ -2033,12 +2033,15 @@ class MeloKeepApiClient(
 		}
 
 		private fun isProtectedMediaPath(pathOnly: String): Boolean {
+			// Download endpoints require Session/Bearer auth; exclude before the /api/ fallback.
+			if (pathOnly == "/api/files/content" || pathOnly.startsWith("/api/navidrome/download/")) {
+				return false
+			}
 			return pathOnly.startsWith("/api/stream/") ||
 				pathOnly.startsWith("/api/navidrome/stream/") ||
 				pathOnly.startsWith("/api/navidrome/cover/") ||
 				pathOnly == "/api/files/audio" ||
 				pathOnly == "/api/files/cover" ||
-				pathOnly == "/api/files/content" ||
 				pathOnly.startsWith("/downloads/") ||
 				pathOnly.startsWith("/api/")
 		}
