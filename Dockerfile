@@ -49,6 +49,11 @@ COPY --from=telegram-api /opt/telegram/bin/telegram-bot-api /usr/local/bin/teleg
 COPY --from=telegram-api /src/LICENSE_1_0.txt /licenses/LICENSE-telegram-bot-api
 RUN telegram-bot-api --version
 ENV HOME=/data/home TZ=Asia/Shanghai MELOKEEP_CONTAINER=1 MELOKEEP_HOST=0.0.0.0 MELOKEEP_STATIC_DIR=/app/frontend/dist MELOKEEP_PYTHON=/usr/local/bin/python3 MELOKEEP_PYTHON_BIN=/usr/local/bin/python3
+# Soft memory limit for the Go server process (web + bots + downloads +
+# plugin VMs in one binary), sized for small NAS devices. This is only an
+# image default: a user-set GOMEMLIMIT (compose `environment:` or the host
+# environment) overrides it, and no compose change is required.
+ENV GOMEMLIMIT=512MiB
 EXPOSE 8765
 VOLUME ["/music", "/data"]
 ENTRYPOINT ["python", "/app/docker-entrypoint.py"]
