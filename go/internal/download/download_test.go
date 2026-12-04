@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1897,5 +1898,69 @@ func TestTransferHTTPContentHashVerification(t *testing.T) {
 	}
 	if _, err := os.Stat(partE); !os.IsNotExist(err) {
 		t.Fatalf("expected mismatched .part to be removed, stat err=%v", err)
+	}
+}
+
+func TestDownloadHLSBudgets(t *testing.T) {
+	var segHits atomic.Int32
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/many.m3u8":
+			var b strings.Builder
+			b.WriteString("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-MEDIA-SEQUENCE:0\n")
+			for i := 0; i < 10001; i++ {
+				fmt.Fprintf(&b, "#EXTINF:1.0,\n%s/seg.ts\n", srv.URL)
+			}
+			b.WriteString("#EXT-X-ENDLIST\n")
+			_, _ = io.WriteString(w, b.String())
+		case r.URL.Path == "/map.m3u8":
+			fmt.Fprintf(w, "#EXTM3U\n#EXT-X-VERSION:6\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-MAP:URI=\"%s/init.mp4\"\n#EXTINF:1.0,\n%s/seg.ts\n#EXT-X-ENDLIST\n", srv.URL, srv.URL)
+		case r.URL.Path == "/init.mp4":
+			_, _ = w.Write(bytes.Repeat([]byte("I"), 4096))
+		case r.URL.Path == "/seg.ts":
+			segHits.Add(1)
+			_, _ = w.Write(bytes.Repeat([]byte("S"), 1024))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	prov := &stubProvider{
+		id: "AudiusMusicClient",
+		resolve: func(ctx context.Context, track model.ProviderTrack, policy model.QualityPolicy) ([]model.ResolvedMedia, error) {
+			return nil, errors.New("unused")
+		},
+	}
+	_, svc, _, _ := setupDownloadEnv(t, prov, nil)
+	ctx := context.Background()
+	snap := config.NewSnapshot(config.DefaultRuntimeConfig(), config.DefaultResourceBudgets())
+	rc := provider.RequestContext{Config: snap}
+
+	// Segment cap: a playlist with >10000 segments is rejected before any
+	// segment is fetched.
+	segHits.Store(0)
+	_, _, err := downloadHLS(ctx, svc.pool, svc.runner,
+		model.ResolvedMedia{URL: srv.URL + "/many.m3u8", Codec: "m4a"}, rc,
+		filepath.Join(t.TempDir(), "hls-many"), "hls-many", 100<<20, 5*time.Second, nil)
+	if err == nil {
+		t.Fatal("expected segment-count cap to reject the playlist")
+	}
+	if segHits.Load() != 0 {
+		t.Fatalf("expected no segment fetches for capped playlist, got %d", segHits.Load())
+	}
+
+	// Map/init bytes count toward maxBytes before being written: a 4096-byte
+	// init segment with a 1024-byte budget fails without fetching segments.
+	segHits.Store(0)
+	_, _, err = downloadHLS(ctx, svc.pool, svc.runner,
+		model.ResolvedMedia{URL: srv.URL + "/map.m3u8", Codec: "m4a"}, rc,
+		filepath.Join(t.TempDir(), "hls-map"), "hls-map", 1024, 5*time.Second, nil)
+	if err == nil {
+		t.Fatal("expected oversize EXT-X-MAP to exceed the byte budget")
+	}
+	if segHits.Load() != 0 {
+		t.Fatalf("expected no segment fetches after map budget failure, got %d", segHits.Load())
 	}
 }
