@@ -30,19 +30,23 @@ const (
 	idDailyCurrent = "daily_current"
 	idSeenRecent   = "seen_recent"
 
-	defaultTargetCount     = 30
-	maxHistoryEntries      = 200
-	historyDedupeWindowMS  = 120_000
-	seenRetention          = 7 * 24 * time.Hour
-	maxSeenEntries         = 500
-	defaultKeepalive       = 10 * time.Second
-	defaultJobRetention    = 16
-	defaultMatchWorkers    = 4
-	defaultCandidateWait   = 8 * time.Second
-	defaultAITimeout       = 35 * time.Second
-	defaultNavTimeout      = 4 * time.Second
-	defaultOverallJobLimit = 90 * time.Second
-	defaultITunesURL       = "https://itunes.apple.com/search"
+	defaultTargetCount         = 30
+	maxHistoryEntries          = 200
+	historyDedupeWindowMS      = 120_000
+	seenRetention              = 7 * 24 * time.Hour
+	maxSeenEntries             = 500
+	defaultKeepalive           = 10 * time.Second
+	defaultJobRetention        = 16
+	defaultMatchWorkers        = 4
+	defaultCandidateWait       = 8 * time.Second
+	defaultResolveProbeTimeout = 4 * time.Second
+	maxResolveProbesPerCand    = 6
+	maxScoredPerProvider       = 2
+	sourceDemoteThreshold      = 3
+	defaultAITimeout           = 35 * time.Second
+	defaultNavTimeout          = 4 * time.Second
+	defaultOverallJobLimit     = 90 * time.Second
+	defaultITunesURL           = "https://itunes.apple.com/search"
 )
 
 // ErrSlowSubscriber indicates an SSE subscriber fell behind the live buffer.
@@ -76,6 +80,7 @@ type Options struct {
 	Navidrome        NavidromeReader
 	SnapshotProvider func() config.Snapshot
 	Logger           provider.LogFunc
+	OnMediaResolved  func(sid, revision string, media []model.ResolvedMedia)
 	ITunesSearchURL  string
 	Now              func() time.Time
 	TargetCount      int
@@ -92,6 +97,7 @@ type Service struct {
 	navidrome       NavidromeReader
 	snapshotFn      func() config.Snapshot
 	logger          provider.LogFunc
+	onMediaResolved func(sid, revision string, media []model.ResolvedMedia)
 	itunesURL       string
 	now             func() time.Time
 	targetCount     int
@@ -142,6 +148,7 @@ func NewService(opts Options) *Service {
 		navidrome:       opts.Navidrome,
 		snapshotFn:      snapFn,
 		logger:          opts.Logger,
+		onMediaResolved: opts.OnMediaResolved,
 		itunesURL:       itunesURL,
 		now:             nowFn,
 		targetCount:     target,
@@ -1203,38 +1210,128 @@ func (s *Service) persistMatchedTrack(ctx context.Context, tr model.ProviderTrac
 	return dto, nil
 }
 
-func (s *Service) searchBestProviderMatch(ctx context.Context, snap config.Snapshot, providers []activeProvider, cand candSpec) (model.ProviderTrack, int, bool) {
-	if len(providers) == 0 {
+type sourceHealthTracker struct {
+	mu       sync.Mutex
+	failures map[string]int
+}
+
+func newSourceHealthTracker() *sourceHealthTracker {
+	return &sourceHealthTracker{
+		failures: make(map[string]int),
+	}
+}
+
+func (t *sourceHealthTracker) isDemoted(engineName string) bool {
+	if t == nil || engineName == "" {
+		return false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.failures[engineName] >= sourceDemoteThreshold
+}
+
+func (t *sourceHealthTracker) recordFailure(engineName string) {
+	if t == nil || engineName == "" {
+		return
+	}
+	t.mu.Lock()
+	t.failures[engineName]++
+	t.mu.Unlock()
+}
+
+func (t *sourceHealthTracker) recordSuccess(engineName string) {
+	if t == nil || engineName == "" {
+		return
+	}
+	t.mu.Lock()
+	t.failures[engineName] = 0
+	t.mu.Unlock()
+}
+
+func (s *Service) verifyPlayableTrack(
+	ctx context.Context,
+	snap config.Snapshot,
+	prov model.Provider,
+	engineName string,
+	health *sourceHealthTracker,
+	tr model.ProviderTrack,
+) ([]model.ResolvedMedia, bool, bool) {
+	if prov == nil || ctx.Err() != nil {
+		return nil, false, false
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, defaultResolveProbeTimeout)
+	defer cancel()
+	reqCtx := provider.WithRequestContext(probeCtx, provider.RequestContext{
+		Config:  snap,
+		TaskID:  tr.PublicID,
+		LogFunc: s.logger,
+	})
+	rawResolved, err := prov.Resolve(reqCtx, tr, model.QualityPolicy{AllowPreview: true})
+	playable := FilterPlayableHTTPMedia(rawResolved)
+	if err != nil || len(playable) == 0 {
+		if ctx.Err() == nil {
+			health.recordFailure(engineName)
+		}
+		return nil, false, false
+	}
+	health.recordSuccess(engineName)
+	hasFull := !IsPreviewResolvedMedia(playable[0])
+	return playable, hasFull, true
+}
+
+func (s *Service) finalizeMatchedTrack(snap config.Snapshot, tr model.ProviderTrack, resolved []model.ResolvedMedia) model.ProviderTrack {
+	if strings.TrimSpace(tr.PublicID) == "" {
+		tr.PublicID = model.NewUUID()
+	}
+	model.ApplyResolvedMedia(&tr, resolved)
+	if s.onMediaResolved != nil {
+		s.onMediaResolved(tr.PublicID, snap.Revision, resolved)
+	}
+	return tr
+}
+
+func (s *Service) searchPlayableProviderMatch(
+	ctx context.Context,
+	snap config.Snapshot,
+	providers []activeProvider,
+	health *sourceHealthTracker,
+	cand candSpec,
+) (model.ProviderTrack, int, bool) {
+	if len(providers) == 0 || ctx.Err() != nil {
 		return model.ProviderTrack{}, 0, false
 	}
 	keyword := strings.TrimSpace(cand.Title + " " + cand.Artist)
 	if keyword == "" {
 		return model.ProviderTrack{}, 0, false
 	}
-	candCtx, cancel := context.WithTimeout(ctx, defaultCandidateWait)
-	defer cancel()
+	searchCtx, searchCancel := context.WithTimeout(ctx, defaultCandidateWait)
 
 	type scoredTrack struct {
-		tr    model.ProviderTrack
-		score int
+		tr         model.ProviderTrack
+		score      int
+		prov       model.Provider
+		engineName string
+		demoted    bool
 	}
-	ch := make(chan scoredTrack, len(providers)*5)
+	perProvider := make([][]scoredTrack, len(providers))
 	var wg sync.WaitGroup
 
-	for _, ap := range providers {
+	for idx, ap := range providers {
 		wg.Add(1)
-		go func(src activeProvider) {
+		go func(slot int, src activeProvider) {
 			defer wg.Done()
-			reqCtx := provider.WithRequestContext(candCtx, provider.RequestContext{
+			reqCtx := provider.WithRequestContext(searchCtx, provider.RequestContext{
 				Config:  snap,
 				LogFunc: s.logger,
 			})
+			var localMu sync.Mutex
+			var local []scoredTrack
 			_, _ = src.prov.Search(reqCtx, model.SearchOptions{
 				Keyword: keyword,
 				Limit:   5,
 			}, func(tr model.ProviderTrack) error {
-				if candCtx.Err() != nil {
-					return candCtx.Err()
+				if searchCtx.Err() != nil {
+					return searchCtx.Err()
 				}
 				tr.Source = src.publicID
 				if tr.RootSource == "" {
@@ -1244,28 +1341,95 @@ func (s *Service) searchBestProviderMatch(ctx context.Context, snap config.Snaps
 					tr.PublicID = model.NewUUID()
 				}
 				if score, ok := ScoreCandidateMatch(cand.Title, cand.Artist, tr); ok {
-					select {
-					case ch <- scoredTrack{tr: tr, score: score}:
-					case <-candCtx.Done():
-					}
+					localMu.Lock()
+					local = append(local, scoredTrack{
+						tr:         tr,
+						score:      score,
+						prov:       src.prov,
+						engineName: src.engineName,
+					})
+					localMu.Unlock()
 				}
 				return nil
 			})
-		}(ap)
+			if len(local) > 0 {
+				sort.SliceStable(local, func(i, j int) bool {
+					if local[i].score != local[j].score {
+						return local[i].score > local[j].score
+					}
+					return HasFullPlayableVariant(local[i].tr) && !HasFullPlayableVariant(local[j].tr)
+				})
+				if len(local) > maxScoredPerProvider {
+					local = local[:maxScoredPerProvider]
+				}
+				perProvider[slot] = local
+			}
+		}(idx, ap)
 	}
 
 	wg.Wait()
-	close(ch)
+	searchCancel()
 
-	var best scoredTrack
-	found := false
-	for st := range ch {
-		if !found || st.score > best.score {
-			best = st
-			found = true
+	all := make([]scoredTrack, 0, len(providers)*maxScoredPerProvider)
+	for _, list := range perProvider {
+		for _, item := range list {
+			item.demoted = health.isDemoted(item.engineName)
+			all = append(all, item)
 		}
 	}
-	return best.tr, best.score, found
+	if len(all) == 0 {
+		return model.ProviderTrack{}, 0, false
+	}
+
+	sort.SliceStable(all, func(i, j int) bool {
+		if all[i].demoted != all[j].demoted {
+			return !all[i].demoted
+		}
+		if all[i].score != all[j].score {
+			return all[i].score > all[j].score
+		}
+		return HasFullPlayableVariant(all[i].tr) && !HasFullPlayableVariant(all[j].tr)
+	})
+
+	probeLimit := len(all)
+	if probeLimit > maxResolveProbesPerCand {
+		probeLimit = maxResolveProbesPerCand
+	}
+
+	type verifiedFallback struct {
+		tr       model.ProviderTrack
+		resolved []model.ResolvedMedia
+		score    int
+	}
+	var previewBackup *verifiedFallback
+
+	for i := 0; i < probeLimit; i++ {
+		if ctx.Err() != nil {
+			return model.ProviderTrack{}, 0, false
+		}
+		item := all[i]
+		resolved, hasFull, ok := s.verifyPlayableTrack(ctx, snap, item.prov, item.engineName, health, item.tr)
+		if !ok {
+			continue
+		}
+		if hasFull {
+			finalTr := s.finalizeMatchedTrack(snap, item.tr, resolved)
+			return finalTr, item.score, true
+		}
+		if previewBackup == nil {
+			previewBackup = &verifiedFallback{
+				tr:       item.tr,
+				resolved: resolved,
+				score:    item.score,
+			}
+		}
+	}
+
+	if previewBackup != nil && ctx.Err() == nil {
+		finalTr := s.finalizeMatchedTrack(snap, previewBackup.tr, previewBackup.resolved)
+		return finalTr, previewBackup.score, true
+	}
+	return model.ProviderTrack{}, 0, false
 }
 
 func (s *Service) runJob(job *recommendJob, snap config.Snapshot, req DailyStartRequest) {
@@ -1294,6 +1458,7 @@ func (s *Service) runJob(job *recommendJob, snap config.Snapshot, req DailyStart
 	job.emitStatus("matching", "正在全网多源匹配曲目…", 0)
 
 	providers := s.resolveSearchProviders(snap)
+	health := newSourceHealthTracker()
 	target := job.targetCount
 	familiarCap := target / 5 // 20% familiar / library extensions
 	if target >= 5 && familiarCap == 0 {
@@ -1304,6 +1469,15 @@ func (s *Service) runJob(job *recommendJob, snap config.Snapshot, req DailyStart
 	emittedKeys := make(map[string]bool)
 	familiarCount := 0
 	discoverCount := 0
+
+	isKeyEmitted := func(normKey string) bool {
+		if normKey == "" {
+			return false
+		}
+		matchMu.Lock()
+		defer matchMu.Unlock()
+		return emittedKeys[normKey]
+	}
 
 	tryEmitItem := func(item DailyItemDTO) (added bool, reached bool) {
 		normKey := TrackNormKey(item.Track.Title, item.Track.Artist)
@@ -1414,7 +1588,7 @@ func (s *Service) runJob(job *recommendJob, snap config.Snapshot, req DailyStart
 					if matchCtx.Err() != nil || job.currentCount() >= target {
 						return
 					}
-					tr, _, ok := s.searchBestProviderMatch(matchCtx, snap, providers, cand)
+					tr, _, ok := s.searchPlayableProviderMatch(matchCtx, snap, providers, health, cand)
 					if !ok || matchCtx.Err() != nil {
 						continue
 					}
@@ -1470,7 +1644,12 @@ func (s *Service) runJob(job *recommendJob, snap config.Snapshot, req DailyStart
 			if job.currentCount() >= target || job.ctx.Err() != nil {
 				break
 			}
-			for _, ap := range providers {
+			orderedProviders := make([]activeProvider, len(providers))
+			copy(orderedProviders, providers)
+			sort.SliceStable(orderedProviders, func(i, j int) bool {
+				return !health.isDemoted(orderedProviders[i].engineName) && health.isDemoted(orderedProviders[j].engineName)
+			})
+			for _, ap := range orderedProviders {
 				if job.currentCount() >= target || job.ctx.Err() != nil {
 					break
 				}
@@ -1500,9 +1679,14 @@ func (s *Service) runJob(job *recommendJob, snap config.Snapshot, req DailyStart
 						break
 					}
 					nk := TrackNormKey(tr.Title, tr.Artist)
-					if nk == "" || prof.seenSet[nk] || emittedKeys[nk] {
+					if nk == "" || prof.seenSet[nk] || isKeyEmitted(nk) {
 						continue
 					}
+					resolved, _, ok := s.verifyPlayableTrack(job.ctx, snap, ap.prov, ap.engineName, health, tr)
+					if !ok || job.ctx.Err() != nil {
+						continue
+					}
+					tr = s.finalizeMatchedTrack(snap, tr, resolved)
 					dto, pErr := s.persistMatchedTrack(job.ctx, tr)
 					if pErr != nil {
 						continue

@@ -607,6 +607,14 @@ func (s *Service) detachFlight(fl *searchFlight, jobID string) {
 	}
 }
 
+// CacheResolved stores resolved playback media for (sid, revision) in the short-lived resolve cache.
+func (s *Service) CacheResolved(sid, revision string, media []model.ResolvedMedia) {
+	if s == nil {
+		return
+	}
+	s.putResolvedCache(sid, revision, media)
+}
+
 func (s *Service) putResolvedCache(sid, revision string, media []model.ResolvedMedia) {
 	if sid == "" || len(media) == 0 {
 		return

@@ -14,16 +14,19 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/agonie0v0/melokeep/internal/config"
 	"github.com/agonie0v0/melokeep/internal/download"
 	"github.com/agonie0v0/melokeep/internal/files"
 	"github.com/agonie0v0/melokeep/internal/media"
 	"github.com/agonie0v0/melokeep/internal/model"
 	"github.com/agonie0v0/melokeep/internal/provider"
+	"github.com/agonie0v0/melokeep/internal/recommend"
 	"github.com/agonie0v0/melokeep/internal/search"
 	"github.com/agonie0v0/melokeep/internal/store"
 	"github.com/agonie0v0/melokeep/internal/transport"
@@ -254,37 +257,125 @@ func (s *Server) localTrackDTOFromAsset(asset store.AssetRecord) model.TrackDTO 
 	}
 }
 
-func (s *Server) resolveMediaCached(ctx context.Context, sid string, tr model.ProviderTrack, refresh bool, allowExternalWrite bool) ([]model.ResolvedMedia, error) {
+func hasDownloadOnlyMedia(resolved []model.ResolvedMedia) bool {
+	return len(resolved) > 0 && strings.EqualFold(strings.TrimSpace(resolved[0].Variant.Protocol), "download_only")
+}
+
+func copyResolvedCacheEntry(entry resolvedCacheEntry) resolvedCacheEntry {
+	out := entry
+	if len(entry.Media) > 0 {
+		out.Media = make([]model.ResolvedMedia, len(entry.Media))
+		copy(out.Media, entry.Media)
+	}
+	if entry.FallbackTrack != nil {
+		trCopy := *entry.FallbackTrack
+		if len(entry.FallbackTrack.Variants) > 0 {
+			trCopy.Variants = make([]model.MediaVariant, len(entry.FallbackTrack.Variants))
+			copy(trCopy.Variants, entry.FallbackTrack.Variants)
+		}
+		out.FallbackTrack = &trCopy
+	}
+	return out
+}
+
+func (s *Server) getResolveCacheEntry(cacheKey string) (resolvedCacheEntry, bool) {
+	s.resolveMu.Lock()
+	entry, ok := s.resolveCache[cacheKey]
+	if ok && time.Now().Before(entry.ExpiresAt) {
+		copied := copyResolvedCacheEntry(entry)
+		s.resolveMu.Unlock()
+		if copied.LocalAbsPath != "" {
+			if info, err := os.Stat(copied.LocalAbsPath); err != nil || info.IsDir() {
+				s.invalidateResolveCacheKey(cacheKey)
+				return resolvedCacheEntry{}, false
+			}
+		}
+		return copied, true
+	}
+	if ok {
+		delete(s.resolveCache, cacheKey)
+	}
+	s.resolveMu.Unlock()
+	return resolvedCacheEntry{}, false
+}
+
+func (s *Server) putResolveCacheEntry(cacheKey string, entry resolvedCacheEntry, ttl time.Duration) {
+	if ttl <= 0 {
+		ttl = resolveCacheTTL
+	}
+	copied := copyResolvedCacheEntry(entry)
+	copied.ExpiresAt = time.Now().Add(ttl)
+
+	s.resolveMu.Lock()
+	if s.resolveCache == nil {
+		s.resolveCache = make(map[string]resolvedCacheEntry)
+	}
+	if len(s.resolveCache) > 256 {
+		now := time.Now()
+		for k, v := range s.resolveCache {
+			if now.After(v.ExpiresAt) {
+				delete(s.resolveCache, k)
+			}
+		}
+	}
+	s.resolveCache[cacheKey] = copied
+	s.resolveMu.Unlock()
+}
+
+func (s *Server) invalidateResolveCacheKey(cacheKey string) {
+	s.resolveMu.Lock()
+	delete(s.resolveCache, cacheKey)
+	s.resolveMu.Unlock()
+}
+
+func (s *Server) sourceDisplayLabel(sourceOrEngine string) string {
+	target := strings.TrimSpace(sourceOrEngine)
+	if target == "" {
+		return ""
+	}
+	canon := config.CanonicalEngineName(target)
+	if s.deps.Providers != nil {
+		for _, avail := range s.deps.Providers.AvailableSources() {
+			if strings.EqualFold(avail.ID, target) ||
+				strings.EqualFold(avail.EngineName, target) ||
+				(canon != "" && (strings.EqualFold(avail.EngineName, canon) || strings.EqualFold(avail.ID, canon))) {
+				if lbl := strings.TrimSpace(avail.Label); lbl != "" {
+					return lbl
+				}
+			}
+		}
+	}
+	if pub := config.PublicSourceID(target); pub != "" {
+		return pub
+	}
+	return target
+}
+
+func (s *Server) resolveMediaCachedEntry(ctx context.Context, sid string, tr model.ProviderTrack, refresh bool, allowExternalWrite bool) (resolvedCacheEntry, error) {
 	snap := s.currentSnapshot()
 	cacheKey := sid + "|" + snap.Revision
 	if !refresh {
-		s.resolveMu.Lock()
-		entry, ok := s.resolveCache[cacheKey]
-		if ok && time.Now().Before(entry.ExpiresAt) {
-			out := make([]model.ResolvedMedia, len(entry.Media))
-			copy(out, entry.Media)
-			s.resolveMu.Unlock()
-			return out, nil
+		if cached, ok := s.getResolveCacheEntry(cacheKey); ok {
+			return cached, nil
 		}
-		if ok {
-			delete(s.resolveCache, cacheKey)
-		}
-		s.resolveMu.Unlock()
 		if s.deps.Search != nil {
-			if cached, ok := s.deps.Search.CachedResolved(sid, snap.Revision); ok && len(cached) > 0 {
-				return cached, nil
+			if cached, ok := s.deps.Search.CachedResolved(sid, snap.Revision); ok && recommend.HasValidHTTPMedia(cached) {
+				return resolvedCacheEntry{
+					Media:           cached,
+					EffectiveSource: firstNonEmpty(tr.RootSource, tr.Source),
+				}, nil
 			}
 		}
 	}
 	if s.deps.Providers == nil {
-		return nil, model.NewError(model.ErrUnavailable, http.StatusServiceUnavailable, "音源注册表未初始化")
+		return resolvedCacheEntry{}, model.NewError(model.ErrUnavailable, http.StatusServiceUnavailable, "音源注册表未初始化")
 	}
 	prov, ok := s.deps.Providers.Get(tr.RootSource)
 	if !ok {
 		prov, ok = s.deps.Providers.Get(tr.Source)
 	}
 	if !ok {
-		return nil, model.NewError(model.ErrUnavailable, http.StatusBadRequest, "不支持的音源: "+tr.Source)
+		return resolvedCacheEntry{}, model.NewError(model.ErrUnavailable, http.StatusBadRequest, "不支持的音源: "+tr.Source)
 	}
 	var logFn provider.LogFunc
 	if s.deps.Logs != nil {
@@ -302,7 +393,11 @@ func (s *Server) resolveMediaCached(ctx context.Context, sid string, tr model.Pr
 		if s.deps.Logs != nil {
 			s.deps.Logs.Push("warning", fmt.Sprintf("解析曲目失败：《%s》(%s): %v", tr.Title, tr.Source, err), "playback", tr.PublicID)
 		}
-		return nil, err
+		return resolvedCacheEntry{}, err
+	}
+	entry := resolvedCacheEntry{
+		Media:           resolved,
+		EffectiveSource: firstNonEmpty(tr.RootSource, prov.EngineName(), tr.Source),
 	}
 	hasPlayableURL := false
 	for _, rm := range resolved {
@@ -312,24 +407,343 @@ func (s *Server) resolveMediaCached(ctx context.Context, sid string, tr model.Pr
 		}
 	}
 	if hasPlayableURL {
-		s.resolveMu.Lock()
-		if len(s.resolveCache) > 256 {
-			now := time.Now()
-			for k, v := range s.resolveCache {
-				if now.After(v.ExpiresAt) {
-					delete(s.resolveCache, k)
-				}
-			}
-		}
-		copied := make([]model.ResolvedMedia, len(resolved))
-		copy(copied, resolved)
-		s.resolveCache[cacheKey] = resolvedCacheEntry{
-			Media:     copied,
-			ExpiresAt: time.Now().Add(resolveCacheTTL),
-		}
-		s.resolveMu.Unlock()
+		s.putResolveCacheEntry(cacheKey, entry, resolveCacheTTL)
 	}
-	return resolved, nil
+	return copyResolvedCacheEntry(entry), nil
+}
+
+func (s *Server) resolveMediaCached(ctx context.Context, sid string, tr model.ProviderTrack, refresh bool, allowExternalWrite bool) ([]model.ResolvedMedia, error) {
+	entry, err := s.resolveMediaCachedEntry(ctx, sid, tr, refresh, allowExternalWrite)
+	if err != nil {
+		return nil, err
+	}
+	return entry.Media, nil
+}
+
+func (s *Server) verifyLocalAssetPath(ctx context.Context, itemPath string) (string, string, bool) {
+	if s.deps.Files != nil {
+		vp, asset, err := s.resolveLibraryTarget(ctx, itemPath, true)
+		if err != nil {
+			return "", "", false
+		}
+		assetID := ""
+		if asset != nil {
+			assetID = asset.ID
+		}
+		return vp.AbsPath, assetID, true
+	}
+	if s.deps.Store == nil || !strings.HasPrefix(itemPath, "asset:") {
+		return "", "", false
+	}
+	assetID := strings.TrimPrefix(itemPath, "asset:")
+	asset, ok, err := s.deps.Store.GetAsset(ctx, assetID)
+	if err != nil || !ok || asset.Status == "deleted" {
+		return "", "", false
+	}
+	rootRec, rOK, rErr := s.deps.Store.GetRoot(ctx, asset.RootID)
+	if rErr != nil || !rOK {
+		return "", "", false
+	}
+	cand := filepath.Join(rootRec.CanonicalPath, filepath.FromSlash(asset.RelPath))
+	info, statErr := os.Stat(cand)
+	if statErr != nil || info.IsDir() {
+		return "", "", false
+	}
+	return cand, asset.ID, true
+}
+
+func (s *Server) tryLocalLibraryFallback(ctx context.Context, sid string, tr model.ProviderTrack, cacheKey string) (resolvedCacheEntry, bool) {
+	if s.deps.Store == nil {
+		return resolvedCacheEntry{}, false
+	}
+	wantKey := recommend.TrackNormKey(tr.Title, tr.Artist)
+	if wantKey == "" {
+		return resolvedCacheEntry{}, false
+	}
+	queries := []string{strings.TrimSpace(tr.Title)}
+	if normTitle := recommend.NormalizeText(tr.Title); normTitle != "" && !strings.EqualFold(normTitle, queries[0]) {
+		queries = append(queries, normTitle)
+	}
+	seenAssets := make(map[string]bool)
+	for _, q := range queries {
+		if q == "" || ctx.Err() != nil {
+			continue
+		}
+		page, qErr := s.deps.Store.QueryLibraryFiles(ctx, store.LibraryFilesQuery{
+			Query: q,
+			Limit: 500,
+		})
+		if qErr != nil {
+			continue
+		}
+		for _, item := range page.Items {
+			if ctx.Err() != nil {
+				return resolvedCacheEntry{}, false
+			}
+			assetID := strings.TrimPrefix(item.Path, "asset:")
+			if assetID == "" || seenAssets[assetID] {
+				continue
+			}
+			seenAssets[assetID] = true
+			var gotTitle, gotArtist string
+			if item.Track != nil {
+				gotTitle = item.Track.Title
+				gotArtist = item.Track.Artist
+			}
+			if strings.TrimSpace(gotTitle) == "" {
+				gotTitle = strings.TrimSuffix(item.Name, filepath.Ext(item.Name))
+			}
+			if recommend.TrackNormKey(gotTitle, gotArtist) != wantKey {
+				continue
+			}
+			absPath, resolvedAssetID, ok := s.verifyLocalAssetPath(ctx, item.Path)
+			if !ok {
+				continue
+			}
+			entry := resolvedCacheEntry{
+				EffectiveSource: "local",
+				FallbackSource:  "local",
+				FallbackLabel:   "本地曲库",
+				LocalAssetID:    resolvedAssetID,
+				LocalAbsPath:    absPath,
+			}
+			s.putResolveCacheEntry(cacheKey, entry, fallbackResolveCacheTTL)
+			if s.deps.Logs != nil {
+				oldSrc := firstNonEmpty(tr.Source, tr.RootSource)
+				s.deps.Logs.Push("info", fmt.Sprintf("自动兜底切换音源：《%s》 %s -> local", tr.Title, oldSrc), "playback", sid)
+			}
+			return copyResolvedCacheEntry(entry), true
+		}
+	}
+	return resolvedCacheEntry{}, false
+}
+
+func (s *Server) commitCrossSourceFallback(cacheKey, sid string, origTr, fbTrack model.ProviderTrack, playable []model.ResolvedMedia) resolvedCacheEntry {
+	fbTrack.PublicID = sid
+	fbTrack.RootSource = firstNonEmpty(fbTrack.RootSource, fbTrack.Source)
+	fbSource := firstNonEmpty(fbTrack.Source, config.PublicSourceID(fbTrack.RootSource), fbTrack.RootSource)
+	fbTrack.Source = fbSource
+	fbTrack.SizeLabel = nil
+	model.ApplyResolvedMedia(&fbTrack, playable)
+	fbLabel := s.sourceDisplayLabel(firstNonEmpty(fbSource, fbTrack.RootSource))
+	entry := resolvedCacheEntry{
+		Media:           playable,
+		EffectiveSource: fbTrack.RootSource,
+		FallbackSource:  fbSource,
+		FallbackLabel:   fbLabel,
+		FallbackTrack:   &fbTrack,
+	}
+	s.putResolveCacheEntry(cacheKey, entry, fallbackResolveCacheTTL)
+	if s.deps.Logs != nil {
+		oldSrc := firstNonEmpty(origTr.Source, origTr.RootSource)
+		s.deps.Logs.Push("info", fmt.Sprintf("自动兜底切换音源：《%s》 %s -> %s", origTr.Title, oldSrc, fbSource), "playback", sid)
+	}
+	return copyResolvedCacheEntry(entry)
+}
+
+func (s *Server) tryCrossSourceFallback(ctx context.Context, snap config.Snapshot, sid string, tr model.ProviderTrack, cacheKey string, refresh bool, allowExternalWrite bool) (resolvedCacheEntry, bool) {
+	if s.deps.Providers == nil || len(snap.Runtime.Sources) == 0 || ctx.Err() != nil {
+		return resolvedCacheEntry{}, false
+	}
+	origEng := config.CanonicalEngineName(firstNonEmpty(tr.RootSource, tr.Source))
+	origPub := config.CanonicalEngineName(tr.Source)
+	type fallbackProvider struct {
+		publicID   string
+		engineName string
+		prov       model.Provider
+	}
+	seenEng := make(map[string]bool)
+	var providers []fallbackProvider
+	for _, raw := range snap.Runtime.Sources {
+		eng := config.CanonicalEngineName(raw)
+		p, ok := s.deps.Providers.Get(eng)
+		if !ok {
+			p, ok = s.deps.Providers.Get(strings.TrimSpace(raw))
+		}
+		if !ok || p == nil || !p.Capabilities().Search {
+			continue
+		}
+		canonEng := firstNonEmpty(p.EngineName(), p.ID())
+		if strings.EqualFold(canonEng, origEng) ||
+			strings.EqualFold(canonEng, origPub) ||
+			strings.EqualFold(p.ID(), tr.Source) ||
+			strings.EqualFold(p.ID(), tr.RootSource) {
+			continue
+		}
+		if seenEng[canonEng] {
+			continue
+		}
+		seenEng[canonEng] = true
+		pub := config.PublicSourceID(p.ID())
+		if pub == "" {
+			pub = config.PublicSourceID(canonEng)
+		}
+		if pub == "" {
+			pub = p.ID()
+		}
+		providers = append(providers, fallbackProvider{
+			publicID:   pub,
+			engineName: canonEng,
+			prov:       p,
+		})
+	}
+	if len(providers) == 0 {
+		return resolvedCacheEntry{}, false
+	}
+
+	keyword := strings.TrimSpace(tr.Title + " " + tr.Artist)
+	if keyword == "" {
+		return resolvedCacheEntry{}, false
+	}
+	searchCtx, searchCancel := context.WithTimeout(ctx, 6*time.Second)
+	var logFn provider.LogFunc
+	if s.deps.Logs != nil {
+		logFn = s.deps.Logs.Push
+	}
+	type scoredCand struct {
+		tr         model.ProviderTrack
+		score      int
+		prov       model.Provider
+		engineName string
+	}
+	perProv := make([][]scoredCand, len(providers))
+	var wg sync.WaitGroup
+	for idx, fp := range providers {
+		wg.Add(1)
+		go func(slot int, src fallbackProvider) {
+			defer wg.Done()
+			reqCtx := provider.WithRequestContext(searchCtx, provider.RequestContext{
+				Config:  snap,
+				TaskID:  sid,
+				LogFunc: logFn,
+			})
+			var localMu sync.Mutex
+			var local []scoredCand
+			_, _ = src.prov.Search(reqCtx, model.SearchOptions{
+				Keyword: keyword,
+				Limit:   5,
+			}, func(cand model.ProviderTrack) error {
+				if searchCtx.Err() != nil {
+					return searchCtx.Err()
+				}
+				cand.Source = src.publicID
+				if cand.RootSource == "" {
+					cand.RootSource = src.engineName
+				}
+				if score, ok := recommend.ScoreCandidateMatch(tr.Title, tr.Artist, cand); ok && score >= 70 {
+					localMu.Lock()
+					local = append(local, scoredCand{
+						tr:         cand,
+						score:      score,
+						prov:       src.prov,
+						engineName: src.engineName,
+					})
+					localMu.Unlock()
+				}
+				return nil
+			})
+			perProv[slot] = local
+		}(idx, fp)
+	}
+	wg.Wait()
+	searchCancel()
+
+	var candidates []scoredCand
+	for _, list := range perProv {
+		candidates = append(candidates, list...)
+	}
+	if len(candidates) == 0 {
+		return resolvedCacheEntry{}, false
+	}
+	sort.SliceStable(candidates, func(i, j int) bool {
+		if candidates[i].score != candidates[j].score {
+			return candidates[i].score > candidates[j].score
+		}
+		return recommend.HasFullPlayableVariant(candidates[i].tr) && !recommend.HasFullPlayableVariant(candidates[j].tr)
+	})
+
+	type resolvedFallbackCand struct {
+		cand     scoredCand
+		playable []model.ResolvedMedia
+	}
+	var previewBackup *resolvedFallbackCand
+	probeLimit := len(candidates)
+	if probeLimit > 6 {
+		probeLimit = 6
+	}
+	for i := 0; i < probeLimit; i++ {
+		if ctx.Err() != nil {
+			return resolvedCacheEntry{}, false
+		}
+		c := candidates[i]
+		probeCtx, probeCancel := context.WithTimeout(ctx, 4*time.Second)
+		rc := provider.RequestContext{
+			Config:             snap,
+			NoCache:            refresh,
+			TaskID:             sid,
+			LogFunc:            logFn,
+			AllowExternalWrite: allowExternalWrite,
+		}
+		rawResolved, rErr := c.prov.Resolve(provider.WithRequestContext(probeCtx, rc), c.tr, model.QualityPolicy{AllowPreview: true})
+		probeCancel()
+		if rErr != nil {
+			continue
+		}
+		playable := recommend.FilterPlayableHTTPMedia(rawResolved)
+		if len(playable) == 0 {
+			continue
+		}
+		if !recommend.IsPreviewResolvedMedia(playable[0]) {
+			return s.commitCrossSourceFallback(cacheKey, sid, tr, c.tr, playable), true
+		}
+		if previewBackup == nil {
+			previewBackup = &resolvedFallbackCand{cand: c, playable: playable}
+		}
+	}
+	if previewBackup != nil && ctx.Err() == nil {
+		return s.commitCrossSourceFallback(cacheKey, sid, tr, previewBackup.cand.tr, previewBackup.playable), true
+	}
+	return resolvedCacheEntry{}, false
+}
+
+func isFallbackEligibleTrack(tr model.ProviderTrack) bool {
+	return strings.TrimSpace(tr.Title) != "" &&
+		!strings.EqualFold(strings.TrimSpace(tr.Source), "local") &&
+		!strings.EqualFold(strings.TrimSpace(tr.Source), "navidrome") &&
+		!strings.EqualFold(strings.TrimSpace(tr.RootSource), "local") &&
+		!strings.EqualFold(strings.TrimSpace(tr.RootSource), "navidrome")
+}
+
+func (s *Server) resolveFallbackOnly(ctx context.Context, sid string, tr model.ProviderTrack, snap config.Snapshot, refresh bool, allowExternalWrite bool) (resolvedCacheEntry, bool) {
+	if !isFallbackEligibleTrack(tr) {
+		return resolvedCacheEntry{}, false
+	}
+	cacheKey := sid + "|" + snap.Revision
+	if localEntry, ok := s.tryLocalLibraryFallback(ctx, sid, tr, cacheKey); ok {
+		return localEntry, true
+	}
+	if fbEntry, ok := s.tryCrossSourceFallback(ctx, snap, sid, tr, cacheKey, refresh, allowExternalWrite); ok {
+		return fbEntry, true
+	}
+	return resolvedCacheEntry{}, false
+}
+
+func (s *Server) resolveMediaWithFallback(ctx context.Context, sid string, tr model.ProviderTrack, refresh bool, allowExternalWrite bool) (resolvedCacheEntry, error) {
+	snap := s.currentSnapshot()
+	entry, err := s.resolveMediaCachedEntry(ctx, sid, tr, refresh, allowExternalWrite)
+	if err == nil && (entry.LocalAbsPath != "" || recommend.HasValidHTTPMedia(entry.Media)) {
+		return entry, nil
+	}
+	if fbEntry, ok := s.resolveFallbackOnly(ctx, sid, tr, snap, refresh, allowExternalWrite); ok {
+		return fbEntry, nil
+	}
+	if err != nil {
+		return resolvedCacheEntry{}, err
+	}
+	if hasDownloadOnlyMedia(entry.Media) || !isFallbackEligibleTrack(tr) {
+		return entry, nil
+	}
+	return resolvedCacheEntry{}, model.NewError(model.ErrUnavailable, http.StatusBadGateway, "原音源不可用，且未找到可用的替补音源")
 }
 
 func (s *Server) buildResolvedTrackDTO(ctx context.Context, sid string, refresh bool, allowExternalWrite bool) (model.TrackDTO, error) {
@@ -377,12 +791,65 @@ func (s *Server) buildResolvedTrackDTO(ctx context.Context, sid string, refresh 
 		}
 	}
 
-	resolved, err := s.resolveMediaCached(ctx, sid, tr, refresh, allowExternalWrite)
+	var entry resolvedCacheEntry
+	if !refresh {
+		entry, err = s.resolveMediaWithFallback(ctx, sid, tr, false, allowExternalWrite)
+	} else {
+		entry, err = s.resolveMediaCachedEntry(ctx, sid, tr, true, allowExternalWrite)
+	}
 	if err != nil {
 		return model.TrackDTO{}, err
 	}
+	if entry.LocalAbsPath != "" {
+		ext := strings.TrimPrefix(strings.ToLower(filepath.Ext(entry.LocalAbsPath)), ".")
+		audioURL := "/api/stream/" + url.PathEscape(sid)
+		detail := "原音源不可用，已自动切换至本地曲库播放"
+		outTr := tr
+		outTr.PublicID = sid
+		outTr.Source = "local"
+		outTr.RootSource = "local"
+		outTr.Variants = nil
+		outTr.SizeLabel = nil
+		if info, statErr := os.Stat(entry.LocalAbsPath); statErr == nil && !info.IsDir() {
+			sz := info.Size()
+			outTr.SizeBytes = &sz
+		}
+		dto := model.TrackDTOFromDomain(outTr, model.PlaybackDTO{
+			State:       "ready",
+			URL:         &audioURL,
+			Codec:       &ext,
+			Detail:      &detail,
+			PreviewOnly: false,
+		})
+		dto.ID = sid
+		if s.deps.Store != nil {
+			_ = s.storeTrackDTO(ctx, dto)
+		}
+		return dto, nil
+	}
+	if entry.FallbackSource != "" {
+		outTr := tr
+		outTr.PublicID = sid
+		outTr.Source = entry.FallbackSource
+		outTr.RootSource = entry.EffectiveSource
+		outTr.SizeLabel = nil
+		if entry.FallbackTrack != nil && outTr.Cover == nil && entry.FallbackTrack.Cover != nil {
+			outTr.Cover = entry.FallbackTrack.Cover
+		}
+		model.ApplyResolvedMedia(&outTr, entry.Media)
+		playback := model.PlaybackDTOFromResolvedTrack(outTr, "")
+		detail := "原音源不可用，已自动切换至 " + firstNonEmpty(entry.FallbackLabel, entry.FallbackSource)
+		playback.Detail = &detail
+		dto := model.TrackDTOFromDomain(outTr, playback)
+		dto.ID = sid
+		if s.deps.Store != nil {
+			_ = s.storeTrackDTO(ctx, dto)
+		}
+		return dto, nil
+	}
+
 	tr.PublicID = sid
-	model.ApplyResolvedMedia(&tr, resolved)
+	model.ApplyResolvedMedia(&tr, entry.Media)
 	playback := model.PlaybackDTOFromResolvedTrack(tr, "")
 	dto := model.TrackDTOFromDomain(tr, playback)
 	if s.deps.Store != nil {
@@ -1006,12 +1473,29 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 	origRange := r.Header.Get("Range")
 	ifRange := r.Header.Get("If-Range")
 	for attempt := 0; attempt < 2; attempt++ {
-		refresh := attempt > 0
-		resolved, rErr := s.resolveMediaCached(r.Context(), sid, tr, refresh, !actorFromRequest(r).ReadOnlyAI)
+		var entry resolvedCacheEntry
+		var rErr error
+		if attempt == 0 {
+			entry, rErr = s.resolveMediaWithFallback(r.Context(), sid, tr, false, !actorFromRequest(r).ReadOnlyAI)
+		} else {
+			s.invalidateResolveCacheKey(sid + "|" + snap.Revision)
+			entry, rErr = s.resolveMediaCachedEntry(r.Context(), sid, tr, true, !actorFromRequest(r).ReadOnlyAI)
+			if rErr != nil || (entry.LocalAbsPath == "" && !recommend.HasValidHTTPMedia(entry.Media)) {
+				if fbEntry, ok := s.resolveFallbackOnly(r.Context(), sid, tr, snap, true, !actorFromRequest(r).ReadOnlyAI); ok {
+					entry = fbEntry
+					rErr = nil
+				}
+			}
+		}
 		if rErr != nil {
 			writeDomainError(w, rErr)
 			return
 		}
+		if entry.LocalAbsPath != "" {
+			s.serveLocalPath(w, r, entry.LocalAbsPath, entry.LocalAssetID, "inline")
+			return
+		}
+		resolved := entry.Media
 		var target *model.ResolvedMedia
 		for i := range resolved {
 			if strings.HasPrefix(resolved[i].URL, "http://") || strings.HasPrefix(resolved[i].URL, "https://") {
@@ -1032,7 +1516,7 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 		}
 
 		rc := provider.RequestContext{Config: snap}
-		proxyURL, _, account := provider.SourceRequestOptions(rc, firstNonEmpty(tr.RootSource, tr.Source))
+		proxyURL, _, account := provider.SourceRequestOptions(rc, firstNonEmpty(entry.EffectiveSource, tr.RootSource, tr.Source))
 		trOpts := transport.RequestOptions{
 			Domain:         transport.DomainPublicMedia,
 			ConfigRevision: snap.Revision,
