@@ -28,11 +28,14 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -42,22 +45,27 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.SliderState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -73,6 +81,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -2188,154 +2197,156 @@ internal fun SettingsLyricsSettingsPanel(
 		runCatching { context.startActivity(intent) }
 	}
 
-	LazyColumn(
-		modifier = modifier.background(MaterialTheme.colorScheme.background),
-		contentPadding = PaddingValues(
-			start = 16.dp,
-			end = 16.dp,
-			top = 8.dp,
-			bottom = panelBottomPadding(nestedInSheet)
-		),
-		verticalArrangement = Arrangement.spacedBy(18.dp)
-	) {
-		// 1. 顶部置顶：桌面悬浮歌词
-		item(key = "lyrics-desktop") {
-			DesktopLyricsSettingsCard(
-				preferenceManager = preferenceManager,
-				hasOverlayPermission = hasOverlayPermission,
-				onToggleEnabled = { enabled ->
-					if (!enabled) {
-						pendingEnableDesktopLyrics = false
-						preferenceManager.desktopLyricsEnabled = false
-					} else if (Settings.canDrawOverlays(context)) {
-						hasOverlayPermission = true
-						pendingEnableDesktopLyrics = false
-						preferenceManager.desktopLyricsEnabled = true
-					} else {
-						pendingEnableStatusBarLyrics = false
-						pendingEnableDesktopLyrics = true
-						openOverlayPermissionSettings()
+	CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 0.dp) {
+		LazyColumn(
+			modifier = modifier.background(MaterialTheme.colorScheme.background),
+			contentPadding = PaddingValues(
+				start = 16.dp,
+				end = 16.dp,
+				top = 8.dp,
+				bottom = panelBottomPadding(nestedInSheet)
+			),
+			verticalArrangement = Arrangement.spacedBy(14.dp)
+		) {
+			// 1. 顶部置顶：桌面悬浮歌词
+			item(key = "lyrics-desktop") {
+				DesktopLyricsSettingsCard(
+					preferenceManager = preferenceManager,
+					hasOverlayPermission = hasOverlayPermission,
+					onToggleEnabled = { enabled ->
+						if (!enabled) {
+							pendingEnableDesktopLyrics = false
+							preferenceManager.desktopLyricsEnabled = false
+						} else if (Settings.canDrawOverlays(context)) {
+							hasOverlayPermission = true
+							pendingEnableDesktopLyrics = false
+							preferenceManager.desktopLyricsEnabled = true
+						} else {
+							pendingEnableStatusBarLyrics = false
+							pendingEnableDesktopLyrics = true
+							openOverlayPermissionSettings()
+						}
 					}
-				}
-			)
-		}
+				)
+			}
 
-		// 2. 状态栏歌词
-		item(key = "lyrics-statusbar") {
-			StatusBarLyricsSettingsCard(
-				preferenceManager = preferenceManager,
-				hasOverlayPermission = hasOverlayPermission,
-				hasHyperOsConflict = hasHyperOsConflict,
-				onToggleEnabled = { enabled ->
-					if (!enabled) {
-						pendingEnableStatusBarLyrics = false
-						preferenceManager.statusBarLyricsEnabled = false
-					} else if (preferenceManager.statusBarLyricsMode == StatusBarLyricsMode.Overlay) {
+			// 2. 状态栏歌词
+			item(key = "lyrics-statusbar") {
+				StatusBarLyricsSettingsCard(
+					preferenceManager = preferenceManager,
+					hasOverlayPermission = hasOverlayPermission,
+					hasHyperOsConflict = hasHyperOsConflict,
+					onToggleEnabled = { enabled ->
+						if (!enabled) {
+							pendingEnableStatusBarLyrics = false
+							preferenceManager.statusBarLyricsEnabled = false
+						} else if (preferenceManager.statusBarLyricsMode == StatusBarLyricsMode.Overlay) {
+							if (Settings.canDrawOverlays(context)) {
+								hasOverlayPermission = true
+								pendingEnableStatusBarLyrics = false
+								preferenceManager.statusBarLyricsEnabled = true
+								preferenceManager.triggerStatusBarLyricsPreview()
+							} else {
+								pendingEnableDesktopLyrics = false
+								pendingEnableStatusBarLyrics = true
+								openOverlayPermissionSettings()
+							}
+						} else {
+							pendingEnableStatusBarLyrics = false
+							preferenceManager.statusBarLyricsEnabled = true
+						}
+					},
+					onSwitchToOverlay = {
+						preferenceManager.statusBarLyricsMode = StatusBarLyricsMode.Overlay
 						if (Settings.canDrawOverlays(context)) {
 							hasOverlayPermission = true
 							pendingEnableStatusBarLyrics = false
-							preferenceManager.statusBarLyricsEnabled = true
 							preferenceManager.triggerStatusBarLyricsPreview()
-						} else {
-							pendingEnableDesktopLyrics = false
-							pendingEnableStatusBarLyrics = true
-							openOverlayPermissionSettings()
 						}
-					} else {
+					},
+					onSwitchToFlyme = {
 						pendingEnableStatusBarLyrics = false
-						preferenceManager.statusBarLyricsEnabled = true
+						preferenceManager.statusBarLyricsMode = StatusBarLyricsMode.Flyme
+					},
+					onRequestOverlayPermission = {
+						pendingEnableDesktopLyrics = false
+						pendingEnableStatusBarLyrics = true
+						openOverlayPermissionSettings()
 					}
-				},
-				onSwitchToOverlay = {
-					preferenceManager.statusBarLyricsMode = StatusBarLyricsMode.Overlay
-					if (Settings.canDrawOverlays(context)) {
-						hasOverlayPermission = true
-						pendingEnableStatusBarLyrics = false
-						preferenceManager.triggerStatusBarLyricsPreview()
-					}
-				},
-				onSwitchToFlyme = {
-					pendingEnableStatusBarLyrics = false
-					preferenceManager.statusBarLyricsMode = StatusBarLyricsMode.Flyme
-				},
-				onRequestOverlayPermission = {
-					pendingEnableDesktopLyrics = false
-					pendingEnableStatusBarLyrics = true
-					openOverlayPermissionSettings()
-				}
-			)
-		}
+				)
+			}
 
-		// 3. 播放页歌词样式（含行间距）
-		item(key = "lyrics-player-style") {
-			Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-				MeloSectionLabel(title = "播放页歌词样式")
-				MeloGroupedCard {
-					LyricsStyleCustomizationControls(
-						preferenceManager = preferenceManager,
-						showResetButton = true,
-						modifier = Modifier.padding(16.dp)
-					)
+			// 3. 播放页歌词样式（含行间距）
+			item(key = "lyrics-player-style") {
+				Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+					MeloSectionLabel(title = "播放页歌词样式")
+					MeloGroupedCard {
+						LyricsStyleCustomizationControls(
+							preferenceManager = preferenceManager,
+							showResetButton = true,
+							modifier = Modifier.padding(16.dp)
+						)
+					}
 				}
 			}
-		}
 
-		// 4. 时间轴偏移
-		item(key = "lyrics-timeline-offset") {
-			Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-				MeloSectionLabel(title = "时间轴偏移")
-				MeloGroupedCard {
-					SettingsLyricsOffsetControl(
-						title = "播放页歌词偏移",
-						offsetMs = preferenceManager.playerLyricsOffsetMs,
-						onOffsetChange = { preferenceManager.playerLyricsOffsetMs = it },
-						showSteppers = true,
-						modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)
-					)
+			// 4. 时间轴偏移
+			item(key = "lyrics-timeline-offset") {
+				Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+					MeloSectionLabel(title = "时间轴偏移")
+					MeloGroupedCard {
+						SettingsLyricsOffsetControl(
+							title = "播放页歌词偏移",
+							offsetMs = preferenceManager.playerLyricsOffsetMs,
+							onOffsetChange = { preferenceManager.playerLyricsOffsetMs = it },
+							showSteppers = true,
+							modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)
+						)
+					}
 				}
 			}
-		}
 
-		// 5. 其它歌词开关
-		item(key = "lyrics-display-toggles") {
-			Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-				MeloSectionLabel(title = "歌词显示与行为")
-				MeloGroupedCard {
-					SettingsToggleRow(
-						title = "歌词自动滚动",
-						checked = preferenceManager.lyricsAutoscroll,
-						onCheckedChange = { preferenceManager.lyricsAutoscroll = it }
-					)
-					MeloHairlineDivider(startIndent = 16.dp)
-					SettingsToggleRow(
-						title = "逐字高亮",
-						checked = preferenceManager.lyricsBeatByBeat,
-						onCheckedChange = { preferenceManager.lyricsBeatByBeat = it }
-					)
-					MeloHairlineDivider(startIndent = 16.dp)
-					SettingsToggleRow(
-						title = "模拟逐字节奏",
-						checked = preferenceManager.lyricsFakeBeatByBeat,
-						onCheckedChange = { preferenceManager.lyricsFakeBeatByBeat = it }
-					)
-					MeloHairlineDivider(startIndent = 16.dp)
-					SettingsToggleRow(
-						title = "屏幕常亮",
-						checked = preferenceManager.lyricsKeepAlive,
-						onCheckedChange = { preferenceManager.lyricsKeepAlive = it }
-					)
-					MeloHairlineDivider(startIndent = 16.dp)
-					SettingsToggleRow(
-						title = "背景柔焦",
-						checked = preferenceManager.lyricsBlur,
-						onCheckedChange = { preferenceManager.lyricsBlur = it }
-					)
-					MeloHairlineDivider(startIndent = 16.dp)
-					SettingsToggleRow(
-						title = "未激活行增亮",
-						checked = preferenceManager.lyricsBrightInactive,
-						onCheckedChange = { preferenceManager.lyricsBrightInactive = it }
-					)
+			// 5. 其它歌词开关
+			item(key = "lyrics-display-toggles") {
+				Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+					MeloSectionLabel(title = "歌词显示与行为")
+					MeloGroupedCard {
+						SettingsToggleRow(
+							title = "歌词自动滚动",
+							checked = preferenceManager.lyricsAutoscroll,
+							onCheckedChange = { preferenceManager.lyricsAutoscroll = it }
+						)
+						MeloHairlineDivider(startIndent = 16.dp)
+						SettingsToggleRow(
+							title = "逐字高亮",
+							checked = preferenceManager.lyricsBeatByBeat,
+							onCheckedChange = { preferenceManager.lyricsBeatByBeat = it }
+						)
+						MeloHairlineDivider(startIndent = 16.dp)
+						SettingsToggleRow(
+							title = "模拟逐字节奏",
+							checked = preferenceManager.lyricsFakeBeatByBeat,
+							onCheckedChange = { preferenceManager.lyricsFakeBeatByBeat = it }
+						)
+						MeloHairlineDivider(startIndent = 16.dp)
+						SettingsToggleRow(
+							title = "屏幕常亮",
+							checked = preferenceManager.lyricsKeepAlive,
+							onCheckedChange = { preferenceManager.lyricsKeepAlive = it }
+						)
+						MeloHairlineDivider(startIndent = 16.dp)
+						SettingsToggleRow(
+							title = "背景柔焦",
+							checked = preferenceManager.lyricsBlur,
+							onCheckedChange = { preferenceManager.lyricsBlur = it }
+						)
+						MeloHairlineDivider(startIndent = 16.dp)
+						SettingsToggleRow(
+							title = "未激活行增亮",
+							checked = preferenceManager.lyricsBrightInactive,
+							onCheckedChange = { preferenceManager.lyricsBrightInactive = it }
+						)
+					}
 				}
 			}
 		}
@@ -2385,43 +2396,35 @@ private fun DesktopLyricsSettingsCard(
 					Column(
 						modifier = Modifier
 							.fillMaxWidth()
-							.padding(horizontal = 16.dp, vertical = 14.dp),
-						verticalArrangement = Arrangement.spacedBy(12.dp)
+							.padding(horizontal = 14.dp, vertical = 10.dp),
+						verticalArrangement = Arrangement.spacedBy(8.dp)
 					) {
-						Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-							SettingsSliderHeader(
-								title = "悬浮歌词字号",
-								valueText = "${fontSizeSp.toInt()} sp"
-							)
-							Slider(
-								value = fontSizeSp,
-								onValueChange = {
-									preferenceManager.desktopLyricsFontSizeSp = it.coerceIn(12f, 32f)
-								},
-								valueRange = 12f..32f
-							)
-						}
+						CompactLabeledSliderRow(
+							title = "悬浮歌词字号",
+							valueText = "${fontSizeSp.toInt()} sp",
+							value = fontSizeSp,
+							valueRange = 12f..32f,
+							onValueChange = {
+								preferenceManager.desktopLyricsFontSizeSp = it.coerceIn(12f, 32f)
+							}
+						)
 
 						val bgAlpha = preferenceManager.desktopLyricsBgAlpha.coerceIn(0f, 0.9f)
-						Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-							SettingsSliderHeader(
-								title = "悬浮窗背景不透明度",
-								valueText = "${(bgAlpha * 100f).toInt()}%"
-							)
-							Slider(
-								value = bgAlpha,
-								onValueChange = {
-									preferenceManager.desktopLyricsBgAlpha = it.coerceIn(0f, 0.9f)
-								},
-								valueRange = 0f..0.9f
-							)
-						}
+						CompactLabeledSliderRow(
+							title = "悬浮窗背景不透明度",
+							valueText = "${(bgAlpha * 100f).toInt()}%",
+							value = bgAlpha,
+							valueRange = 0f..0.9f,
+							onValueChange = {
+								preferenceManager.desktopLyricsBgAlpha = it.coerceIn(0f, 0.9f)
+							}
+						)
 
 						val currentColorHex = preferenceManager.desktopLyricsColorHex
 							.trim()
 							.uppercase()
 							.ifBlank { "#FFFFFF" }
-						Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+						Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
 							Text(
 								text = "悬浮歌词颜色",
 								style = MaterialTheme.typography.bodyMedium,
@@ -2436,7 +2439,9 @@ private fun DesktopLyricsSettingsCard(
 
 						OutlinedButton(
 							onClick = { preferenceManager.desktopLyricsYFraction = 0.15f },
-							shape = RoundedCornerShape(10.dp)
+							shape = RoundedCornerShape(10.dp),
+							contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+							modifier = Modifier.height(34.dp)
 						) {
 							Text("重置悬浮窗位置")
 						}
@@ -2485,35 +2490,28 @@ private fun StatusBarLyricsSettingsCard(
 				Column(modifier = Modifier.fillMaxWidth()) {
 					MeloHairlineDivider(startIndent = 16.dp)
 
-					// 1. 实现方式 + 权限/冲突提示
+					// 展开区：紧凑内边距 + 常驻实现方式 + 模式分区内容
 					Column(
 						modifier = Modifier
 							.fillMaxWidth()
-							.padding(horizontal = 16.dp, vertical = 14.dp),
+							.padding(horizontal = 14.dp, vertical = 10.dp),
 						verticalArrangement = Arrangement.spacedBy(10.dp)
 					) {
-						Text(
-							text = "实现方式",
-							style = MaterialTheme.typography.bodyMedium,
-							fontWeight = FontWeight.Medium
+						CompactInlineChoiceRow(
+							label = "实现方式",
+							options = listOf(
+								StatusBarLyricsMode.Overlay.name to "悬浮状态栏",
+								StatusBarLyricsMode.Flyme.name to "魅族协议"
+							),
+							selectedKey = mode.name,
+							onSelect = { selected ->
+								if (selected == StatusBarLyricsMode.Overlay.name) {
+									onSwitchToOverlay()
+								} else {
+									onSwitchToFlyme()
+								}
+							}
 						)
-						Row(
-							modifier = Modifier.fillMaxWidth(),
-							horizontalArrangement = Arrangement.spacedBy(8.dp)
-						) {
-							SettingsChoicePill(
-								label = "悬浮状态栏（推荐）",
-								selected = mode == StatusBarLyricsMode.Overlay,
-								onClick = onSwitchToOverlay,
-								modifier = Modifier.weight(1f)
-							)
-							SettingsChoicePill(
-								label = "魅族协议",
-								selected = mode == StatusBarLyricsMode.Flyme,
-								onClick = onSwitchToFlyme,
-								modifier = Modifier.weight(1f)
-							)
-						}
 
 						if (mode == StatusBarLyricsMode.Overlay && !hasOverlayPermission) {
 							Surface(
@@ -2528,8 +2526,8 @@ private fun StatusBarLyricsSettingsCard(
 								Column(
 									modifier = Modifier
 										.fillMaxWidth()
-										.padding(12.dp),
-									verticalArrangement = Arrangement.spacedBy(8.dp)
+										.padding(10.dp),
+									verticalArrangement = Arrangement.spacedBy(6.dp)
 								) {
 									Text(
 										text = "需先授权悬浮窗权限",
@@ -2544,7 +2542,9 @@ private fun StatusBarLyricsSettingsCard(
 									)
 									FilledTonalButton(
 										onClick = onRequestOverlayPermission,
-										shape = RoundedCornerShape(10.dp)
+										shape = RoundedCornerShape(10.dp),
+										contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+										modifier = Modifier.height(34.dp)
 									) {
 										Text("去授权悬浮窗")
 									}
@@ -2565,8 +2565,8 @@ private fun StatusBarLyricsSettingsCard(
 								Column(
 									modifier = Modifier
 										.fillMaxWidth()
-										.padding(12.dp),
-									verticalArrangement = Arrangement.spacedBy(8.dp)
+										.padding(10.dp),
+									verticalArrangement = Arrangement.spacedBy(6.dp)
 								) {
 									Text(
 										text = "澎湃OS 超级岛兼容性提示",
@@ -2581,33 +2581,40 @@ private fun StatusBarLyricsSettingsCard(
 									)
 									FilledTonalButton(
 										onClick = onSwitchToOverlay,
-										shape = RoundedCornerShape(10.dp)
+										shape = RoundedCornerShape(10.dp),
+										contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+										modifier = Modifier.height(34.dp)
 									) {
 										Text("切换为悬浮状态栏")
 									}
 								}
 							}
 						}
-					}
 
-					// 2. 仅在 Overlay 模式显示的丰富自定义区
-					AnimatedVisibility(
-						visible = mode == StatusBarLyricsMode.Overlay,
-						enter = fadeIn(tween(180)) + expandVertically(tween(220)),
-						exit = fadeOut(tween(150)) + shrinkVertically(tween(200))
-					) {
-						StatusBarLyricsOverlayCustomization(preferenceManager = preferenceManager)
-					}
+						AnimatedVisibility(
+							visible = mode == StatusBarLyricsMode.Overlay,
+							enter = fadeIn(tween(180)) + expandVertically(tween(220)),
+							exit = fadeOut(tween(150)) + shrinkVertically(tween(200))
+						) {
+							StatusBarLyricsOverlayCustomization(preferenceManager = preferenceManager)
+						}
 
-					// 3. 时间偏移（Overlay 与 Flyme 共用）
-					MeloHairlineDivider(startIndent = 16.dp)
-					SettingsLyricsOffsetControl(
-						title = "状态栏时间偏移",
-						offsetMs = preferenceManager.statusBarLyricsOffsetMs,
-						onOffsetChange = { preferenceManager.statusBarLyricsOffsetMs = it },
-						showSteppers = true,
-						modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)
-					)
+						AnimatedVisibility(
+							visible = mode == StatusBarLyricsMode.Flyme,
+							enter = fadeIn(tween(180)) + expandVertically(tween(220)),
+							exit = fadeOut(tween(150)) + shrinkVertically(tween(200))
+						) {
+							Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+								MeloHairlineDivider()
+								SettingsLyricsOffsetControl(
+									title = "状态栏时间偏移",
+									offsetMs = preferenceManager.statusBarLyricsOffsetMs,
+									onOffsetChange = { preferenceManager.statusBarLyricsOffsetMs = it },
+									showSteppers = true
+								)
+							}
+						}
+					}
 				}
 			}
 		}
@@ -2620,334 +2627,695 @@ private fun StatusBarLyricsOverlayCustomization(
 ) {
 	val anchor = preferenceManager.statusBarLyricsAnchor
 	val defaultOffsetYDp = 2
+	var activeTab by rememberSaveable { mutableIntStateOf(0) }
 
-	Column(modifier = Modifier.fillMaxWidth()) {
-		MeloHairlineDivider(startIndent = 16.dp)
+	Column(
+		modifier = Modifier.fillMaxWidth(),
+		verticalArrangement = Arrangement.spacedBy(10.dp)
+	) {
+		StatusBarCompactSegmentTabs(
+			selectedIndex = activeTab,
+			labels = listOf("位置", "外观", "行为"),
+			onSelect = { activeTab = it }
+		)
 
-		// 位置预设 + 精细坐标与宽度
-		Column(
-			modifier = Modifier
-				.fillMaxWidth()
-				.padding(horizontal = 16.dp, vertical = 14.dp),
-			verticalArrangement = Arrangement.spacedBy(14.dp)
-		) {
-			Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-				Text(
-					text = "位置预设",
-					style = MaterialTheme.typography.bodyMedium,
-					fontWeight = FontWeight.Medium
-				)
-				Row(
-					modifier = Modifier.fillMaxWidth(),
-					horizontalArrangement = Arrangement.spacedBy(6.dp)
-				) {
-					StatusBarLyricsAnchor.entries.forEach { entry ->
-						SettingsChoicePill(
-							label = statusBarAnchorLabel(entry),
-							selected = anchor == entry,
-							onClick = { preferenceManager.applyStatusBarLyricsAnchorPreset(entry) },
-							modifier = Modifier.weight(1f)
-						)
-					}
-				}
-			}
+		when (activeTab) {
+			0 -> {
+				Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+					CompactInlineChoiceRow(
+						label = "位置预设",
+						options = StatusBarLyricsAnchor.entries.map { entry ->
+							entry.name to when (entry) {
+								StatusBarLyricsAnchor.StatusBarLeft -> "左侧"
+								StatusBarLyricsAnchor.StatusBarRight -> "右侧"
+								StatusBarLyricsAnchor.BelowStatusBar -> "下方"
+							}
+						},
+						selectedKey = anchor.name,
+						onSelect = { key ->
+							preferenceManager.applyStatusBarLyricsAnchorPreset(
+								StatusBarLyricsAnchor.valueOf(key)
+							)
+						}
+					)
 
-			StatusBarSteppedOffsetControl(
-				title = "水平偏移",
-				value = preferenceManager.statusBarLyricsOffsetXDp.coerceIn(-160, 160),
-				valueRange = -160..160,
-				stepSmall = 10,
-				defaultValue = 0,
-				onValueChange = { updated ->
-					preferenceManager.statusBarLyricsOffsetXDp = updated
-					preferenceManager.triggerStatusBarLyricsPreview()
-				}
-			)
-
-			StatusBarSteppedOffsetControl(
-				title = "垂直偏移",
-				value = preferenceManager.statusBarLyricsOffsetYDp.coerceIn(-24, 64),
-				valueRange = -24..64,
-				stepSmall = 2,
-				defaultValue = defaultOffsetYDp,
-				onValueChange = { updated ->
-					preferenceManager.statusBarLyricsOffsetYDp = updated
-					preferenceManager.triggerStatusBarLyricsPreview()
-				}
-			)
-
-			val widthFraction = preferenceManager.statusBarLyricsWidthFraction.coerceIn(0.14f, 0.95f)
-			Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-				SettingsSliderHeader(
-					title = "显示宽度",
-					valueText = "${(widthFraction * 100f).roundToInt()}%"
-				)
-				Slider(
-					value = widthFraction,
-					onValueChange = { raw ->
-						val stepped = ((raw * 100f).roundToInt() / 100f).coerceIn(0.14f, 0.95f)
-						if (stepped != widthFraction) {
-							preferenceManager.statusBarLyricsWidthFraction = stepped
+					CompactSteppedSliderRow(
+						title = "水平偏移",
+						value = preferenceManager.statusBarLyricsOffsetXDp.coerceIn(-160, 160),
+						valueRange = -160..160,
+						stepSmall = 10,
+						defaultValue = 0,
+						onValueChange = { updated ->
+							preferenceManager.statusBarLyricsOffsetXDp = updated
 							preferenceManager.triggerStatusBarLyricsPreview()
 						}
-					},
-					valueRange = 0.14f..0.95f
-				)
-			}
-		}
+					)
 
-		MeloHairlineDivider(startIndent = 16.dp)
-
-		// 文字与外观
-		Column(
-			modifier = Modifier
-				.fillMaxWidth()
-				.padding(horizontal = 16.dp, vertical = 14.dp),
-			verticalArrangement = Arrangement.spacedBy(14.dp)
-		) {
-			val fontSizeSp = preferenceManager.statusBarLyricsFontSizeSp.coerceIn(9.0f, 20.0f)
-			val fontSizeTenths = (fontSizeSp * 10f).roundToInt()
-			Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-				SettingsSliderHeader(
-					title = "歌词字号",
-					valueText = "${fontSizeTenths / 10}.${fontSizeTenths % 10} sp"
-				)
-				Slider(
-					value = fontSizeSp,
-					onValueChange = { raw ->
-						val stepped = ((raw * 2f).roundToInt() / 2f).coerceIn(9.0f, 20.0f)
-						if (stepped != fontSizeSp) {
-							preferenceManager.statusBarLyricsFontSizeSp = stepped
+					CompactSteppedSliderRow(
+						title = "垂直偏移",
+						value = preferenceManager.statusBarLyricsOffsetYDp.coerceIn(-24, 64),
+						valueRange = -24..64,
+						stepSmall = 2,
+						defaultValue = defaultOffsetYDp,
+						onValueChange = { updated ->
+							preferenceManager.statusBarLyricsOffsetYDp = updated
 							preferenceManager.triggerStatusBarLyricsPreview()
 						}
-					},
-					valueRange = 9.0f..20.0f
-				)
+					)
+
+					val widthFraction = preferenceManager.statusBarLyricsWidthFraction.coerceIn(0.14f, 0.95f)
+					CompactLabeledSliderRow(
+						title = "显示宽度",
+						valueText = "${(widthFraction * 100f).roundToInt()}%",
+						value = widthFraction,
+						valueRange = 0.14f..0.95f,
+						onValueChange = { raw ->
+							val stepped = ((raw * 100f).roundToInt() / 100f).coerceIn(0.14f, 0.95f)
+							if (stepped != widthFraction) {
+								preferenceManager.statusBarLyricsWidthFraction = stepped
+								preferenceManager.triggerStatusBarLyricsPreview()
+							}
+						}
+					)
+				}
 			}
 
-			Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-				Text(
-					text = "文字对齐",
-					style = MaterialTheme.typography.bodyMedium,
-					fontWeight = FontWeight.Medium
-				)
-				Row(
-					modifier = Modifier.fillMaxWidth(),
-					horizontalArrangement = Arrangement.spacedBy(6.dp)
-				) {
-					StatusBarLyricsTextAlign.entries.forEach { align ->
-						SettingsChoicePill(
-							label = when (align) {
+			1 -> {
+				Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+					val fontSizeSp = preferenceManager.statusBarLyricsFontSizeSp.coerceIn(9.0f, 20.0f)
+					val fontSizeTenths = (fontSizeSp * 10f).roundToInt()
+					CompactLabeledSliderRow(
+						title = "歌词字号",
+						valueText = "${fontSizeTenths / 10}.${fontSizeTenths % 10} sp",
+						value = fontSizeSp,
+						valueRange = 9.0f..20.0f,
+						onValueChange = { raw ->
+							val stepped = ((raw * 2f).roundToInt() / 2f).coerceIn(9.0f, 20.0f)
+							if (stepped != fontSizeSp) {
+								preferenceManager.statusBarLyricsFontSizeSp = stepped
+								preferenceManager.triggerStatusBarLyricsPreview()
+							}
+						}
+					)
+
+					CompactInlineChoiceRow(
+						label = "文字对齐",
+						options = StatusBarLyricsTextAlign.entries.map { align ->
+							align.name to when (align) {
 								StatusBarLyricsTextAlign.Start -> "左对齐"
 								StatusBarLyricsTextAlign.Center -> "居中"
 								StatusBarLyricsTextAlign.End -> "右对齐"
-							},
-							selected = preferenceManager.statusBarLyricsAlign == align,
-							onClick = {
-								preferenceManager.statusBarLyricsAlign = align
-								preferenceManager.triggerStatusBarLyricsPreview()
-							},
-							modifier = Modifier.weight(1f)
-						)
-					}
-				}
-			}
-
-			Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-				Text(
-					text = "字体样式",
-					style = MaterialTheme.typography.bodyMedium,
-					fontWeight = FontWeight.Medium
-				)
-				Row(
-					modifier = Modifier.fillMaxWidth(),
-					horizontalArrangement = Arrangement.spacedBy(8.dp)
-				) {
-					StatusBarToggleChip(
-						label = "字体加粗",
-						checked = preferenceManager.statusBarLyricsBold,
-						onClick = {
-							preferenceManager.statusBarLyricsBold = !preferenceManager.statusBarLyricsBold
-							preferenceManager.triggerStatusBarLyricsPreview()
+							}
 						},
-						modifier = Modifier.weight(1f)
-					)
-					StatusBarToggleChip(
-						label = "文字描边阴影",
-						checked = preferenceManager.statusBarLyricsStrokeEnabled,
-						onClick = {
-							preferenceManager.statusBarLyricsStrokeEnabled =
-								!preferenceManager.statusBarLyricsStrokeEnabled
-							preferenceManager.triggerStatusBarLyricsPreview()
-						},
-						modifier = Modifier.weight(1f)
-					)
-				}
-			}
-
-			val bgAlpha = preferenceManager.statusBarLyricsBgAlpha.coerceIn(0f, 0.85f)
-			val bgPercent = (bgAlpha * 100f).roundToInt()
-			Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-				SettingsSliderHeader(
-					title = "胶囊背景不透明度",
-					valueText = if (bgPercent == 0) "透明" else "$bgPercent%",
-					highlightValue = bgPercent > 0
-				)
-				Slider(
-					value = bgAlpha,
-					onValueChange = { raw ->
-						val stepped = ((raw * 100f).roundToInt() / 100f).coerceIn(0f, 0.85f)
-						if (stepped != bgAlpha) {
-							preferenceManager.statusBarLyricsBgAlpha = stepped
+						selectedKey = preferenceManager.statusBarLyricsAlign.name,
+						onSelect = { key ->
+							preferenceManager.statusBarLyricsAlign =
+								StatusBarLyricsTextAlign.valueOf(key)
 							preferenceManager.triggerStatusBarLyricsPreview()
 						}
-					},
-					valueRange = 0f..0.85f
-				)
-			}
-		}
+					)
 
-		MeloHairlineDivider(startIndent = 16.dp)
+					Row(
+						modifier = Modifier.fillMaxWidth(),
+						verticalAlignment = Alignment.CenterVertically,
+						horizontalArrangement = Arrangement.spacedBy(10.dp)
+					) {
+						Text(
+							text = "字体样式",
+							style = MaterialTheme.typography.bodyMedium,
+							fontWeight = FontWeight.Medium,
+							color = MaterialTheme.colorScheme.onSurface,
+							maxLines = 1,
+							softWrap = false,
+							overflow = TextOverflow.Ellipsis
+						)
+						Row(
+							modifier = Modifier.weight(1f),
+							horizontalArrangement = Arrangement.spacedBy(6.dp)
+						) {
+							StatusBarToggleChip(
+								label = "加粗",
+								checked = preferenceManager.statusBarLyricsBold,
+								onClick = {
+									preferenceManager.statusBarLyricsBold =
+										!preferenceManager.statusBarLyricsBold
+									preferenceManager.triggerStatusBarLyricsPreview()
+								},
+								modifier = Modifier.weight(1f)
+							)
+							StatusBarToggleChip(
+								label = "描边阴影",
+								checked = preferenceManager.statusBarLyricsStrokeEnabled,
+								onClick = {
+									preferenceManager.statusBarLyricsStrokeEnabled =
+										!preferenceManager.statusBarLyricsStrokeEnabled
+									preferenceManager.triggerStatusBarLyricsPreview()
+								},
+								modifier = Modifier.weight(1f)
+							)
+						}
+					}
 
-		// 颜色配置
-		SettingsToggleRow(
-			title = "自动适配深浅色",
-			subtitle = "随系统日夜间模式自动切换黑/白字",
-			checked = preferenceManager.statusBarLyricsAutoColor,
-			onCheckedChange = {
-				preferenceManager.statusBarLyricsAutoColor = it
-				preferenceManager.triggerStatusBarLyricsPreview()
-			}
-		)
-		val currentColorHex = preferenceManager.statusBarLyricsColorHex
-			.trim()
-			.uppercase()
-			.ifBlank { "#FFFFFF" }
-		Column(
-			modifier = Modifier
-				.fillMaxWidth()
-				.padding(start = 16.dp, end = 16.dp, bottom = 14.dp),
-			verticalArrangement = Arrangement.spacedBy(8.dp)
-		) {
-			SettingsSliderHeader(
-				title = "文字颜色",
-				valueText = if (preferenceManager.statusBarLyricsAutoColor) "自动适配" else currentColorHex,
-				highlightValue = !preferenceManager.statusBarLyricsAutoColor
-			)
-			LyricsColorSwatchRow(
-				presets = StatusBarLyricsColorPresets,
-				selectedHex = if (preferenceManager.statusBarLyricsAutoColor) null else currentColorHex,
-				onSelect = { hex ->
-					preferenceManager.statusBarLyricsAutoColor = false
-					preferenceManager.statusBarLyricsColorHex = hex
-					preferenceManager.triggerStatusBarLyricsPreview()
-				}
-			)
-		}
-
-		MeloHairlineDivider(startIndent = 16.dp)
-
-		// 滚动与显示行为
-		SettingsToggleRow(
-			title = "超长歌词自动滚动",
-			subtitle = "歌词超出显示宽度时平滑横向滚动",
-			checked = preferenceManager.statusBarLyricsMarqueeEnabled,
-			onCheckedChange = {
-				preferenceManager.statusBarLyricsMarqueeEnabled = it
-				preferenceManager.triggerStatusBarLyricsPreview()
-			}
-		)
-		AnimatedVisibility(
-			visible = preferenceManager.statusBarLyricsMarqueeEnabled,
-			enter = fadeIn(tween(160)) + expandVertically(tween(180)),
-			exit = fadeOut(tween(140)) + shrinkVertically(tween(160))
-		) {
-			Column(
-				modifier = Modifier
-					.fillMaxWidth()
-					.padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
-				verticalArrangement = Arrangement.spacedBy(8.dp)
-			) {
-				Text(
-					text = "滚动速度",
-					style = MaterialTheme.typography.bodySmall,
-					color = MaterialTheme.colorScheme.onSurfaceVariant
-				)
-				Row(
-					modifier = Modifier.fillMaxWidth(),
-					horizontalArrangement = Arrangement.spacedBy(6.dp)
-				) {
-					StatusBarLyricsMarqueeSpeed.entries.forEach { speed ->
-						SettingsChoicePill(
-							label = when (speed) {
-								StatusBarLyricsMarqueeSpeed.Slow -> "慢"
-								StatusBarLyricsMarqueeSpeed.Normal -> "中"
-								StatusBarLyricsMarqueeSpeed.Fast -> "快"
-							},
-							selected = preferenceManager.statusBarLyricsMarqueeSpeed == speed,
-							onClick = {
-								preferenceManager.statusBarLyricsMarqueeSpeed = speed
+					val bgAlpha = preferenceManager.statusBarLyricsBgAlpha.coerceIn(0f, 0.85f)
+					val bgPercent = (bgAlpha * 100f).roundToInt()
+					CompactLabeledSliderRow(
+						title = "胶囊背景",
+						valueText = if (bgPercent == 0) "透明" else "$bgPercent%",
+						value = bgAlpha,
+						valueRange = 0f..0.85f,
+						onValueChange = { raw ->
+							val stepped = ((raw * 100f).roundToInt() / 100f).coerceIn(0f, 0.85f)
+							if (stepped != bgAlpha) {
+								preferenceManager.statusBarLyricsBgAlpha = stepped
 								preferenceManager.triggerStatusBarLyricsPreview()
+							}
+						},
+						highlightValue = bgPercent > 0
+					)
+
+					val currentColorHex = preferenceManager.statusBarLyricsColorHex
+						.trim()
+						.uppercase()
+						.ifBlank { "#FFFFFF" }
+					Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+						Row(
+							modifier = Modifier.fillMaxWidth(),
+							horizontalArrangement = Arrangement.SpaceBetween,
+							verticalAlignment = Alignment.CenterVertically
+						) {
+							Row(
+								horizontalArrangement = Arrangement.spacedBy(8.dp),
+								verticalAlignment = Alignment.CenterVertically
+							) {
+								Text(
+									text = "文字颜色",
+									style = MaterialTheme.typography.bodyMedium,
+									fontWeight = FontWeight.Medium,
+									color = MaterialTheme.colorScheme.onSurface
+								)
+								Text(
+									text = if (preferenceManager.statusBarLyricsAutoColor) {
+										"自动适配"
+									} else {
+										currentColorHex
+									},
+									style = MaterialTheme.typography.labelMedium.tabularNums(),
+									fontWeight = FontWeight.SemiBold,
+									color = if (preferenceManager.statusBarLyricsAutoColor) {
+										MaterialTheme.colorScheme.onSurfaceVariant
+									} else {
+										MaterialTheme.colorScheme.primary
+									}
+								)
+							}
+							StatusBarToggleChip(
+								label = "自动深浅",
+								checked = preferenceManager.statusBarLyricsAutoColor,
+								onClick = {
+									preferenceManager.statusBarLyricsAutoColor =
+										!preferenceManager.statusBarLyricsAutoColor
+									preferenceManager.triggerStatusBarLyricsPreview()
+								}
+							)
+						}
+						LyricsColorSwatchRow(
+							presets = StatusBarLyricsColorPresets,
+							selectedHex = if (preferenceManager.statusBarLyricsAutoColor) {
+								null
+							} else {
+								currentColorHex
 							},
-							modifier = Modifier.weight(1f)
+							onSelect = { hex ->
+								preferenceManager.statusBarLyricsAutoColor = false
+								preferenceManager.statusBarLyricsColorHex = hex
+								preferenceManager.triggerStatusBarLyricsPreview()
+							}
 						)
 					}
 				}
 			}
+
+			else -> {
+				Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+					Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+						Row(
+							modifier = Modifier.fillMaxWidth(),
+							horizontalArrangement = Arrangement.spacedBy(6.dp)
+						) {
+							StatusBarToggleChip(
+								label = "超长歌词滚动",
+								checked = preferenceManager.statusBarLyricsMarqueeEnabled,
+								onClick = {
+									preferenceManager.statusBarLyricsMarqueeEnabled =
+										!preferenceManager.statusBarLyricsMarqueeEnabled
+									preferenceManager.triggerStatusBarLyricsPreview()
+								},
+								modifier = Modifier.weight(1f)
+							)
+							StatusBarToggleChip(
+								label = "暂停自动隐藏",
+								checked = preferenceManager.statusBarLyricsHideWhenPaused,
+								onClick = {
+									preferenceManager.statusBarLyricsHideWhenPaused =
+										!preferenceManager.statusBarLyricsHideWhenPaused
+									preferenceManager.triggerStatusBarLyricsPreview()
+								},
+								modifier = Modifier.weight(1f)
+							)
+						}
+						Row(
+							modifier = Modifier.fillMaxWidth(),
+							horizontalArrangement = Arrangement.spacedBy(6.dp)
+						) {
+							StatusBarToggleChip(
+								label = "横屏自动隐藏",
+								checked = preferenceManager.statusBarLyricsHideInLandscape,
+								onClick = {
+									preferenceManager.statusBarLyricsHideInLandscape =
+										!preferenceManager.statusBarLyricsHideInLandscape
+									preferenceManager.triggerStatusBarLyricsPreview()
+								},
+								modifier = Modifier.weight(1f)
+							)
+							StatusBarToggleChip(
+								label = "无歌词显歌名",
+								checked = preferenceManager.statusBarLyricsShowTitleFallback,
+								onClick = {
+									preferenceManager.statusBarLyricsShowTitleFallback =
+										!preferenceManager.statusBarLyricsShowTitleFallback
+									preferenceManager.triggerStatusBarLyricsPreview()
+								},
+								modifier = Modifier.weight(1f)
+							)
+						}
+					}
+
+					AnimatedVisibility(
+						visible = preferenceManager.statusBarLyricsMarqueeEnabled,
+						enter = fadeIn(tween(160)) + expandVertically(tween(180)),
+						exit = fadeOut(tween(140)) + shrinkVertically(tween(160))
+					) {
+						CompactInlineChoiceRow(
+							label = "滚动速度",
+							options = StatusBarLyricsMarqueeSpeed.entries.map { speed ->
+								speed.name to when (speed) {
+									StatusBarLyricsMarqueeSpeed.Slow -> "慢"
+									StatusBarLyricsMarqueeSpeed.Normal -> "中"
+									StatusBarLyricsMarqueeSpeed.Fast -> "快"
+								}
+							},
+							selectedKey = preferenceManager.statusBarLyricsMarqueeSpeed.name,
+							onSelect = { key ->
+								preferenceManager.statusBarLyricsMarqueeSpeed =
+									StatusBarLyricsMarqueeSpeed.valueOf(key)
+								preferenceManager.triggerStatusBarLyricsPreview()
+							}
+						)
+					}
+
+					MeloHairlineDivider()
+					SettingsLyricsOffsetControl(
+						title = "状态栏时间偏移",
+						offsetMs = preferenceManager.statusBarLyricsOffsetMs,
+						onOffsetChange = { preferenceManager.statusBarLyricsOffsetMs = it },
+						showSteppers = true
+					)
+				}
+			}
 		}
 
-		MeloHairlineDivider(startIndent = 16.dp)
-		SettingsToggleRow(
-			title = "暂停时自动隐藏",
-			checked = preferenceManager.statusBarLyricsHideWhenPaused,
-			onCheckedChange = {
-				preferenceManager.statusBarLyricsHideWhenPaused = it
-				preferenceManager.triggerStatusBarLyricsPreview()
-			}
-		)
-		MeloHairlineDivider(startIndent = 16.dp)
-		SettingsToggleRow(
-			title = "横屏时自动隐藏",
-			checked = preferenceManager.statusBarLyricsHideInLandscape,
-			onCheckedChange = {
-				preferenceManager.statusBarLyricsHideInLandscape = it
-				preferenceManager.triggerStatusBarLyricsPreview()
-			}
-		)
-		MeloHairlineDivider(startIndent = 16.dp)
-		SettingsToggleRow(
-			title = "无歌词时显示歌名",
-			checked = preferenceManager.statusBarLyricsShowTitleFallback,
-			onCheckedChange = {
-				preferenceManager.statusBarLyricsShowTitleFallback = it
-				preferenceManager.triggerStatusBarLyricsPreview()
-			}
-		)
-
-		MeloHairlineDivider(startIndent = 16.dp)
-
-		// 底部操作行
+		// 常驻底行
 		Row(
-			modifier = Modifier
-				.fillMaxWidth()
-				.padding(horizontal = 16.dp, vertical = 12.dp),
-			horizontalArrangement = Arrangement.spacedBy(10.dp)
+			modifier = Modifier.fillMaxWidth(),
+			horizontalArrangement = Arrangement.spacedBy(8.dp)
 		) {
 			FilledTonalButton(
 				onClick = { preferenceManager.triggerStatusBarLyricsPreview() },
 				shape = RoundedCornerShape(10.dp),
-				modifier = Modifier.weight(1f)
+				contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+				modifier = Modifier
+					.weight(1f)
+					.height(34.dp)
 			) {
-				Text("预览效果")
+				Text(
+					text = "预览效果",
+					maxLines = 1,
+					softWrap = false,
+					overflow = TextOverflow.Ellipsis
+				)
 			}
 			OutlinedButton(
 				onClick = { preferenceManager.resetStatusBarLyricsStyle() },
 				shape = RoundedCornerShape(10.dp),
-				modifier = Modifier.weight(1f)
+				contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+				modifier = Modifier
+					.weight(1f)
+					.height(34.dp)
 			) {
-				Text("恢复默认样式")
+				Text(
+					text = "恢复默认样式",
+					maxLines = 1,
+					softWrap = false,
+					overflow = TextOverflow.Ellipsis
+				)
 			}
 		}
+	}
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun CompactSettingsSlider(
+	value: Float,
+	onValueChange: (Float) -> Unit,
+	valueRange: ClosedFloatingPointRange<Float>,
+	modifier: Modifier = Modifier,
+	steps: Int = 0,
+	enabled: Boolean = true
+) {
+	val state = remember(steps, valueRange) {
+		SliderState(
+			value = value,
+			steps = steps,
+			trackRange = valueRange
+		)
+	}
+	state.value = value
+	val fraction = ((value - valueRange.start) / (valueRange.endInclusive - valueRange.start).coerceAtLeast(1e-6f))
+		.coerceIn(0f, 1f)
+	val activeColor = if (enabled) {
+		MaterialTheme.colorScheme.primary
+	} else {
+		MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+	}
+	Slider(
+		state = state,
+		onValueChange = onValueChange,
+		enabled = enabled,
+		modifier = modifier
+			.fillMaxWidth()
+			.height(26.dp),
+		thumb = {
+			Box(
+				modifier = Modifier
+					.size(16.dp)
+					.clip(CircleShape)
+					.background(activeColor)
+					.border(2.dp, MaterialTheme.colorScheme.surface, CircleShape)
+			)
+		},
+		track = {
+			Box(
+				modifier = Modifier
+					.fillMaxWidth()
+					.height(4.dp)
+					.clip(CircleShape)
+					.background(MaterialTheme.colorScheme.surfaceContainerHighest)
+			) {
+				Box(
+					modifier = Modifier
+						.fillMaxWidth(fraction)
+						.fillMaxHeight()
+						.background(activeColor, CircleShape)
+				)
+			}
+		}
+	)
+}
+
+@Composable
+private fun CompactSegmentedPillGroup(
+	labels: List<String>,
+	selectedIndex: Int,
+	onSelect: (Int) -> Unit,
+	modifier: Modifier = Modifier,
+	textStyle: TextStyle = MaterialTheme.typography.labelSmall
+) {
+	Surface(
+		shape = RoundedCornerShape(10.dp),
+		color = MaterialTheme.colorScheme.surfaceContainerHigh,
+		modifier = modifier
+	) {
+		Row(
+			modifier = Modifier
+				.fillMaxWidth()
+				.padding(2.dp),
+			horizontalArrangement = Arrangement.spacedBy(2.dp)
+		) {
+			labels.forEachIndexed { index, itemLabel ->
+				val selected = index == selectedIndex
+				Box(
+					modifier = Modifier
+						.weight(1f)
+						.height(30.dp)
+						.clip(RoundedCornerShape(8.dp))
+						.background(
+							if (selected) MaterialTheme.colorScheme.primary else Color.Transparent
+						)
+						.clickable { onSelect(index) }
+						.padding(horizontal = 4.dp),
+					contentAlignment = Alignment.Center
+				) {
+					Text(
+						text = itemLabel,
+						style = textStyle,
+						fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+						color = if (selected) {
+							MaterialTheme.colorScheme.onPrimary
+						} else {
+							MaterialTheme.colorScheme.onSurfaceVariant
+						},
+						maxLines = 1,
+						softWrap = false,
+						overflow = TextOverflow.Ellipsis
+					)
+				}
+			}
+		}
+	}
+}
+
+@Composable
+private fun StatusBarCompactSegmentTabs(
+	selectedIndex: Int,
+	labels: List<String>,
+	onSelect: (Int) -> Unit,
+	modifier: Modifier = Modifier
+) {
+	CompactSegmentedPillGroup(
+		labels = labels,
+		selectedIndex = selectedIndex,
+		onSelect = onSelect,
+		modifier = modifier.fillMaxWidth(),
+		textStyle = MaterialTheme.typography.labelMedium
+	)
+}
+
+@Composable
+private fun CompactInlineChoiceRow(
+	label: String,
+	options: List<Pair<String, String>>,
+	selectedKey: String,
+	onSelect: (String) -> Unit,
+	modifier: Modifier = Modifier
+) {
+	val selectedIndex = options.indexOfFirst { it.first == selectedKey }
+	Row(
+		modifier = modifier.fillMaxWidth(),
+		verticalAlignment = Alignment.CenterVertically,
+		horizontalArrangement = Arrangement.spacedBy(10.dp)
+	) {
+		Text(
+			text = label,
+			style = MaterialTheme.typography.bodyMedium,
+			fontWeight = FontWeight.Medium,
+			color = MaterialTheme.colorScheme.onSurface,
+			maxLines = 1,
+			softWrap = false,
+			overflow = TextOverflow.Ellipsis
+		)
+		CompactSegmentedPillGroup(
+			labels = options.map { it.second },
+			selectedIndex = selectedIndex,
+			onSelect = { index ->
+				options.getOrNull(index)?.let { onSelect(it.first) }
+			},
+			modifier = Modifier.weight(1f)
+		)
+	}
+}
+
+@Composable
+private fun CompactStepButton(
+	label: String,
+	onClick: () -> Unit,
+	modifier: Modifier = Modifier,
+	highlighted: Boolean = false,
+	enabled: Boolean = true
+) {
+	val shape = RoundedCornerShape(7.dp)
+	Box(
+		modifier = modifier
+			.height(26.dp)
+			.clip(shape)
+			.background(
+				if (highlighted) {
+					MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+				} else {
+					MaterialTheme.colorScheme.surfaceContainerHigh
+				}
+			)
+			.border(
+				width = MeloHairlineWidth,
+				color = if (highlighted) {
+					MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+				} else {
+					MaterialTheme.colorScheme.outline.copy(alpha = 0.30f)
+				},
+				shape = shape
+			)
+			.clickable(enabled = enabled, onClick = onClick)
+			.padding(horizontal = 4.dp),
+		contentAlignment = Alignment.Center
+	) {
+		Text(
+			text = label,
+			style = MaterialTheme.typography.labelSmall.tabularNums(),
+			fontWeight = FontWeight.Medium,
+			color = when {
+				!enabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
+				highlighted -> MaterialTheme.colorScheme.primary
+				else -> MaterialTheme.colorScheme.onSurfaceVariant
+			},
+			maxLines = 1,
+			softWrap = false,
+			overflow = TextOverflow.Clip
+		)
+	}
+}
+
+@Composable
+private fun CompactSteppedSliderRow(
+	title: String,
+	value: Int,
+	valueRange: IntRange,
+	stepSmall: Int,
+	defaultValue: Int,
+	onValueChange: (Int) -> Unit,
+	modifier: Modifier = Modifier
+) {
+	val valueLabel = when {
+		value > 0 -> "+$value dp"
+		value < 0 -> "$value dp"
+		else -> "0 dp"
+	}
+	val isModified = value != defaultValue
+	Column(
+		modifier = modifier.fillMaxWidth(),
+		verticalArrangement = Arrangement.spacedBy(2.dp)
+	) {
+		Row(
+			modifier = Modifier.fillMaxWidth(),
+			horizontalArrangement = Arrangement.SpaceBetween,
+			verticalAlignment = Alignment.CenterVertically
+		) {
+			Text(
+				text = title,
+				style = MaterialTheme.typography.bodyMedium,
+				fontWeight = FontWeight.Medium,
+				color = MaterialTheme.colorScheme.onSurface,
+				maxLines = 1,
+				overflow = TextOverflow.Ellipsis
+			)
+			Row(
+				horizontalArrangement = Arrangement.spacedBy(4.dp),
+				verticalAlignment = Alignment.CenterVertically
+			) {
+				CompactStepButton(
+					label = "-$stepSmall",
+					onClick = {
+						onValueChange((value - stepSmall).coerceIn(valueRange.first, valueRange.last))
+					},
+					enabled = value > valueRange.first,
+					modifier = Modifier.widthIn(min = 38.dp)
+				)
+				Box(
+					modifier = Modifier
+						.height(26.dp)
+						.clip(RoundedCornerShape(7.dp))
+						.background(
+							if (isModified) {
+								MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+							} else {
+								Color.Transparent
+							}
+						)
+						.clickable(enabled = isModified) { onValueChange(defaultValue) }
+						.padding(horizontal = 6.dp),
+					contentAlignment = Alignment.Center
+				) {
+					Text(
+						text = valueLabel,
+						style = MaterialTheme.typography.labelMedium.tabularNums(),
+						fontWeight = FontWeight.SemiBold,
+						color = if (isModified) {
+							MaterialTheme.colorScheme.primary
+						} else {
+							MaterialTheme.colorScheme.onSurfaceVariant
+						},
+						maxLines = 1,
+						softWrap = false
+					)
+				}
+				CompactStepButton(
+					label = "+$stepSmall",
+					onClick = {
+						onValueChange((value + stepSmall).coerceIn(valueRange.first, valueRange.last))
+					},
+					enabled = value < valueRange.last,
+					modifier = Modifier.widthIn(min = 38.dp)
+				)
+			}
+		}
+		CompactSettingsSlider(
+			value = value.toFloat(),
+			onValueChange = { raw ->
+				val rounded = raw.roundToInt().coerceIn(valueRange.first, valueRange.last)
+				if (rounded != value) {
+					onValueChange(rounded)
+				}
+			},
+			valueRange = valueRange.first.toFloat()..valueRange.last.toFloat()
+		)
+	}
+}
+
+@Composable
+private fun CompactLabeledSliderRow(
+	title: String,
+	valueText: String,
+	value: Float,
+	valueRange: ClosedFloatingPointRange<Float>,
+	onValueChange: (Float) -> Unit,
+	highlightValue: Boolean = true,
+	steps: Int = 0,
+	modifier: Modifier = Modifier
+) {
+	Column(
+		modifier = modifier.fillMaxWidth(),
+		verticalArrangement = Arrangement.spacedBy(2.dp)
+	) {
+		SettingsSliderHeader(
+			title = title,
+			valueText = valueText,
+			highlightValue = highlightValue
+		)
+		CompactSettingsSlider(
+			value = value,
+			onValueChange = onValueChange,
+			valueRange = valueRange,
+			steps = steps
+		)
 	}
 }
 
@@ -2982,60 +3350,6 @@ private fun SettingsSliderHeader(
 }
 
 @Composable
-private fun StatusBarSteppedOffsetControl(
-	title: String,
-	value: Int,
-	valueRange: IntRange,
-	stepSmall: Int,
-	defaultValue: Int,
-	onValueChange: (Int) -> Unit
-) {
-	val valueLabel = when {
-		value > 0 -> "+$value dp"
-		value < 0 -> "$value dp"
-		else -> "0 dp"
-	}
-	Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-		SettingsSliderHeader(
-			title = title,
-			valueText = valueLabel,
-			highlightValue = value != defaultValue
-		)
-		Slider(
-			value = value.toFloat(),
-			onValueChange = { raw ->
-				val rounded = raw.roundToInt().coerceIn(valueRange.first, valueRange.last)
-				if (rounded != value) {
-					onValueChange(rounded)
-				}
-			},
-			valueRange = valueRange.first.toFloat()..valueRange.last.toFloat()
-		)
-		Row(
-			modifier = Modifier.fillMaxWidth(),
-			horizontalArrangement = Arrangement.spacedBy(6.dp)
-		) {
-			SettingsStepPill(
-				label = "-$stepSmall",
-				onClick = { onValueChange((value - stepSmall).coerceIn(valueRange.first, valueRange.last)) },
-				modifier = Modifier.weight(1f)
-			)
-			SettingsStepPill(
-				label = "重置",
-				highlighted = value != defaultValue,
-				onClick = { onValueChange(defaultValue) },
-				modifier = Modifier.weight(1f)
-			)
-			SettingsStepPill(
-				label = "+$stepSmall",
-				onClick = { onValueChange((value + stepSmall).coerceIn(valueRange.first, valueRange.last)) },
-				modifier = Modifier.weight(1f)
-			)
-		}
-	}
-}
-
-@Composable
 private fun StatusBarToggleChip(
 	label: String,
 	checked: Boolean,
@@ -3061,8 +3375,10 @@ private fun StatusBarToggleChip(
 		modifier = modifier
 	) {
 		Row(
-			modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
-			horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+			modifier = Modifier
+				.heightIn(min = 32.dp)
+				.padding(horizontal = 8.dp, vertical = 7.dp),
+			horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
 			verticalAlignment = Alignment.CenterVertically
 		) {
 			if (checked) {
@@ -3099,7 +3415,7 @@ private fun LyricsColorSwatchRow(
 ) {
 	Row(
 		modifier = modifier.fillMaxWidth(),
-		horizontalArrangement = Arrangement.spacedBy(10.dp),
+		horizontalArrangement = Arrangement.spacedBy(8.dp),
 		verticalAlignment = Alignment.CenterVertically
 	) {
 		presets.forEach { (hex, swatchColor) ->
@@ -3116,7 +3432,7 @@ private fun LyricsColorSwatchRow(
 						MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
 					}
 				),
-				modifier = Modifier.size(28.dp)
+				modifier = Modifier.size(26.dp)
 			) {
 				if (selected) {
 					Box(contentAlignment = Alignment.Center) {
@@ -3149,32 +3465,15 @@ internal fun SettingsLyricsOffsetControl(
 
 	Column(
 		modifier = modifier.fillMaxWidth(),
-		verticalArrangement = Arrangement.spacedBy(6.dp)
+		verticalArrangement = Arrangement.spacedBy(4.dp)
 	) {
-		Row(
-			modifier = Modifier.fillMaxWidth(),
-			horizontalArrangement = Arrangement.SpaceBetween,
-			verticalAlignment = Alignment.CenterVertically
-		) {
-			Text(
-				text = title,
-				style = MaterialTheme.typography.bodyMedium,
-				fontWeight = FontWeight.Medium,
-				color = MaterialTheme.colorScheme.onSurface
-			)
-			Text(
-				text = SettingsFormatOffsetLabel(offsetMs),
-				style = MaterialTheme.typography.labelMedium.tabularNums(),
-				fontWeight = FontWeight.SemiBold,
-				color = if (offsetMs != 0) {
-					MaterialTheme.colorScheme.primary
-				} else {
-					MaterialTheme.colorScheme.onSurfaceVariant
-				}
-			)
-		}
+		SettingsSliderHeader(
+			title = title,
+			valueText = SettingsFormatOffsetLabel(offsetMs),
+			highlightValue = offsetMs != 0
+		)
 
-		Slider(
+		CompactSettingsSlider(
 			value = clampedOffset.toFloat(),
 			onValueChange = { raw ->
 				val stepped = ((raw / SettingsLyricsOffsetStepMs.toFloat()).roundToInt() * SettingsLyricsOffsetStepMs)
@@ -3184,49 +3483,42 @@ internal fun SettingsLyricsOffsetControl(
 				}
 			},
 			valueRange = SettingsLyricsOffsetMinMs.toFloat()..SettingsLyricsOffsetMaxMs.toFloat(),
-			steps = SettingsLyricsOffsetSliderSteps,
-			modifier = Modifier.fillMaxWidth(),
-			colors = SliderDefaults.colors(
-				thumbColor = MaterialTheme.colorScheme.primary,
-				activeTrackColor = MaterialTheme.colorScheme.primary,
-				activeTickColor = Color.Transparent,
-				inactiveTickColor = Color.Transparent
-			)
+			steps = SettingsLyricsOffsetSliderSteps
 		)
 
 		if (showSteppers) {
 			Row(
 				modifier = Modifier.fillMaxWidth(),
-				horizontalArrangement = Arrangement.spacedBy(6.dp)
+				horizontalArrangement = Arrangement.spacedBy(4.dp)
 			) {
-				SettingsStepPill(
+				CompactStepButton(
 					label = "-500",
 					onClick = {
 						onOffsetChange((offsetMs - 500).coerceIn(SettingsLyricsOffsetMinMs, SettingsLyricsOffsetMaxMs))
 					},
 					modifier = Modifier.weight(1f)
 				)
-				SettingsStepPill(
+				CompactStepButton(
 					label = "-100",
 					onClick = {
 						onOffsetChange((offsetMs - 100).coerceIn(SettingsLyricsOffsetMinMs, SettingsLyricsOffsetMaxMs))
 					},
 					modifier = Modifier.weight(1f)
 				)
-				SettingsStepPill(
+				CompactStepButton(
 					label = "重置",
 					highlighted = offsetMs != 0,
 					onClick = { onOffsetChange(0) },
 					modifier = Modifier.weight(0.95f)
 				)
-				SettingsStepPill(
+				CompactStepButton(
 					label = "+100",
 					onClick = {
 						onOffsetChange((offsetMs + 100).coerceIn(SettingsLyricsOffsetMinMs, SettingsLyricsOffsetMaxMs))
 					},
 					modifier = Modifier.weight(1f)
 				)
-				SettingsStepPill(
+				CompactStepButton(
 					label = "+500",
 					onClick = {
 						onOffsetChange((offsetMs + 500).coerceIn(SettingsLyricsOffsetMinMs, SettingsLyricsOffsetMaxMs))

@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -59,12 +60,14 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.SliderState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -72,6 +75,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
@@ -2366,6 +2370,71 @@ internal fun IosSettingsStepPill(
 }
 
 @Composable
+private fun IosCompactSlider(
+	value: Float,
+	onValueChange: (Float) -> Unit,
+	valueRange: ClosedFloatingPointRange<Float>,
+	modifier: Modifier = Modifier,
+	steps: Int = 0,
+	enabled: Boolean = true,
+) {
+	val coercedValue = value.coerceIn(valueRange.start, valueRange.endInclusive)
+	val fraction = ((coercedValue - valueRange.start) /
+		(valueRange.endInclusive - valueRange.start).coerceAtLeast(1e-6f))
+		.coerceIn(0f, 1f)
+	val sliderState = remember(steps, valueRange) {
+		SliderState(
+			value = coercedValue,
+			steps = steps,
+			trackRange = valueRange,
+		)
+	}
+	sliderState.value = coercedValue
+
+	val activeColor = if (enabled) {
+		MaterialTheme.colorScheme.primary
+	} else {
+		MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+	}
+
+	CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 0.dp) {
+		Slider(
+			state = sliderState,
+			onValueChange = onValueChange,
+			modifier = modifier
+				.fillMaxWidth()
+				.height(26.dp),
+			enabled = enabled,
+			thumb = { _ ->
+				Box(
+					modifier = Modifier
+						.size(16.dp)
+						.clip(CircleShape)
+						.background(activeColor)
+						.border(2.dp, MaterialTheme.colorScheme.surface, CircleShape),
+				)
+			},
+			track = { _ ->
+				Box(
+					modifier = Modifier
+						.fillMaxWidth()
+						.height(4.dp)
+						.clip(CircleShape)
+						.background(MaterialTheme.colorScheme.surfaceContainerHighest),
+				) {
+					Box(
+						modifier = Modifier
+							.fillMaxWidth(fraction)
+							.fillMaxHeight()
+							.background(activeColor, CircleShape),
+					)
+				}
+			},
+		)
+	}
+}
+
+@Composable
 internal fun IosSettingsLyricsOffsetControl(
 	title: String,
 	offsetMs: Int,
@@ -2374,91 +2443,86 @@ internal fun IosSettingsLyricsOffsetControl(
 ) {
 	val clampedOffset = offsetMs.coerceIn(IOS_LYRICS_OFFSET_MIN_MS, IOS_LYRICS_OFFSET_MAX_MS)
 
-	Column(
-		modifier = modifier.fillMaxWidth(),
-		verticalArrangement = Arrangement.spacedBy(6.dp),
-	) {
-		Row(
-			modifier = Modifier.fillMaxWidth(),
-			horizontalArrangement = Arrangement.SpaceBetween,
-			verticalAlignment = Alignment.CenterVertically,
+	CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 0.dp) {
+		Column(
+			modifier = modifier.fillMaxWidth(),
+			verticalArrangement = Arrangement.spacedBy(4.dp),
 		) {
-			Text(
-				text = title,
-				style = MaterialTheme.typography.bodyMedium,
-				fontWeight = FontWeight.Medium,
-				color = MaterialTheme.colorScheme.onSurface,
-			)
-			Text(
-				text = IosSettingsFormatOffsetLabel(offsetMs),
-				style = MaterialTheme.typography.labelMedium.tabularNums(),
-				fontWeight = FontWeight.SemiBold,
-				color = if (offsetMs != 0) {
-					MaterialTheme.colorScheme.primary
-				} else {
-					MaterialTheme.colorScheme.onSurfaceVariant
-				},
-			)
-		}
+			Row(
+				modifier = Modifier.fillMaxWidth(),
+				horizontalArrangement = Arrangement.SpaceBetween,
+				verticalAlignment = Alignment.CenterVertically,
+			) {
+				Text(
+					text = title,
+					style = MaterialTheme.typography.bodyMedium,
+					fontWeight = FontWeight.Medium,
+					color = MaterialTheme.colorScheme.onSurface,
+				)
+				Text(
+					text = IosSettingsFormatOffsetLabel(offsetMs),
+					style = MaterialTheme.typography.labelMedium.tabularNums(),
+					fontWeight = FontWeight.SemiBold,
+					color = if (offsetMs != 0) {
+						MaterialTheme.colorScheme.primary
+					} else {
+						MaterialTheme.colorScheme.onSurfaceVariant
+					},
+				)
+			}
 
-		Slider(
-			value = clampedOffset.toFloat(),
-			onValueChange = { raw ->
-				val stepped = ((raw / IOS_LYRICS_OFFSET_STEP_MS.toFloat()).roundToInt() * IOS_LYRICS_OFFSET_STEP_MS)
-					.coerceIn(IOS_LYRICS_OFFSET_MIN_MS, IOS_LYRICS_OFFSET_MAX_MS)
-				if (stepped != offsetMs) {
-					onOffsetChange(stepped)
-				}
-			},
-			valueRange = IOS_LYRICS_OFFSET_MIN_MS.toFloat()..IOS_LYRICS_OFFSET_MAX_MS.toFloat(),
-			steps = IOS_LYRICS_OFFSET_SLIDER_STEPS,
-			modifier = Modifier.fillMaxWidth(),
-			colors = SliderDefaults.colors(
-				thumbColor = MaterialTheme.colorScheme.primary,
-				activeTrackColor = MaterialTheme.colorScheme.primary,
-				activeTickColor = Color.Transparent,
-				inactiveTickColor = Color.Transparent,
-			),
-		)
+			IosCompactSlider(
+				value = clampedOffset.toFloat(),
+				onValueChange = { raw ->
+					val stepped = ((raw / IOS_LYRICS_OFFSET_STEP_MS.toFloat()).roundToInt() * IOS_LYRICS_OFFSET_STEP_MS)
+						.coerceIn(IOS_LYRICS_OFFSET_MIN_MS, IOS_LYRICS_OFFSET_MAX_MS)
+					if (stepped != offsetMs) {
+						onOffsetChange(stepped)
+					}
+				},
+				valueRange = IOS_LYRICS_OFFSET_MIN_MS.toFloat()..IOS_LYRICS_OFFSET_MAX_MS.toFloat(),
+				steps = IOS_LYRICS_OFFSET_SLIDER_STEPS,
+			)
 
-		Row(
-			modifier = Modifier.fillMaxWidth(),
-			horizontalArrangement = Arrangement.spacedBy(6.dp),
-		) {
-			IosSettingsStepPill(
-				label = "-500",
-				onClick = {
-					onOffsetChange((offsetMs - 500).coerceIn(IOS_LYRICS_OFFSET_MIN_MS, IOS_LYRICS_OFFSET_MAX_MS))
-				},
-				modifier = Modifier.weight(1f),
-			)
-			IosSettingsStepPill(
-				label = "-100",
-				onClick = {
-					onOffsetChange((offsetMs - 100).coerceIn(IOS_LYRICS_OFFSET_MIN_MS, IOS_LYRICS_OFFSET_MAX_MS))
-				},
-				modifier = Modifier.weight(1f),
-			)
-			IosSettingsStepPill(
-				label = "重置",
-				highlighted = offsetMs != 0,
-				onClick = { onOffsetChange(0) },
-				modifier = Modifier.weight(0.95f),
-			)
-			IosSettingsStepPill(
-				label = "+100",
-				onClick = {
-					onOffsetChange((offsetMs + 100).coerceIn(IOS_LYRICS_OFFSET_MIN_MS, IOS_LYRICS_OFFSET_MAX_MS))
-				},
-				modifier = Modifier.weight(1f),
-			)
-			IosSettingsStepPill(
-				label = "+500",
-				onClick = {
-					onOffsetChange((offsetMs + 500).coerceIn(IOS_LYRICS_OFFSET_MIN_MS, IOS_LYRICS_OFFSET_MAX_MS))
-				},
-				modifier = Modifier.weight(1f),
-			)
+			Row(
+				modifier = Modifier.fillMaxWidth(),
+				horizontalArrangement = Arrangement.spacedBy(6.dp),
+			) {
+				IosSettingsStepPill(
+					label = "-500",
+					onClick = {
+						onOffsetChange((offsetMs - 500).coerceIn(IOS_LYRICS_OFFSET_MIN_MS, IOS_LYRICS_OFFSET_MAX_MS))
+					},
+					modifier = Modifier.weight(1f),
+				)
+				IosSettingsStepPill(
+					label = "-100",
+					onClick = {
+						onOffsetChange((offsetMs - 100).coerceIn(IOS_LYRICS_OFFSET_MIN_MS, IOS_LYRICS_OFFSET_MAX_MS))
+					},
+					modifier = Modifier.weight(1f),
+				)
+				IosSettingsStepPill(
+					label = "重置",
+					highlighted = offsetMs != 0,
+					onClick = { onOffsetChange(0) },
+					modifier = Modifier.weight(0.95f),
+				)
+				IosSettingsStepPill(
+					label = "+100",
+					onClick = {
+						onOffsetChange((offsetMs + 100).coerceIn(IOS_LYRICS_OFFSET_MIN_MS, IOS_LYRICS_OFFSET_MAX_MS))
+					},
+					modifier = Modifier.weight(1f),
+				)
+				IosSettingsStepPill(
+					label = "+500",
+					onClick = {
+						onOffsetChange((offsetMs + 500).coerceIn(IOS_LYRICS_OFFSET_MIN_MS, IOS_LYRICS_OFFSET_MAX_MS))
+					},
+					modifier = Modifier.weight(1f),
+				)
+			}
 		}
 	}
 }
@@ -2946,6 +3010,7 @@ internal fun IosPipLyricsSettingsCard(
 	val isPipActive by IosPipLyricsBridge.isPipActive.collectAsState()
 	val isPipSupported by IosPipLyricsBridge.isPipSupported.collectAsState()
 	val lastError by IosPipLyricsBridge.lastError.collectAsState()
+	var activeTab by rememberSaveable { mutableIntStateOf(0) }
 
 	val safeFontPt = MeloPipLyricsResolver.sanitizeFontSizePt(prefs.pipLyricsFontSizePt)
 	val safeAlign = MeloPipLyricsResolver.sanitizeAlign(prefs.pipLyricsAlign)
@@ -2982,358 +3047,423 @@ internal fun IosPipLyricsSettingsCard(
 	val canToggleEnabled = isPipSupported || prefs.pipLyricsEnabled
 
 	IosGroupedCard(modifier = modifier) {
-		Row(
-			modifier = Modifier
-				.fillMaxWidth()
-				.clickable(enabled = canToggleEnabled) {
-					onUpdatePrefs { it.copy(pipLyricsEnabled = !prefs.pipLyricsEnabled) }
-				}
-				.padding(horizontal = 16.dp, vertical = 12.dp),
-			verticalAlignment = Alignment.CenterVertically,
-			horizontalArrangement = Arrangement.spacedBy(12.dp),
-		) {
-			Column(
-				modifier = Modifier.weight(1f),
-				verticalArrangement = Arrangement.spacedBy(2.dp),
-			) {
-				Text(
-					text = "开启画中画悬浮歌词",
-					style = MaterialTheme.typography.bodyMedium,
-					fontWeight = FontWeight.Medium,
-					color = MaterialTheme.colorScheme.onSurface,
-					maxLines = 1,
-					overflow = TextOverflow.Ellipsis,
-				)
-				Text(
-					text = subtitle,
-					style = MaterialTheme.typography.bodySmall,
-					color = subtitleColor,
-					maxLines = 1,
-					overflow = TextOverflow.Ellipsis,
-				)
-			}
-			Switch(
-				checked = prefs.pipLyricsEnabled,
-				enabled = canToggleEnabled,
-				onCheckedChange = { checked ->
-					onUpdatePrefs { it.copy(pipLyricsEnabled = checked) }
-				},
-				colors = SwitchDefaults.colors(
-					checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
-					checkedTrackColor = MaterialTheme.colorScheme.primary,
-				),
-			)
-		}
-
-		AnimatedVisibility(visible = prefs.pipLyricsEnabled) {
+		CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 0.dp) {
 			Column(modifier = Modifier.fillMaxWidth()) {
-				IosHairlineDivider(startIndent = 16.dp)
-				Column(
+				Row(
 					modifier = Modifier
 						.fillMaxWidth()
-						.padding(horizontal = 16.dp, vertical = 14.dp),
-					verticalArrangement = Arrangement.spacedBy(14.dp),
+						.clickable(enabled = canToggleEnabled) {
+							onUpdatePrefs { it.copy(pipLyricsEnabled = !it.pipLyricsEnabled) }
+						}
+						.padding(horizontal = 14.dp, vertical = 8.dp),
+					verticalAlignment = Alignment.CenterVertically,
+					horizontalArrangement = Arrangement.spacedBy(12.dp),
 				) {
-					Row(
-						modifier = Modifier.fillMaxWidth(),
-						horizontalArrangement = Arrangement.spacedBy(10.dp),
-						verticalAlignment = Alignment.CenterVertically,
+					Column(
+						modifier = Modifier.weight(1f),
+						verticalArrangement = Arrangement.spacedBy(2.dp),
 					) {
-						FilledTonalButton(
-							onClick = {
-								if (isPipActive) {
-									IosPipLyricsBridge.stopPictureInPicture()
-								} else {
-									IosPipLyricsBridge.startPictureInPicture()
-								}
-							},
-							enabled = isPipSupported || isPipActive,
-							shape = RoundedCornerShape(10.dp),
-							modifier = Modifier.weight(1f),
-						) {
-							Text(
-								text = if (isPipActive) "关闭画中画" else "立即开启画中画",
-								maxLines = 1,
-								overflow = TextOverflow.Ellipsis,
-							)
-						}
-
-						val badgeText = when {
-							!isPipSupported -> "不支持"
-							isPipActive -> "运行中"
-							else -> "待命中"
-						}
-						Surface(
-							shape = CircleShape,
-							color = when {
-								!isPipSupported -> MaterialTheme.colorScheme.errorContainer
-								isPipActive -> MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
-								else -> MaterialTheme.colorScheme.surfaceContainerHigh
-							},
-						) {
-							Text(
-								text = badgeText,
-								style = MaterialTheme.typography.labelSmall,
-								fontWeight = FontWeight.SemiBold,
-								color = when {
-									!isPipSupported -> MaterialTheme.colorScheme.onErrorContainer
-									isPipActive -> MaterialTheme.colorScheme.primary
-									else -> MaterialTheme.colorScheme.onSurfaceVariant
-								},
-								modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-							)
-						}
-					}
-
-					if (!lastError.isNullOrBlank()) {
-						Surface(
-							shape = RoundedCornerShape(10.dp),
-							color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.72f),
-							border = BorderStroke(
-								width = IosHairlineWidth,
-								color = MaterialTheme.colorScheme.error.copy(alpha = 0.35f),
-							),
-							modifier = Modifier.fillMaxWidth(),
-						) {
-							Row(
-								modifier = Modifier
-									.fillMaxWidth()
-									.padding(horizontal = 12.dp, vertical = 8.dp),
-								horizontalArrangement = Arrangement.spacedBy(8.dp),
-								verticalAlignment = Alignment.CenterVertically,
-							) {
-								Text(
-									text = lastError.orEmpty(),
-									style = MaterialTheme.typography.bodySmall,
-									color = MaterialTheme.colorScheme.onErrorContainer,
-									modifier = Modifier.weight(1f),
-								)
-								IconButton(
-									onClick = { IosPipLyricsBridge.clearError() },
-									modifier = Modifier.size(24.dp),
-								) {
-									Icon(
-										imageVector = Icons.Rounded.Close,
-										contentDescription = "清除错误提示",
-										tint = MaterialTheme.colorScheme.onErrorContainer,
-										modifier = Modifier.size(16.dp),
-									)
-								}
-							}
-						}
-					}
-
-					IosPipChoiceRow(
-						label = "显示行数",
-						options = listOf("single" to "单行紧凑", "double" to "双行预览"),
-						selectedKey = if (prefs.pipLyricsDoubleLine) "double" else "single",
-						onSelect = { key ->
-							onUpdatePrefs { it.copy(pipLyricsDoubleLine = key == "double") }
-						},
-					)
-
-					IosPipInlineSwitchRow(
-						title = "切后台自动开启画中画",
-						checked = prefs.pipLyricsAutoStartOnBackground,
-						onCheckedChange = { checked ->
-							onUpdatePrefs { it.copy(pipLyricsAutoStartOnBackground = checked) }
-						},
-					)
-
-					IosPipSliderSection(
-						label = "歌词字号",
-						valueLabel = "${safeFontPt.roundToInt()} pt",
-						value = safeFontPt,
-						valueRange = 14f..26f,
-						steps = 11,
-						onValueChange = { raw ->
-							val stepped = raw.roundToInt().toFloat().coerceIn(14f, 26f)
-							if (abs(stepped - safeFontPt) >= 0.5f) {
-								onUpdatePrefs { it.copy(pipLyricsFontSizePt = stepped) }
-							}
-						},
-					)
-
-					IosPipChoiceRow(
-						label = "对齐方式",
-						options = listOf("start" to "左对齐", "center" to "居中", "end" to "右对齐"),
-						selectedKey = safeAlign,
-						stacked = true,
-						onSelect = { align ->
-							onUpdatePrefs { it.copy(pipLyricsAlign = align) }
-						},
-					)
-
-					Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
 						Text(
-							text = "字体样式",
+							text = "开启画中画悬浮歌词",
 							style = MaterialTheme.typography.bodyMedium,
 							fontWeight = FontWeight.Medium,
 							color = MaterialTheme.colorScheme.onSurface,
+							maxLines = 1,
+							overflow = TextOverflow.Ellipsis,
 						)
-						FlowRow(
-							horizontalArrangement = Arrangement.spacedBy(8.dp),
-							verticalArrangement = Arrangement.spacedBy(6.dp),
-						) {
-							listOf(
-								Triple("字体加粗", prefs.pipLyricsBold) {
-									onUpdatePrefs { it.copy(pipLyricsBold = !prefs.pipLyricsBold) }
-								},
-								Triple("文字描边阴影", prefs.pipLyricsStrokeEnabled) {
-									onUpdatePrefs { it.copy(pipLyricsStrokeEnabled = !prefs.pipLyricsStrokeEnabled) }
-								},
-							).forEach { (chipLabel, chipSelected, onChipClick) ->
-								FilterChip(
-									selected = chipSelected,
-									onClick = onChipClick,
-									shape = CircleShape,
-									label = { Text(chipLabel, maxLines = 1) },
-									leadingIcon = if (chipSelected) {
-										{
-											Icon(
-												imageVector = Icons.Rounded.Check,
-												contentDescription = null,
-												modifier = Modifier.size(16.dp),
-											)
-										}
-									} else {
-										null
-									},
-								)
-							}
-						}
+						Text(
+							text = subtitle,
+							style = MaterialTheme.typography.bodySmall,
+							color = subtitleColor,
+							maxLines = 1,
+							overflow = TextOverflow.Ellipsis,
+						)
 					}
-
-					IosPipChoiceRow(
-						label = "背景风格",
-						options = listOf(
-							"dark" to "深邃夜幕",
-							"translucent" to "柔雾磨砂",
-							"light" to "纯净浅白",
+					Switch(
+						checked = prefs.pipLyricsEnabled,
+						enabled = canToggleEnabled,
+						onCheckedChange = { checked ->
+							onUpdatePrefs { it.copy(pipLyricsEnabled = checked) }
+						},
+						colors = SwitchDefaults.colors(
+							checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+							checkedTrackColor = MaterialTheme.colorScheme.primary,
 						),
-						selectedKey = safeBgStyle,
-						stacked = true,
-						onSelect = { style ->
-							onUpdatePrefs { it.copy(pipLyricsBgStyle = style) }
-						},
 					)
+				}
 
-					IosPipSliderSection(
-						label = "背景不透明度",
-						valueLabel = "${(safeBgAlpha * 100f).roundToInt()}%",
-						value = safeBgAlpha,
-						valueRange = 0.35f..1.0f,
-						steps = 0,
-						onValueChange = { raw ->
-							val rounded = ((raw * 100f).roundToInt() / 100f).coerceIn(0.35f, 1.0f)
-							if (abs(rounded - safeBgAlpha) >= 0.005f) {
-								onUpdatePrefs { it.copy(pipLyricsBgAlpha = rounded) }
-							}
-						},
-					)
+				AnimatedVisibility(visible = prefs.pipLyricsEnabled) {
+					Column(modifier = Modifier.fillMaxWidth()) {
+						IosHairlineDivider(startIndent = 14.dp)
+						Column(
+							modifier = Modifier
+								.fillMaxWidth()
+								.padding(horizontal = 14.dp, vertical = 10.dp),
+							verticalArrangement = Arrangement.spacedBy(10.dp),
+						) {
+							Row(
+								modifier = Modifier.fillMaxWidth(),
+								horizontalArrangement = Arrangement.spacedBy(8.dp),
+								verticalAlignment = Alignment.CenterVertically,
+							) {
+								FilledTonalButton(
+									onClick = {
+										if (isPipActive) {
+											IosPipLyricsBridge.stopPictureInPicture()
+										} else {
+											IosPipLyricsBridge.startPictureInPicture()
+										}
+									},
+									enabled = isPipSupported || isPipActive,
+									shape = RoundedCornerShape(10.dp),
+									contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+									modifier = Modifier
+										.weight(1f)
+										.height(34.dp),
+								) {
+									Text(
+										text = if (isPipActive) "关闭画中画" else "立即开启画中画",
+										maxLines = 1,
+										overflow = TextOverflow.Ellipsis,
+									)
+								}
 
-					Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-						Row(
-							modifier = Modifier.fillMaxWidth(),
-							horizontalArrangement = Arrangement.SpaceBetween,
-							verticalAlignment = Alignment.CenterVertically,
-						) {
-							Text(
-								text = "文字颜色",
-								style = MaterialTheme.typography.bodyMedium,
-								fontWeight = FontWeight.Medium,
-								color = MaterialTheme.colorScheme.onSurface,
-							)
-							Text(
-								text = safeColorHex,
-								style = MaterialTheme.typography.labelMedium.tabularNums(),
-								color = MaterialTheme.colorScheme.onSurfaceVariant,
-							)
-						}
-						FlowRow(
-							horizontalArrangement = Arrangement.spacedBy(10.dp),
-							verticalArrangement = Arrangement.spacedBy(8.dp),
-						) {
-							IOS_PIP_LYRICS_COLOR_PRESETS.forEach { (hex, _) ->
-								val selected = safeColorHex.equals(hex, ignoreCase = true)
-								val swatchColor = parseIosLyricsHexColorOrNull(hex) ?: Color.White
+								val badgeText = when {
+									!isPipSupported -> "不支持"
+									isPipActive -> "运行中"
+									else -> "待命中"
+								}
 								Box(
 									modifier = Modifier
-										.size(32.dp)
 										.clip(CircleShape)
-										.border(
-											width = if (selected) 2.dp else IosHairlineWidth,
-											color = if (selected) {
-												MaterialTheme.colorScheme.primary
-											} else {
-												MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+										.background(
+											when {
+												!isPipSupported -> MaterialTheme.colorScheme.errorContainer
+												isPipActive -> MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+												else -> MaterialTheme.colorScheme.surfaceContainerHigh
 											},
-											shape = CircleShape,
 										)
-										.clickable {
-											onUpdatePrefs { it.copy(pipLyricsColorHex = hex) }
-										}
-										.padding(3.dp)
-										.clip(CircleShape)
-										.background(swatchColor)
-										.border(
-											width = IosHairlineWidth,
-											color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f),
-											shape = CircleShape,
-										),
+										.padding(horizontal = 10.dp, vertical = 6.dp),
 									contentAlignment = Alignment.Center,
 								) {
-									if (selected) {
+									Text(
+										text = badgeText,
+										style = MaterialTheme.typography.labelSmall,
+										fontWeight = FontWeight.SemiBold,
+										color = when {
+											!isPipSupported -> MaterialTheme.colorScheme.onErrorContainer
+											isPipActive -> MaterialTheme.colorScheme.primary
+											else -> MaterialTheme.colorScheme.onSurfaceVariant
+										},
+										maxLines = 1,
+										softWrap = false,
+									)
+								}
+							}
+
+							if (!lastError.isNullOrBlank()) {
+								val errShape = RoundedCornerShape(10.dp)
+								Row(
+									modifier = Modifier
+										.fillMaxWidth()
+										.clip(errShape)
+										.background(MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.72f))
+										.border(
+											width = IosHairlineWidth,
+											color = MaterialTheme.colorScheme.error.copy(alpha = 0.35f),
+											shape = errShape,
+										)
+										.padding(horizontal = 10.dp, vertical = 6.dp),
+									horizontalArrangement = Arrangement.spacedBy(8.dp),
+									verticalAlignment = Alignment.CenterVertically,
+								) {
+									Text(
+										text = lastError.orEmpty(),
+										style = MaterialTheme.typography.bodySmall,
+										color = MaterialTheme.colorScheme.onErrorContainer,
+										modifier = Modifier.weight(1f),
+									)
+									Box(
+										modifier = Modifier
+											.size(24.dp)
+											.clip(CircleShape)
+											.clickable { IosPipLyricsBridge.clearError() },
+										contentAlignment = Alignment.Center,
+									) {
 										Icon(
-											imageVector = Icons.Rounded.Check,
-											contentDescription = null,
-											tint = if (swatchColor.luminance() > 0.6f) Color.Black else Color.White,
-											modifier = Modifier.size(14.dp),
+											imageVector = Icons.Rounded.Close,
+											contentDescription = "清除错误提示",
+											tint = MaterialTheme.colorScheme.onErrorContainer,
+											modifier = Modifier.size(16.dp),
 										)
 									}
 								}
 							}
+
+							IosPipSegmentTabs(
+								selectedIndex = activeTab,
+								labels = listOf("外观", "行为"),
+								onSelect = { activeTab = it },
+							)
+
+							if (activeTab == 0) {
+								Column(
+									modifier = Modifier.fillMaxWidth(),
+									verticalArrangement = Arrangement.spacedBy(8.dp),
+								) {
+									IosPipInlineChoiceRow(
+										label = "显示行数",
+										options = listOf("single" to "单行紧凑", "double" to "双行预览"),
+										selectedKey = if (prefs.pipLyricsDoubleLine) "double" else "single",
+										onSelect = { key ->
+											onUpdatePrefs { it.copy(pipLyricsDoubleLine = key == "double") }
+										},
+									)
+
+									IosPipSliderSection(
+										label = "歌词字号",
+										valueLabel = "${safeFontPt.roundToInt()} pt",
+										value = safeFontPt,
+										valueRange = 14f..26f,
+										steps = 11,
+										onValueChange = { raw ->
+											val stepped = raw.roundToInt().toFloat().coerceIn(14f, 26f)
+											if (abs(stepped - safeFontPt) >= 0.5f) {
+												onUpdatePrefs { it.copy(pipLyricsFontSizePt = stepped) }
+											}
+										},
+									)
+
+									IosPipInlineChoiceRow(
+										label = "对齐方式",
+										options = listOf("start" to "左对齐", "center" to "居中", "end" to "右对齐"),
+										selectedKey = safeAlign,
+										onSelect = { align ->
+											onUpdatePrefs { it.copy(pipLyricsAlign = align) }
+										},
+									)
+
+									Row(
+										modifier = Modifier.fillMaxWidth(),
+										horizontalArrangement = Arrangement.spacedBy(10.dp),
+										verticalAlignment = Alignment.CenterVertically,
+									) {
+										Text(
+											text = "字体样式",
+											style = MaterialTheme.typography.bodyMedium,
+											fontWeight = FontWeight.Medium,
+											color = MaterialTheme.colorScheme.onSurface,
+											maxLines = 1,
+											softWrap = false,
+										)
+										Row(
+											modifier = Modifier.weight(1f),
+											horizontalArrangement = Arrangement.spacedBy(6.dp),
+											verticalAlignment = Alignment.CenterVertically,
+										) {
+											IosPipToggleCapsule(
+												label = "加粗",
+												checked = prefs.pipLyricsBold,
+												onClick = {
+													onUpdatePrefs { it.copy(pipLyricsBold = !it.pipLyricsBold) }
+												},
+												height = 30.dp,
+												capsule = true,
+												modifier = Modifier.weight(1f),
+											)
+											IosPipToggleCapsule(
+												label = "描边阴影",
+												checked = prefs.pipLyricsStrokeEnabled,
+												onClick = {
+													onUpdatePrefs { it.copy(pipLyricsStrokeEnabled = !it.pipLyricsStrokeEnabled) }
+												},
+												height = 30.dp,
+												capsule = true,
+												modifier = Modifier.weight(1f),
+											)
+										}
+									}
+
+									IosPipInlineChoiceRow(
+										label = "背景风格",
+										options = listOf(
+											"dark" to "夜幕",
+											"translucent" to "磨砂",
+											"light" to "浅白",
+										),
+										selectedKey = safeBgStyle,
+										onSelect = { style ->
+											onUpdatePrefs { it.copy(pipLyricsBgStyle = style) }
+										},
+									)
+
+									IosPipSliderSection(
+										label = "背景不透明度",
+										valueLabel = "${(safeBgAlpha * 100f).roundToInt()}%",
+										value = safeBgAlpha,
+										valueRange = 0.35f..1.0f,
+										steps = 0,
+										onValueChange = { raw ->
+											val rounded = ((raw * 100f).roundToInt() / 100f).coerceIn(0.35f, 1.0f)
+											if (abs(rounded - safeBgAlpha) >= 0.005f) {
+												onUpdatePrefs { it.copy(pipLyricsBgAlpha = rounded) }
+											}
+										},
+									)
+
+									Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+										Row(
+											modifier = Modifier.fillMaxWidth(),
+											horizontalArrangement = Arrangement.SpaceBetween,
+											verticalAlignment = Alignment.CenterVertically,
+										) {
+											Text(
+												text = "文字颜色",
+												style = MaterialTheme.typography.bodyMedium,
+												fontWeight = FontWeight.Medium,
+												color = MaterialTheme.colorScheme.onSurface,
+											)
+											Text(
+												text = safeColorHex,
+												style = MaterialTheme.typography.labelMedium.tabularNums(),
+												color = MaterialTheme.colorScheme.onSurfaceVariant,
+											)
+										}
+										Row(
+											modifier = Modifier.fillMaxWidth(),
+											horizontalArrangement = Arrangement.spacedBy(8.dp),
+											verticalAlignment = Alignment.CenterVertically,
+										) {
+											IOS_PIP_LYRICS_COLOR_PRESETS.forEach { (hex, _) ->
+												val selected = safeColorHex.equals(hex, ignoreCase = true)
+												val swatchColor = parseIosLyricsHexColorOrNull(hex) ?: Color.White
+												Box(
+													modifier = Modifier
+														.size(26.dp)
+														.clip(CircleShape)
+														.border(
+															width = if (selected) 1.5.dp else IosHairlineWidth,
+															color = if (selected) {
+																MaterialTheme.colorScheme.primary
+															} else {
+																MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+															},
+															shape = CircleShape,
+														)
+														.clickable {
+															onUpdatePrefs { it.copy(pipLyricsColorHex = hex) }
+														}
+														.padding(2.dp)
+														.clip(CircleShape)
+														.background(swatchColor)
+														.border(
+															width = IosHairlineWidth,
+															color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f),
+															shape = CircleShape,
+														),
+													contentAlignment = Alignment.Center,
+												) {
+													if (selected) {
+														Icon(
+															imageVector = Icons.Rounded.Check,
+															contentDescription = null,
+															tint = if (swatchColor.luminance() > 0.6f) Color.Black else Color.White,
+															modifier = Modifier.size(12.dp),
+														)
+													}
+												}
+											}
+										}
+									}
+								}
+							} else {
+								Column(
+									modifier = Modifier.fillMaxWidth(),
+									verticalArrangement = Arrangement.spacedBy(8.dp),
+								) {
+									Column(
+										modifier = Modifier.fillMaxWidth(),
+										verticalArrangement = Arrangement.spacedBy(6.dp),
+									) {
+										Row(
+											modifier = Modifier.fillMaxWidth(),
+											horizontalArrangement = Arrangement.spacedBy(8.dp),
+										) {
+											IosPipToggleCapsule(
+												label = "切后台自动开启",
+												checked = prefs.pipLyricsAutoStartOnBackground,
+												onClick = {
+													onUpdatePrefs {
+														it.copy(pipLyricsAutoStartOnBackground = !it.pipLyricsAutoStartOnBackground)
+													}
+												},
+												height = 34.dp,
+												modifier = Modifier.weight(1f),
+											)
+											IosPipToggleCapsule(
+												label = "超长歌词滚动",
+												checked = prefs.pipLyricsMarqueeEnabled,
+												onClick = {
+													onUpdatePrefs {
+														it.copy(pipLyricsMarqueeEnabled = !it.pipLyricsMarqueeEnabled)
+													}
+												},
+												height = 34.dp,
+												modifier = Modifier.weight(1f),
+											)
+										}
+										Row(
+											modifier = Modifier.fillMaxWidth(),
+											horizontalArrangement = Arrangement.spacedBy(8.dp),
+										) {
+											IosPipToggleCapsule(
+												label = "无歌词时显示歌名",
+												checked = prefs.pipLyricsShowTitleFallback,
+												onClick = {
+													onUpdatePrefs {
+														it.copy(pipLyricsShowTitleFallback = !it.pipLyricsShowTitleFallback)
+													}
+												},
+												height = 34.dp,
+												modifier = Modifier.weight(1f),
+											)
+											Spacer(modifier = Modifier.weight(1f))
+										}
+									}
+
+									AnimatedVisibility(visible = prefs.pipLyricsMarqueeEnabled) {
+										IosPipInlineChoiceRow(
+											label = "滚动速度",
+											options = listOf("slow" to "慢", "normal" to "中", "fast" to "快"),
+											selectedKey = safeMarqueeSpeed,
+											onSelect = { speed ->
+												onUpdatePrefs { it.copy(pipLyricsMarqueeSpeed = speed) }
+											},
+										)
+									}
+								}
+							}
+
+							OutlinedButton(
+								onClick = { resetIosPipLyricsStyle(onUpdatePrefs) },
+								enabled = !isDefaultStyle,
+								shape = RoundedCornerShape(10.dp),
+								contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+								border = BorderStroke(
+									width = IosHairlineWidth,
+									color = MaterialTheme.colorScheme.outline.copy(alpha = if (isDefaultStyle) 0.25f else 0.45f),
+								),
+								modifier = Modifier
+									.fillMaxWidth()
+									.height(34.dp),
+							) {
+								Text(
+									text = "恢复悬浮歌词默认样式",
+									maxLines = 1,
+									overflow = TextOverflow.Ellipsis,
+								)
+							}
 						}
-					}
-
-					IosPipInlineSwitchRow(
-						title = "超长歌词自动滚动",
-						checked = prefs.pipLyricsMarqueeEnabled,
-						onCheckedChange = { checked ->
-							onUpdatePrefs { it.copy(pipLyricsMarqueeEnabled = checked) }
-						},
-					)
-
-					AnimatedVisibility(visible = prefs.pipLyricsMarqueeEnabled) {
-						IosPipChoiceRow(
-							label = "滚动速度",
-							options = listOf("slow" to "慢", "normal" to "中", "fast" to "快"),
-							selectedKey = safeMarqueeSpeed,
-							onSelect = { speed ->
-								onUpdatePrefs { it.copy(pipLyricsMarqueeSpeed = speed) }
-							},
-						)
-					}
-
-					IosPipInlineSwitchRow(
-						title = "无歌词时显示歌名",
-						checked = prefs.pipLyricsShowTitleFallback,
-						onCheckedChange = { checked ->
-							onUpdatePrefs { it.copy(pipLyricsShowTitleFallback = checked) }
-						},
-					)
-
-					OutlinedButton(
-						onClick = { resetIosPipLyricsStyle(onUpdatePrefs) },
-						enabled = !isDefaultStyle,
-						shape = RoundedCornerShape(10.dp),
-						border = BorderStroke(
-							width = IosHairlineWidth,
-							color = MaterialTheme.colorScheme.outline.copy(alpha = if (isDefaultStyle) 0.25f else 0.45f),
-						),
-						modifier = Modifier.fillMaxWidth(),
-					) {
-						Text("恢复悬浮歌词默认样式")
 					}
 				}
 			}
@@ -3342,98 +3472,185 @@ internal fun IosPipLyricsSettingsCard(
 }
 
 @Composable
-private fun IosPipInlineSwitchRow(
-	title: String,
-	checked: Boolean,
-	onCheckedChange: (Boolean) -> Unit,
+private fun IosPipSegmentTabs(
+	selectedIndex: Int,
+	labels: List<String>,
+	onSelect: (Int) -> Unit,
+	modifier: Modifier = Modifier,
 ) {
+	val containerShape = RoundedCornerShape(10.dp)
+	val itemShape = RoundedCornerShape(8.dp)
 	Row(
-		modifier = Modifier
+		modifier = modifier
 			.fillMaxWidth()
-			.clickable { onCheckedChange(!checked) }
-			.padding(vertical = 2.dp),
+			.height(32.dp)
+			.clip(containerShape)
+			.background(MaterialTheme.colorScheme.surfaceContainerHigh)
+			.border(
+				width = IosHairlineWidth,
+				color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f),
+				shape = containerShape,
+			)
+			.padding(2.dp),
+		horizontalArrangement = Arrangement.spacedBy(2.dp),
 		verticalAlignment = Alignment.CenterVertically,
-		horizontalArrangement = Arrangement.SpaceBetween,
+	) {
+		labels.forEachIndexed { index, label ->
+			val selected = index == selectedIndex
+			Box(
+				modifier = Modifier
+					.weight(1f)
+					.fillMaxHeight()
+					.clip(itemShape)
+					.background(if (selected) MaterialTheme.colorScheme.primary else Color.Transparent)
+					.clickable { onSelect(index) },
+				contentAlignment = Alignment.Center,
+			) {
+				Text(
+					text = label,
+					style = MaterialTheme.typography.labelMedium,
+					fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+					color = if (selected) {
+						MaterialTheme.colorScheme.onPrimary
+					} else {
+						MaterialTheme.colorScheme.onSurfaceVariant
+					},
+					maxLines = 1,
+					softWrap = false,
+					overflow = TextOverflow.Ellipsis,
+				)
+			}
+		}
+	}
+}
+
+@Composable
+private fun IosPipInlineChoiceRow(
+	label: String,
+	options: List<Pair<String, String>>,
+	selectedKey: String,
+	onSelect: (String) -> Unit,
+) {
+	val containerShape = RoundedCornerShape(9.dp)
+	val pillShape = RoundedCornerShape(7.dp)
+	Row(
+		modifier = Modifier.fillMaxWidth(),
+		horizontalArrangement = Arrangement.spacedBy(10.dp),
+		verticalAlignment = Alignment.CenterVertically,
 	) {
 		Text(
-			text = title,
+			text = label,
 			style = MaterialTheme.typography.bodyMedium,
 			fontWeight = FontWeight.Medium,
 			color = MaterialTheme.colorScheme.onSurface,
 			maxLines = 1,
-			overflow = TextOverflow.Ellipsis,
-			modifier = Modifier.weight(1f),
+			softWrap = false,
 		)
-		Spacer(modifier = Modifier.width(12.dp))
-		Switch(
-			checked = checked,
-			onCheckedChange = onCheckedChange,
-			colors = SwitchDefaults.colors(
-				checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
-				checkedTrackColor = MaterialTheme.colorScheme.primary,
-			),
-		)
-	}
-}
-
-@Composable
-private fun IosPipChoiceRow(
-	label: String,
-	options: List<Pair<String, String>>,
-	selectedKey: String,
-	stacked: Boolean = false,
-	onSelect: (String) -> Unit,
-) {
-	if (stacked) {
-		Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-			Text(
-				text = label,
-				style = MaterialTheme.typography.bodyMedium,
-				fontWeight = FontWeight.Medium,
-				color = MaterialTheme.colorScheme.onSurface,
-			)
-			Row(
-				modifier = Modifier.fillMaxWidth(),
-				horizontalArrangement = Arrangement.spacedBy(6.dp),
-			) {
-				options.forEach { (key, text) ->
-					IosSettingsChoicePill(
-						label = text,
-						selected = selectedKey == key,
-						onClick = { onSelect(key) },
-						modifier = Modifier.weight(1f),
+		Row(
+			modifier = Modifier
+				.weight(1f)
+				.height(30.dp)
+				.clip(containerShape)
+				.background(MaterialTheme.colorScheme.surfaceContainerHigh)
+				.border(
+					width = IosHairlineWidth,
+					color = MaterialTheme.colorScheme.outline.copy(alpha = 0.22f),
+					shape = containerShape,
+				)
+				.padding(2.dp),
+			horizontalArrangement = Arrangement.spacedBy(2.dp),
+			verticalAlignment = Alignment.CenterVertically,
+		) {
+			options.forEach { (key, text) ->
+				val selected = selectedKey == key
+				Box(
+					modifier = Modifier
+						.weight(1f)
+						.fillMaxHeight()
+						.clip(pillShape)
+						.background(if (selected) MaterialTheme.colorScheme.primary else Color.Transparent)
+						.clickable { onSelect(key) }
+						.padding(horizontal = 4.dp),
+					contentAlignment = Alignment.Center,
+				) {
+					Text(
+						text = text,
+						style = MaterialTheme.typography.labelSmall,
+						fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+						color = if (selected) {
+							MaterialTheme.colorScheme.onPrimary
+						} else {
+							MaterialTheme.colorScheme.onSurfaceVariant
+						},
+						maxLines = 1,
+						softWrap = false,
+						overflow = TextOverflow.Ellipsis,
 					)
 				}
 			}
 		}
-	} else {
+	}
+}
+
+@Composable
+private fun IosPipToggleCapsule(
+	label: String,
+	checked: Boolean,
+	onClick: () -> Unit,
+	modifier: Modifier = Modifier,
+	height: Dp = 32.dp,
+	capsule: Boolean = false,
+) {
+	val shape = if (capsule) CircleShape else RoundedCornerShape(10.dp)
+	Box(
+		modifier = modifier
+			.height(height)
+			.clip(shape)
+			.background(
+				if (checked) {
+					MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+				} else {
+					MaterialTheme.colorScheme.surfaceContainerHigh
+				},
+			)
+			.border(
+				width = if (checked) 1.dp else IosHairlineWidth,
+				color = if (checked) {
+					MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+				} else {
+					MaterialTheme.colorScheme.outline.copy(alpha = 0.28f)
+				},
+				shape = shape,
+			)
+			.clickable(onClick = onClick)
+			.padding(horizontal = 8.dp),
+		contentAlignment = Alignment.Center,
+	) {
 		Row(
-			modifier = Modifier.fillMaxWidth(),
-			horizontalArrangement = Arrangement.SpaceBetween,
+			horizontalArrangement = Arrangement.spacedBy(4.dp),
 			verticalAlignment = Alignment.CenterVertically,
 		) {
+			if (checked) {
+				Icon(
+					imageVector = Icons.Rounded.Check,
+					contentDescription = null,
+					tint = MaterialTheme.colorScheme.primary,
+					modifier = Modifier.size(14.dp),
+				)
+			}
 			Text(
 				text = label,
-				style = MaterialTheme.typography.bodyMedium,
-				fontWeight = FontWeight.Medium,
-				color = MaterialTheme.colorScheme.onSurface,
+				style = MaterialTheme.typography.labelSmall,
+				fontWeight = if (checked) FontWeight.SemiBold else FontWeight.Medium,
+				color = if (checked) {
+					MaterialTheme.colorScheme.primary
+				} else {
+					MaterialTheme.colorScheme.onSurfaceVariant
+				},
 				maxLines = 1,
+				softWrap = false,
 				overflow = TextOverflow.Ellipsis,
 			)
-			Spacer(modifier = Modifier.width(12.dp))
-			Row(
-				modifier = Modifier.width(172.dp),
-				horizontalArrangement = Arrangement.spacedBy(6.dp),
-			) {
-				options.forEach { (key, text) ->
-					IosSettingsChoicePill(
-						label = text,
-						selected = selectedKey == key,
-						onClick = { onSelect(key) },
-						modifier = Modifier.weight(1f),
-					)
-				}
-			}
 		}
 	}
 }
@@ -3447,7 +3664,7 @@ private fun IosPipSliderSection(
 	steps: Int,
 	onValueChange: (Float) -> Unit,
 ) {
-	Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+	Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
 		Row(
 			modifier = Modifier.fillMaxWidth(),
 			horizontalArrangement = Arrangement.SpaceBetween,
@@ -3466,18 +3683,11 @@ private fun IosPipSliderSection(
 				color = MaterialTheme.colorScheme.primary,
 			)
 		}
-		Slider(
+		IosCompactSlider(
 			value = value,
 			onValueChange = onValueChange,
 			valueRange = valueRange,
 			steps = steps,
-			modifier = Modifier.fillMaxWidth(),
-			colors = SliderDefaults.colors(
-				thumbColor = MaterialTheme.colorScheme.primary,
-				activeTrackColor = MaterialTheme.colorScheme.primary,
-				activeTickColor = Color.Transparent,
-				inactiveTickColor = Color.Transparent,
-			),
 		)
 	}
 }
