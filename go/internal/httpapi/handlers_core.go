@@ -272,8 +272,9 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "创建会话失败")
 		return
 	}
-	clearLegacyRootCookie(w, s.deps.CookieSecure)
-	auth.SetSessionCookie(w, token, s.deps.CookieSecure)
+	secure := s.sessionCookieSecure(r)
+	clearLegacyRootCookie(w, secure)
+	auth.SetSessionCookie(w, token, secure)
 	s.pushLog("info", "Web 用户登录成功 ("+ip+")", "system", "")
 	writeJSON(w, http.StatusOK, map[string]any{"success": true})
 }
@@ -287,8 +288,9 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 			s.deps.Sessions.Delete(c.Value)
 		}
 	}
-	auth.ClearSessionCookie(w, s.deps.CookieSecure)
-	clearLegacyRootCookie(w, s.deps.CookieSecure)
+	secure := s.sessionCookieSecure(r)
+	auth.ClearSessionCookie(w, secure)
+	clearLegacyRootCookie(w, secure)
 	s.pushLog("info", "Web 用户已退出登录 ("+s.clientIP(r)+")", "system", "")
 	writeJSON(w, http.StatusOK, map[string]any{"success": true})
 }
