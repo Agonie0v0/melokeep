@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"net/http"
 	"net/url"
@@ -28,6 +29,50 @@ import (
 )
 
 var contentRangeRe = regexp.MustCompile(`^bytes (\d+)-(\d+)/(\d+)$`)
+
+// hashFileContent returns the hex SHA-256 of a file's full content.
+func hashFileContent(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// feedHashPrefix streams the first n bytes of path into h, so a resumed
+// transfer's running hash covers the previously downloaded prefix too.
+func feedHashPrefix(h hash.Hash, path string, n int64) error {
+	if n <= 0 {
+		return nil
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	_, err = io.CopyN(h, f, n)
+	return err
+}
+
+// contentHashMatches reports whether sum satisfies both the checkpoint's
+// recorded hash (when present) and the provider-supplied expected hash
+// (when present). An empty stored/expected value imposes no constraint:
+// legacy checkpoints without a hash are treated as unverified and the
+// caller recomputes and persists the hash on success.
+func contentHashMatches(sum, stored, expected string) bool {
+	if s := strings.TrimSpace(stored); s != "" && !strings.EqualFold(sum, s) {
+		return false
+	}
+	if e := strings.TrimSpace(expected); e != "" && !strings.EqualFold(sum, e) {
+		return false
+	}
+	return true
+}
 
 type progressFn func(bytesDone int64, total *int64, detail string)
 
@@ -58,17 +103,36 @@ func transferHTTP(
 		hasSaved = true
 	}
 
+	partTampered := false
 	if hasSaved && saved.URLFingerprint == urlFP {
 		if info, err := os.Stat(partPath); err == nil {
 			diskSize := info.Size()
 			durable := saved.Checkpoint.Bytes
 			if saved.Complete && saved.Checkpoint.TotalBytes != nil && diskSize == *saved.Checkpoint.TotalBytes && diskSize > 0 {
-				if onProgress != nil {
-					onProgress(diskSize, saved.Checkpoint.TotalBytes, "已校验完整临时文件")
+				// Size equality alone does not prove integrity: re-read and
+				// hash the completed .part before trusting it. A same-size
+				// tampered/corrupted file is discarded and re-downloaded.
+				if sum, hErr := hashFileContent(partPath); hErr == nil {
+					if !contentHashMatches(sum, saved.Checkpoint.ContentSHA256, resolved.ExpectedSHA256) {
+						partTampered = true
+						_ = os.Truncate(partPath, 0)
+					} else {
+						if strings.TrimSpace(saved.Checkpoint.ContentSHA256) == "" {
+							// Legacy checkpoint without a hash: persist the
+							// recomputed hash so future runs can verify.
+							_ = st.UpsertTransferCheckpoint(ctx, model.TransferCheckpoint{
+								DownloadID: dl.ID, Attempt: dl.Attempt, TempPath: filepath.Base(partPath),
+								Bytes: diskSize, TotalBytes: saved.Checkpoint.TotalBytes, ContentSHA256: sum,
+							}, urlFP, saved.ValidatorType, saved.Validator, true)
+						}
+						if onProgress != nil {
+							onProgress(diskSize, saved.Checkpoint.TotalBytes, "已校验完整临时文件")
+						}
+						return diskSize, saved.Checkpoint.TotalBytes, "", nil
+					}
 				}
-				return diskSize, saved.Checkpoint.TotalBytes, "", nil
 			}
-			if saved.Validator != "" && durable > 0 {
+			if !partTampered && saved.Validator != "" && durable > 0 {
 				if diskSize > durable {
 					if tErr := os.Truncate(partPath, durable); tErr == nil {
 						offset = durable
@@ -125,17 +189,24 @@ func transferHTTP(
 		if cr == fmt.Sprintf("bytes */%d", offset) &&
 			saved.Checkpoint.TotalBytes != nil && *saved.Checkpoint.TotalBytes == offset &&
 			curVal != "" && curVal == saved.Validator {
-			_ = st.UpsertTransferCheckpoint(ctx, model.TransferCheckpoint{
-				DownloadID: dl.ID,
-				Attempt:    dl.Attempt,
-				TempPath:   filepath.Base(partPath),
-				Bytes:      offset,
-				TotalBytes: saved.Checkpoint.TotalBytes,
-			}, urlFP, saved.ValidatorType, saved.Validator, true)
-			if onProgress != nil {
-				onProgress(offset, saved.Checkpoint.TotalBytes, "已通过 416 校验完成下载")
+			// The 416 proof shows the server believes the file is complete;
+			// still verify the local bytes by hash before trusting them.
+			// On mismatch, fall through to a full re-download below.
+			if sum, hErr := hashFileContent(partPath); hErr == nil &&
+				contentHashMatches(sum, saved.Checkpoint.ContentSHA256, resolved.ExpectedSHA256) {
+				_ = st.UpsertTransferCheckpoint(ctx, model.TransferCheckpoint{
+					DownloadID:    dl.ID,
+					Attempt:       dl.Attempt,
+					TempPath:      filepath.Base(partPath),
+					Bytes:         offset,
+					TotalBytes:    saved.Checkpoint.TotalBytes,
+					ContentSHA256: sum,
+				}, urlFP, saved.ValidatorType, saved.Validator, true)
+				if onProgress != nil {
+					onProgress(offset, saved.Checkpoint.TotalBytes, "已通过 416 校验完成下载")
+				}
+				return offset, saved.Checkpoint.TotalBytes, resp.Header.Get("Content-Type"), nil
 			}
-			return offset, saved.Checkpoint.TotalBytes, resp.Header.Get("Content-Type"), nil
 		}
 		_ = resp.Body.Close()
 		offset = 0
@@ -249,13 +320,17 @@ func transferHTTP(
 		return 0, nil, mime, model.WrapError(model.ErrUnavailable, http.StatusServiceUnavailable, "无法打开下载临时文件", err)
 	}
 
+	// contentHash holds the hex SHA-256 of the full content once the
+	// transfer completes; partial checkpoints leave it empty (unverified).
+	var contentHash string
 	saveCP := func(durable int64, complete bool) {
 		_ = st.UpsertTransferCheckpoint(context.Background(), model.TransferCheckpoint{
-			DownloadID: dl.ID,
-			Attempt:    dl.Attempt,
-			TempPath:   filepath.Base(partPath),
-			Bytes:      durable,
-			TotalBytes: total,
+			DownloadID:    dl.ID,
+			Attempt:       dl.Attempt,
+			TempPath:      filepath.Base(partPath),
+			Bytes:         durable,
+			TotalBytes:    total,
+			ContentSHA256: contentHash,
 		}, urlFP, valType, validator, complete)
 	}
 	saveCP(offset, false)
@@ -270,6 +345,17 @@ func transferHTTP(
 	}
 	if onProgress != nil {
 		onProgress(offset, total, detail)
+	}
+
+	// Hash the content as it is written (including any resumed prefix) so
+	// the completed checkpoint can record a verifiable content hash.
+	hasher := sha256.New()
+	if offset > 0 {
+		if hErr := feedHashPrefix(hasher, partPath, offset); hErr != nil {
+			_ = f.Close()
+			saveCP(offset, false)
+			return offset, total, mime, model.WrapError(model.ErrUnavailable, http.StatusServiceUnavailable, "校验下载临时文件已有内容失败", hErr)
+		}
 	}
 
 	buf := make([]byte, 32*1024)
@@ -299,6 +385,7 @@ func transferHTTP(
 				saveCP(written, false)
 				return written, total, mime, model.WrapError(model.ErrUnavailable, http.StatusServiceUnavailable, "写入下载临时文件失败", wErr)
 			}
+			_, _ = hasher.Write(chunk)
 			written += int64(n)
 			if maxBytes > 0 && written > maxBytes {
 				_ = f.Sync()
@@ -349,6 +436,16 @@ func transferHTTP(
 			Detail:    "下载未完成，已保留临时文件可继续下载",
 			Retryable: true,
 		}
+	}
+
+	contentHash = hex.EncodeToString(hasher.Sum(nil))
+	if exp := strings.TrimSpace(resolved.ExpectedSHA256); exp != "" && !strings.EqualFold(contentHash, exp) {
+		// The bytes do not match the provider-supplied digest: do not keep
+		// them for resume or publishing.
+		_ = os.Remove(partPath)
+		contentHash = ""
+		saveCP(0, false)
+		return written, total, mime, model.NewError(model.ErrInvalidResponse, http.StatusBadGateway, "下载内容 SHA-256 与音源提供的校验值不一致")
 	}
 
 	finalTotal := written
