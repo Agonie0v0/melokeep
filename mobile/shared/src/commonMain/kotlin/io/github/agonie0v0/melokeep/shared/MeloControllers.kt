@@ -14,6 +14,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlin.time.Clock
 
 enum class MeloQualityFilter {
 	ALL,
@@ -2064,20 +2065,26 @@ data class MeloSettingsUiState(
 	val connectionMessage: String? = null,
 	val errorMessage: String? = null,
 	val noticeMessage: String? = null,
+	val connectionHealth: MeloConnectionHealth = MeloConnectionHealth.UNCONFIGURED,
 )
 
 class MeloSettingsController(
 	private val apiClient: MeloKeepApiClient,
 	private val scope: CoroutineScope,
+	private val nowEpochMillis: () -> Long = { Clock.System.now().toEpochMilliseconds() },
 ) {
 	private val _state = MutableStateFlow(
 		MeloSettingsUiState(
 			serverConfig = apiClient.settingsStore.currentConfig(),
 			profiles = apiClient.settingsStore.profiles.value,
 			activeProfileId = apiClient.settingsStore.activeProfileId.value,
+			connectionHealth = apiClient.connectionHealth.value,
 		)
 	)
 	val state: StateFlow<MeloSettingsUiState> = _state.asStateFlow()
+
+	private var verifyConnectionJob: Job? = null
+	private var lastVerifiedConnectedAtMs: Long? = null
 
 	init {
 		scope.launch {
@@ -2095,6 +2102,49 @@ class MeloSettingsController(
 				_state.update { it.copy(activeProfileId = id) }
 			}
 		}
+		scope.launch {
+			apiClient.connectionHealth.collect { health ->
+				_state.update { it.copy(connectionHealth = health) }
+			}
+		}
+	}
+
+	fun verifyConnection(force: Boolean = false) {
+		val cfg = apiClient.settingsStore.currentConfig()
+		if (!cfg.isConfigured) {
+			verifyConnectionJob?.cancel()
+			lastVerifiedConnectedAtMs = null
+			apiClient.syncConnectionHealthForConfigChange()
+			_state.update { it.copy(connectionHealth = apiClient.connectionHealth.value) }
+			return
+		}
+		val currentHealth = apiClient.connectionHealth.value
+		val lastVerifiedAt = lastVerifiedConnectedAtMs
+		val elapsed = if (lastVerifiedAt != null) nowEpochMillis() - lastVerifiedAt else Long.MAX_VALUE
+		if (!force &&
+			currentHealth == MeloConnectionHealth.CONNECTED &&
+			_state.value.connectionHealth == MeloConnectionHealth.CONNECTED &&
+			elapsed in 0L until VERIFY_THROTTLE_MS
+		) {
+			return
+		}
+		if (!force && verifyConnectionJob?.isActive == true) {
+			return
+		}
+		verifyConnectionJob?.cancel()
+		verifyConnectionJob = scope.launch {
+			val result = apiClient.verifyConnection()
+			if (result == MeloConnectionHealth.CONNECTED) {
+				lastVerifiedConnectedAtMs = nowEpochMillis()
+			} else {
+				lastVerifiedConnectedAtMs = null
+			}
+			_state.update { it.copy(connectionHealth = apiClient.connectionHealth.value) }
+		}
+	}
+
+	internal suspend fun awaitVerifyForTest() {
+		verifyConnectionJob?.join()
 	}
 
 	fun updateDisplayName(name: String) {
@@ -2127,6 +2177,8 @@ class MeloSettingsController(
 		profileId: String? = null,
 		createNew: Boolean = false,
 	) {
+		verifyConnectionJob?.cancel()
+		lastVerifiedConnectedAtMs = null
 		scope.launch {
 			_state.update {
 				it.copy(
@@ -2161,6 +2213,7 @@ class MeloSettingsController(
 						activeProfileId = apiClient.settingsStore.activeProfileId.value,
 						engineConfig = cfg,
 						devices = devices,
+						connectionHealth = apiClient.connectionHealth.value,
 						connectionMessage = msg,
 						noticeMessage = msg,
 					)
@@ -2184,6 +2237,9 @@ class MeloSettingsController(
 			_state.update { it.copy(errorMessage = "未找到对应的服务器配置") }
 			return
 		}
+		verifyConnectionJob?.cancel()
+		lastVerifiedConnectedAtMs = null
+		apiClient.syncConnectionHealthForConfigChange()
 		_state.update {
 			it.copy(
 				serverConfig = switched,
@@ -2191,10 +2247,14 @@ class MeloSettingsController(
 				activeProfileId = apiClient.settingsStore.activeProfileId.value,
 				engineConfig = null,
 				devices = emptyList(),
+				connectionHealth = apiClient.connectionHealth.value,
 				connectionMessage = null,
 				errorMessage = null,
 				noticeMessage = "已切换到：${switched.effectiveName}",
 			)
+		}
+		if (switched.isConfigured) {
+			verifyConnection(force = true)
 		}
 		if (switched.isAuthenticated) {
 			loadConfig()
@@ -2206,6 +2266,11 @@ class MeloSettingsController(
 		val nextConfig = apiClient.settingsStore.deleteProfile(profileId)
 		val nextActiveId = apiClient.settingsStore.activeProfileId.value
 		val activeChanged = prevActiveId == profileId || nextActiveId != prevActiveId
+		if (activeChanged) {
+			verifyConnectionJob?.cancel()
+			lastVerifiedConnectedAtMs = null
+			apiClient.syncConnectionHealthForConfigChange()
+		}
 		_state.update {
 			it.copy(
 				serverConfig = nextConfig,
@@ -2213,6 +2278,7 @@ class MeloSettingsController(
 				activeProfileId = nextActiveId,
 				engineConfig = if (activeChanged) null else it.engineConfig,
 				devices = if (activeChanged) emptyList() else it.devices,
+				connectionHealth = if (activeChanged) apiClient.connectionHealth.value else it.connectionHealth,
 				connectionMessage = if (activeChanged) null else it.connectionMessage,
 				errorMessage = null,
 				noticeMessage = if (activeChanged && nextConfig.isConfigured) {
@@ -2222,12 +2288,17 @@ class MeloSettingsController(
 				},
 			)
 		}
+		if (activeChanged && nextConfig.isConfigured) {
+			verifyConnection(force = true)
+		}
 		if (activeChanged && nextConfig.isAuthenticated) {
 			loadConfig()
 		}
 	}
 
 	fun logout() {
+		verifyConnectionJob?.cancel()
+		lastVerifiedConnectedAtMs = null
 		scope.launch {
 			try {
 				apiClient.logout()
@@ -2235,6 +2306,7 @@ class MeloSettingsController(
 					it.copy(
 						engineConfig = null,
 						devices = emptyList(),
+						connectionHealth = apiClient.connectionHealth.value,
 						connectionMessage = "已退出 MeloKeep 登录",
 						noticeMessage = "已退出登录",
 					)
@@ -2402,6 +2474,10 @@ class MeloSettingsController(
 
 	fun clearNotice() {
 		_state.update { it.copy(noticeMessage = null) }
+	}
+
+	companion object {
+		private const val VERIFY_THROTTLE_MS = 15_000L
 	}
 }
 

@@ -44,6 +44,14 @@ data class MeloServerConfig(
 		get() = displayName.trim().ifBlank { "MeloKeep" }
 }
 
+enum class MeloConnectionHealth {
+	UNCONFIGURED,
+	CHECKING,
+	CONNECTED,
+	AUTH_EXPIRED,
+	UNREACHABLE,
+}
+
 @Serializable
 data class MeloServerProfile(
 	val id: String,
