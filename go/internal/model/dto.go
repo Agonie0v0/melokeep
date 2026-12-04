@@ -653,6 +653,9 @@ type SelfUpdateStatusDTO struct {
 	TargetImage string `json:"target_image,omitempty"`
 	StartedAt   string `json:"started_at,omitempty"`
 	Error       string `json:"error,omitempty"`
+	// Warning carries a human-readable security notice for the active mode
+	// (e.g. docker_socket self-update grants host-root-equivalent access).
+	Warning string `json:"warning,omitempty"`
 }
 
 // UpdateCommitDTO describes a single commit entry in the update changelog.
