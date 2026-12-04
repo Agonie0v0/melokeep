@@ -20,6 +20,21 @@ export interface AppearancePreferences {
 }
 
 export type LyricsAlign = "center" | "left";
+export type PreloadMode = "auto" | "fixed_mb" | "percent" | "metadata";
+
+export const PRELOAD_MODES: readonly PreloadMode[] = [
+  "auto",
+  "fixed_mb",
+  "percent",
+  "metadata",
+];
+export const DEFAULT_PRELOAD_MODE: PreloadMode = "auto";
+export const PRELOAD_SIZE_MB_MIN = 1;
+export const PRELOAD_SIZE_MB_MAX = 500;
+export const DEFAULT_PRELOAD_SIZE_MB = 20;
+export const PRELOAD_PERCENT_MIN = 5;
+export const PRELOAD_PERCENT_MAX = 100;
+export const DEFAULT_PRELOAD_PERCENT = 30;
 
 export const LYRICS_FONT_SIZE_MIN = 14;
 export const LYRICS_FONT_SIZE_MAX = 32;
@@ -56,7 +71,12 @@ export interface PlayerPreferences {
   lyrics_active_color?: string;
   lyrics_inactive_opacity?: number;
   lyrics_align?: LyricsAlign;
+  preload_mode?: PreloadMode;
+  preload_size_mb?: number;
+  preload_percent?: number;
 }
+
+export type PlayerPreferencesDTO = PlayerPreferences;
 
 export interface NavidromeViewPreferences {
   mode?: string;
@@ -86,6 +106,9 @@ export interface LocalPlayerState {
   lyricsActiveColor: string;
   lyricsInactiveOpacity: number;
   lyricsAlign: LyricsAlign;
+  preloadMode: PreloadMode;
+  preloadSizeMb: number;
+  preloadPercent: number;
 }
 
 const PLAYER_STORAGE_KEY = "melokeep-player";
@@ -102,6 +125,9 @@ export const DEFAULT_PLAYER_PREFS: LocalPlayerState = {
   lyricsActiveColor: "",
   lyricsInactiveOpacity: DEFAULT_LYRICS_INACTIVE_OPACITY,
   lyricsAlign: DEFAULT_LYRICS_ALIGN,
+  preloadMode: DEFAULT_PRELOAD_MODE,
+  preloadSizeMb: DEFAULT_PRELOAD_SIZE_MB,
+  preloadPercent: DEFAULT_PRELOAD_PERCENT,
 };
 
 export function sanitizeLyricsFontSize(
@@ -148,6 +174,66 @@ export function sanitizeLyricsAlign(
   fallback: LyricsAlign = DEFAULT_LYRICS_ALIGN,
 ): LyricsAlign {
   return value === "center" || value === "left" ? value : fallback;
+}
+
+export function sanitizePreloadMode(
+  value: unknown,
+  fallback: PreloadMode = DEFAULT_PRELOAD_MODE,
+): PreloadMode {
+  if (typeof value !== "string") return fallback;
+  const normalized = value.trim().toLowerCase();
+  return normalized === "auto" ||
+    normalized === "fixed_mb" ||
+    normalized === "percent" ||
+    normalized === "metadata"
+    ? normalized
+    : fallback;
+}
+
+export function sanitizePreloadSizeMb(
+  value: unknown,
+  fallback: number = DEFAULT_PRELOAD_SIZE_MB,
+): number {
+  if (
+    value === null ||
+    value === undefined ||
+    typeof value === "boolean" ||
+    typeof value === "object"
+  ) {
+    return fallback;
+  }
+  if (typeof value === "string" && value.trim() === "") {
+    return fallback;
+  }
+  const n = Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(
+    PRELOAD_SIZE_MB_MAX,
+    Math.max(PRELOAD_SIZE_MB_MIN, Math.round(n)),
+  );
+}
+
+export function sanitizePreloadPercent(
+  value: unknown,
+  fallback: number = DEFAULT_PRELOAD_PERCENT,
+): number {
+  if (
+    value === null ||
+    value === undefined ||
+    typeof value === "boolean" ||
+    typeof value === "object"
+  ) {
+    return fallback;
+  }
+  if (typeof value === "string" && value.trim() === "") {
+    return fallback;
+  }
+  const n = Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(
+    PRELOAD_PERCENT_MAX,
+    Math.max(PRELOAD_PERCENT_MIN, Math.round(n)),
+  );
 }
 
 export function sanitizePlaybackRate(
@@ -235,6 +321,15 @@ export function normalizePlayerPrefs(
       fallback.lyricsInactiveOpacity,
     ),
     lyricsAlign: sanitizeLyricsAlign(raw.lyricsAlign, fallback.lyricsAlign),
+    preloadMode: sanitizePreloadMode(raw.preloadMode, fallback.preloadMode),
+    preloadSizeMb: sanitizePreloadSizeMb(
+      raw.preloadSizeMb,
+      fallback.preloadSizeMb,
+    ),
+    preloadPercent: sanitizePreloadPercent(
+      raw.preloadPercent,
+      fallback.preloadPercent,
+    ),
   };
 }
 
@@ -256,6 +351,9 @@ export function parsePlayerPreferences(
       lyricsActiveColor: dto.lyrics_active_color,
       lyricsInactiveOpacity: dto.lyrics_inactive_opacity,
       lyricsAlign: dto.lyrics_align,
+      preloadMode: dto.preload_mode,
+      preloadSizeMb: dto.preload_size_mb,
+      preloadPercent: dto.preload_percent,
     },
     fallback,
   );
@@ -277,8 +375,15 @@ export function toPlayerPreferences(
     lyrics_active_color: clean.lyricsActiveColor,
     lyrics_inactive_opacity: clean.lyricsInactiveOpacity,
     lyrics_align: clean.lyricsAlign,
+    preload_mode: clean.preloadMode,
+    preload_size_mb: clean.preloadSizeMb,
+    preload_percent: clean.preloadPercent,
   };
 }
+
+export const sanitizeLocalPlayer = normalizePlayerPrefs;
+export const playerPrefsFromDTO = parsePlayerPreferences;
+export const playerPrefsToDTO = toPlayerPreferences;
 
 export function loadInitialPlayerPrefs(): LocalPlayerState {
   try {

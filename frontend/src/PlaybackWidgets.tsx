@@ -7,6 +7,11 @@ import {
 } from "react";
 import { Lyrics } from "./components";
 import { clock, type LyricLine } from "./lyrics";
+import {
+  formatPlaybackBufferStatus,
+  playbackBuffer,
+  type PlaybackBufferState,
+} from "./playback-buffer";
 import { playbackClock } from "./playback-clock";
 import {
   DEFAULT_PLAYBACK_RATE,
@@ -141,6 +146,35 @@ export function usePlaybackTime(): number {
   );
 }
 
+export function usePlaybackBuffer(): PlaybackBufferState {
+  return useSyncExternalStore(
+    playbackBuffer.subscribe,
+    playbackBuffer.get,
+    playbackBuffer.get,
+  );
+}
+
+export function PlaybackBufferStatus({
+  compact = false,
+  className = "",
+}: {
+  compact?: boolean;
+  className?: string;
+}) {
+  const buffer = usePlaybackBuffer();
+  const status = formatPlaybackBufferStatus(buffer);
+  if (!status) return null;
+  return (
+    <span
+      className={`playback-buffer-badge is-${status.tone} ${compact ? "compact" : ""} ${className}`.trim()}
+      title={status.title}
+      aria-label={status.title}
+    >
+      {status.text}
+    </span>
+  );
+}
+
 export function PlaybackTimeline({
   duration,
   onSeek,
@@ -155,9 +189,14 @@ export function PlaybackTimeline({
   className?: string;
 }) {
   const time = usePlaybackTime();
+  const buffer = usePlaybackBuffer();
   const max = duration || 1;
   const clamped = Math.min(time, max);
-  const pct = duration ? Math.min(100, (time / duration) * 100) : 0;
+  const pct = duration
+    ? Math.min(100, Math.max(0, (time / duration) * 100))
+    : 0;
+  const bufferedPct =
+    !disabled && duration ? Math.min(100, Math.max(0, buffer.bufferedPct)) : 0;
 
   return (
     <div className={className}>
@@ -169,7 +208,12 @@ export function PlaybackTimeline({
         max={max}
         step=".1"
         value={clamped}
-        style={{ "--progress": `${pct}%` } as CSSProperties}
+        style={
+          {
+            "--progress": `${pct}%`,
+            "--buffered": `${bufferedPct}%`,
+          } as CSSProperties
+        }
         onChange={(e) => onSeek(Number(e.target.value))}
         disabled={disabled}
       />

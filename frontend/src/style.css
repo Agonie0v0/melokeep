@@ -1387,9 +1387,14 @@ tr.current {
     to right,
     var(--ink) 0%,
     var(--ink) var(--progress, 0%),
-    var(--line) var(--progress, 0%),
+    color-mix(in srgb, var(--ink) 32%, var(--line)) var(--progress, 0%),
+    color-mix(in srgb, var(--ink) 32%, var(--line))
+      max(var(--progress, 0%), var(--buffered, var(--progress, 0%))),
+    var(--line) max(var(--progress, 0%), var(--buffered, var(--progress, 0%))),
     var(--line) 100%
   );
+  transition: none;
+  animation: none;
   outline: none;
   cursor: pointer;
   padding: 0;
@@ -1432,6 +1437,7 @@ tr.current {
 }
 .now-controls .timeline span {
   min-width: 32px;
+  font-variant-numeric: tabular-nums;
 }
 .now-controls .timeline span:last-child {
   text-align: right;
@@ -3159,7 +3165,8 @@ tr.current {
 }
 .form-panel input,
 .form-panel select,
-.settings-section input:not([type="checkbox"]),
+.settings-section
+  input:not([type="checkbox"]):not([type="range"]):not([type="color"]),
 .settings-section select,
 .settings-section textarea,
 .form-label input,
@@ -3179,14 +3186,17 @@ tr.current {
 }
 :root[data-theme="dark"] .form-panel input,
 :root[data-theme="dark"] .form-panel select,
-:root[data-theme="dark"] .settings-section input:not([type="checkbox"]),
+:root[data-theme="dark"]
+  .settings-section
+  input:not([type="checkbox"]):not([type="range"]):not([type="color"]),
 :root[data-theme="dark"] .settings-section select,
 :root[data-theme="dark"] .settings-section textarea,
 :root[data-theme="dark"] .form-label input,
 :root[data-theme="dark"] .login-input {
   background: var(--subtle);
 }
-.settings-section input:not([type="checkbox"]),
+.settings-section
+  input:not([type="checkbox"]):not([type="range"]):not([type="color"]),
 .settings-section select,
 .form-panel input,
 .form-panel select,
@@ -3371,7 +3381,10 @@ tr.current {
 }
 .settings-section input[type="number"],
 .settings-section select,
-.settings-section input:not([type="checkbox"]):not([type="number"]) {
+.settings-section
+  input:not([type="checkbox"]):not([type="number"]):not([type="range"]):not(
+    [type="color"]
+  ) {
   width: 100%;
   max-width: none;
 }
