@@ -2644,8 +2644,12 @@ func (s *Service) applyStandardItem(ctx context.Context, jobMeta persistedJobMet
 		ExpectedRevision: it.ExpectedRev,
 		SourcePath:       it.OriginalPath,
 		TargetPath:       targetPath,
-		BackupDays:       jobMeta.Settings.BackupDays,
-		DisableBackup:    jobMeta.Settings.BackupDays <= 0 || strings.TrimSpace(jobMeta.Request.SourceDownloadID) != "",
+		BackupDays: jobMeta.Settings.BackupDays,
+		// DisableBackup only controls retention: the coordinator always makes a
+		// verified backup for the duration of the operation; with BackupDays<=0
+		// (existing "0 = do not retain" setting) or for download-sourced items it
+		// is discarded after a successful commit instead of being kept.
+		DisableBackup: jobMeta.Settings.BackupDays <= 0 || strings.TrimSpace(jobMeta.Request.SourceDownloadID) != "",
 		JobID:            jobMeta.JobID,
 		ItemID:           it.ID,
 		ItemOrdinal:      &ord,

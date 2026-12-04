@@ -409,7 +409,6 @@ func (s *Server) handleMoveLibraryItems(w http.ResponseWriter, r *http.Request) 
 				ExpectedRevision: rev,
 				SourcePath:       vp.AbsPath,
 				TargetPath:       dstPath,
-				DisableBackup:    true,
 			}); opErr != nil {
 				failures = append(failures, vp.Name+"："+opErr.Error())
 				continue
