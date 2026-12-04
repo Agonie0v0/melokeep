@@ -15,41 +15,48 @@ import (
 )
 
 // TrashFolder moves a whole folder tree into the operation history area instead of
-// permanently deleting it, and records a file operation for it. The tree stays
-// recoverable (manually, from <history>/<opID>/<folderName>) until the operation's
-// backup expires; ExpireBackups removes it through the same retention machinery as
-// edit/move/delete backups, so no separate retention setting exists.
-//
-// The move is a rename when source and history area share a filesystem; across
-// filesystems it falls back to copy-verify-delete. The caller must already have
-// verified the subtree contains no symlinks (VerifySubtreeNoSymlinks).
+// permanently deleting it, retaining the backup for the default 7 days.
 func (c *Coordinator) TrashFolder(ctx context.Context, root Root, srcAbs, srcRel string) (string, error) {
+	return c.DeleteFolder(ctx, root, srcAbs, srcRel, 7)
+}
+
+// DeleteFolder removes a folder tree under a recorded delete operation. When
+// backupDays > 0, the tree is moved into the operation history area (rename on
+// the same volume, copy-verify-delete across volumes) and kept until expiry.
+// When backupDays <= 0, no history backup is retained and the directory tree is
+// removed directly without copying to historyDir.
+func (c *Coordinator) DeleteFolder(ctx context.Context, root Root, srcAbs, srcRel string, backupDays int) (string, error) {
 	if _, err := os.Lstat(srcAbs); err != nil {
 		return "", model.WrapError(model.ErrNotFound, http.StatusNotFound, "要删除的文件夹不存在", err)
 	}
 
 	opID := model.NewUUID()
-	baseName := filepath.Base(srcAbs)
-	var trashDir, backupRef string
-	if historyDir := c.HistoryDir(); historyDir != "" {
-		trashDir = filepath.Join(historyDir, opID, baseName)
-		b, _ := json.Marshal(FileRef{
-			RelPath:     filepath.ToSlash(filepath.Join(opID, baseName)),
-			HistoryRoot: true,
-		})
-		backupRef = string(b)
-	} else {
-		trashDir = filepath.Join(root.CanonicalPath, ".melokeep-history", opID, baseName)
-		backupRef = marshalRelRef(root.ID, root.CanonicalPath, trashDir)
+	retain := backupDays > 0
+	var trashDir string
+	backupRef := "{}"
+	var expPtr *int64
+	if retain {
+		baseName := filepath.Base(srcAbs)
+		if historyDir := c.HistoryDir(); historyDir != "" {
+			trashDir = filepath.Join(historyDir, opID, baseName)
+			b, _ := json.Marshal(FileRef{
+				RelPath:     filepath.ToSlash(filepath.Join(opID, baseName)),
+				HistoryRoot: true,
+			})
+			backupRef = string(b)
+		} else {
+			trashDir = filepath.Join(root.CanonicalPath, ".melokeep-history", opID, baseName)
+			backupRef = marshalRelRef(root.ID, root.CanonicalPath, trashDir)
+		}
+		exp := time.Now().UTC().Add(time.Duration(backupDays) * 24 * time.Hour).UnixMilli()
+		expPtr = &exp
 	}
 
-	backupDays := 7
-	exp := time.Now().UTC().Add(time.Duration(backupDays) * 24 * time.Hour).UnixMilli()
 	// Note: kind stays "delete" (the file_operations CHECK constraint has no
 	// folder-specific kind); the "folder" file role distinguishes this record.
 	if _, err := c.store.CreateFileOperation(ctx, store.CreateFileOperationParams{
 		Operation: model.FileOperation{ID: opID, Kind: "delete", State: "planned"},
-		ExpiresAt: &exp,
+		ExpiresAt: expPtr,
 		Files: []store.OperationFileSpec{
 			{
 				Ordinal:       0,
@@ -67,28 +74,38 @@ func (c *Coordinator) TrashFolder(ctx context.Context, root Root, srcAbs, srcRel
 		return "", err
 	}
 
-	if err := os.MkdirAll(filepath.Dir(trashDir), 0o755); err != nil {
-		return fail(model.WrapError(model.ErrUnavailable, http.StatusServiceUnavailable, "创建历史备份目录失败", err))
-	}
-
-	sameVol, svErr := SameVolume(srcAbs, trashDir)
-	moved := false
-	if svErr == nil && sameVol {
-		// Rename within one filesystem is atomic; if it is refused (busy handle,
-		// unexpected EXDEV, ...) fall through to the copy-verify-delete path.
-		if rErr := os.Rename(srcAbs, trashDir); rErr == nil {
-			moved = true
-		}
-	}
-	if !moved {
-		// Cross-filesystem (or rename refused): copy every file with hash
-		// verification, and only then remove the source tree.
-		if cErr := copyTreeVerified(srcAbs, trashDir); cErr != nil {
-			_ = os.RemoveAll(trashDir)
-			return fail(cErr)
+	if !retain {
+		if err := VerifySubtreeNoSymlinks(srcAbs); err != nil {
+			return fail(err)
 		}
 		if rmErr := os.RemoveAll(srcAbs); rmErr != nil {
 			return fail(model.WrapError(model.ErrConflict, http.StatusConflict, "删除文件夹失败（可能存在正在占用的文件）", rmErr))
+		}
+	} else {
+		if err := os.MkdirAll(filepath.Dir(trashDir), 0o755); err != nil {
+			return fail(model.WrapError(model.ErrUnavailable, http.StatusServiceUnavailable, "创建历史备份目录失败", err))
+		}
+
+		sameVol, svErr := SameVolume(srcAbs, trashDir)
+		moved := false
+		if svErr == nil && sameVol {
+			// Rename within one filesystem is atomic; if it is refused (busy handle,
+			// unexpected EXDEV, ...) fall through to the copy-verify-delete path.
+			if rErr := os.Rename(srcAbs, trashDir); rErr == nil {
+				moved = true
+			}
+		}
+		if !moved {
+			// Cross-filesystem (or rename refused): copy every file with hash
+			// verification, and only then remove the source tree.
+			if cErr := copyTreeVerified(srcAbs, trashDir); cErr != nil {
+				_ = os.RemoveAll(trashDir)
+				_ = os.Remove(filepath.Dir(trashDir))
+				return fail(cErr)
+			}
+			if rmErr := os.RemoveAll(srcAbs); rmErr != nil {
+				return fail(model.WrapError(model.ErrConflict, http.StatusConflict, "删除文件夹失败（可能存在正在占用的文件）", rmErr))
+			}
 		}
 	}
 

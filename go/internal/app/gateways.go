@@ -875,11 +875,19 @@ func (n *navidromeGatewayAdapter) DeleteSong(ctx context.Context, ident, revisio
 			expectedRev = asset.Revision
 		}
 	}
+	backupDays := 7
+	if n.app != nil && n.app.Library != nil {
+		if settings, sErr := n.app.Library.Settings(ctx); sErr == nil {
+			backupDays = settings.BackupDays
+		}
+	}
 	if _, err := n.app.Files.Execute(ctx, files.OperationRequest{
 		Kind:             "delete",
 		AssetID:          assetID,
 		ExpectedRevision: expectedRev,
 		SourcePath:       plan.target.AbsPath,
+		BackupDays:       backupDays,
+		DisableBackup:    backupDays <= 0,
 	}); err != nil {
 		return nil, err
 	}

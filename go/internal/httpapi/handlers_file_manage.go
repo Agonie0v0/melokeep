@@ -402,6 +402,7 @@ func (s *Server) handleMoveLibraryItems(w http.ResponseWriter, r *http.Request) 
 
 	moved := 0
 	var failures []string
+	backupDays, disableBackup := s.libraryBackupRetention(r.Context())
 
 	for _, rawPath := range body.Files {
 		vp, asset, err := s.resolveLibraryTarget(r.Context(), rawPath, false)
@@ -427,6 +428,8 @@ func (s *Server) handleMoveLibraryItems(w http.ResponseWriter, r *http.Request) 
 				ExpectedRevision: rev,
 				SourcePath:       vp.AbsPath,
 				TargetPath:       dstPath,
+				BackupDays:       backupDays,
+				DisableBackup:    disableBackup,
 			}); opErr != nil {
 				failures = append(failures, vp.Name+"："+opErr.Error())
 				continue
@@ -544,6 +547,7 @@ func (s *Server) handleBatchDeleteLibraryItems(w http.ResponseWriter, r *http.Re
 	deletedFolders := 0
 	var deletedAssetIDs []string
 	var failures []string
+	backupDays, disableBackup := s.libraryBackupRetention(r.Context())
 
 	// Deduplicate nested folders: if parent folder is already selected, skip child folder.
 	type resolvedFolder struct {
@@ -597,10 +601,9 @@ func (s *Server) handleBatchDeleteLibraryItems(w http.ResponseWriter, r *http.Re
 				failures = append(failures, vp.RelPath+"："+err.Error())
 				continue
 			}
-			// Folder deletion is recoverable: the tree is first moved into the
-			// operation history area under a recorded file operation (see
-			// files.Coordinator.TrashFolder) instead of being permanently removed.
-			if _, tErr := s.deps.Files.TrashFolder(r.Context(), vp.Root, vp.AbsPath, vp.RelPath); tErr != nil {
+			// Respect library backup_days setting: when >0, move into operation
+			// history; when <=0, delete directly without retaining a history copy.
+			if _, tErr := s.deps.Files.DeleteFolder(r.Context(), vp.Root, vp.AbsPath, vp.RelPath, backupDays); tErr != nil {
 				release()
 				failures = append(failures, vp.RelPath+"："+tErr.Error())
 				continue
@@ -670,6 +673,8 @@ func (s *Server) handleBatchDeleteLibraryItems(w http.ResponseWriter, r *http.Re
 				AssetID:          assetID,
 				ExpectedRevision: rev,
 				SourcePath:       vp.AbsPath,
+				BackupDays:       backupDays,
+				DisableBackup:    disableBackup,
 			}); opErr != nil {
 				failures = append(failures, vp.Name+"："+opErr.Error())
 				continue
@@ -711,6 +716,16 @@ func (s *Server) handleBatchDeleteLibraryItems(w http.ResponseWriter, r *http.Re
 		"track_ids":       trackIDs,
 		"failed":          failures,
 	})
+}
+
+func (s *Server) libraryBackupRetention(ctx context.Context) (backupDays int, disableBackup bool) {
+	backupDays = 7
+	if s.deps.Library != nil {
+		if settings, err := s.deps.Library.Settings(ctx); err == nil {
+			backupDays = settings.BackupDays
+		}
+	}
+	return backupDays, backupDays <= 0
 }
 
 func cleanTargetFolderOrRoot(folder string) string {
