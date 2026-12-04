@@ -213,9 +213,24 @@ func (c *Coordinator) Execute(ctx context.Context, req OperationRequest) (Operat
 	}
 }
 
+// fallbackLockID derives a lock identity for an unindexed file (no asset ID)
+// from its root + path key, so concurrent operations on the same loose file
+// still serialise through the same lock manager as indexed assets.
+func (c *Coordinator) fallbackLockID(sourcePath string) string {
+	v, err := ValidatePath(c.Roots(), sourcePath, ValidateOptions{MustExist: true, AudioOnly: true})
+	if err != nil {
+		return ""
+	}
+	return "path:" + v.Root.ID + ":" + v.PathKey
+}
+
 func (c *Coordinator) executeEditOrMove(ctx context.Context, req OperationRequest) (OperationResult, error) {
-	if req.AssetID != "" {
-		release, err := c.locks.AcquireWrite(ctx, req.AssetID)
+	lockID := req.AssetID
+	if lockID == "" {
+		lockID = c.fallbackLockID(req.SourcePath)
+	}
+	if lockID != "" {
+		release, err := c.locks.AcquireWrite(ctx, lockID)
 		if err != nil {
 			return OperationResult{}, err
 		}
@@ -862,8 +877,12 @@ func (c *Coordinator) executeDownloadPublish(ctx context.Context, req OperationR
 }
 
 func (c *Coordinator) executeDerive(ctx context.Context, req OperationRequest) (OperationResult, error) {
-	if req.AssetID != "" {
-		release, err := c.locks.AcquireRead(req.AssetID)
+	lockID := req.AssetID
+	if lockID == "" {
+		lockID = c.fallbackLockID(req.SourcePath)
+	}
+	if lockID != "" {
+		release, err := c.locks.AcquireRead(lockID)
 		if err != nil {
 			return OperationResult{}, err
 		}
@@ -987,8 +1006,12 @@ func (c *Coordinator) executeDerive(ctx context.Context, req OperationRequest) (
 }
 
 func (c *Coordinator) executeDelete(ctx context.Context, req OperationRequest) (OperationResult, error) {
-	if req.AssetID != "" {
-		release, err := c.locks.AcquireWrite(ctx, req.AssetID)
+	lockID := req.AssetID
+	if lockID == "" {
+		lockID = c.fallbackLockID(req.SourcePath)
+	}
+	if lockID != "" {
+		release, err := c.locks.AcquireWrite(ctx, lockID)
 		if err != nil {
 			return OperationResult{}, err
 		}
