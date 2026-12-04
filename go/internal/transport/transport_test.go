@@ -590,3 +590,80 @@ func TestPoolNegativeTimeoutAllowsSlowStreamAndRespectsHeaderAndCancel(t *testin
 		t.Fatal("expected parent context cancellation to abort Timeout < 0 stream")
 	}
 }
+
+func TestCheckProxiedPublicHost(t *testing.T) {
+	ctx := context.Background()
+
+	privatePool := NewPool(WithResolver(staticResolver{ips: []net.IPAddr{{IP: net.ParseIP("192.168.1.1")}}}))
+	if err := privatePool.checkProxiedPublicHost(ctx, "rebind.example"); err == nil {
+		t.Fatal("expected hostname resolving to a private IP to be rejected")
+	} else if de, ok := model.AsDomainError(err); !ok || de.Code != model.ErrForbidden {
+		t.Fatalf("expected ErrForbidden, got %v", err)
+	}
+
+	mixedPool := NewPool(WithResolver(staticResolver{ips: []net.IPAddr{
+		{IP: net.ParseIP("93.184.216.34")}, {IP: net.ParseIP("10.0.0.1")},
+	}}))
+	if err := mixedPool.checkProxiedPublicHost(ctx, "mixed.example"); err == nil {
+		t.Fatal("expected ANY non-public resolved IP to reject the request")
+	}
+
+	publicPool := NewPool(WithResolver(staticResolver{ips: []net.IPAddr{{IP: net.ParseIP("93.184.216.34")}}}))
+	if err := publicPool.checkProxiedPublicHost(ctx, "public.example"); err != nil {
+		t.Fatalf("expected public resolution to pass, got %v", err)
+	}
+
+	// Backward compatibility: a failed/empty local lookup must not block —
+	// proxies are often used precisely because local DNS cannot resolve.
+	failPool := NewPool(WithResolver(staticResolver{err: errors.New("no such host")}))
+	if err := failPool.checkProxiedPublicHost(ctx, "proxy-only.example"); err != nil {
+		t.Fatalf("expected DNS failure to fail open, got %v", err)
+	}
+	emptyPool := NewPool(WithResolver(staticResolver{}))
+	if err := emptyPool.checkProxiedPublicHost(ctx, "empty.example"); err != nil {
+		t.Fatalf("expected empty DNS answer to fail open, got %v", err)
+	}
+
+	// IP literals are validated directly.
+	if err := publicPool.checkProxiedPublicHost(ctx, "169.254.169.254"); err == nil {
+		t.Fatal("expected link-local IP literal to be rejected")
+	}
+	if err := publicPool.checkProxiedPublicHost(ctx, "93.184.216.34"); err != nil {
+		t.Fatalf("expected public IP literal to pass, got %v", err)
+	}
+}
+
+func TestProxyPublicDomainPreResolutionBlocksPrivate(t *testing.T) {
+	// The proxy endpoint is unreachable; a private local resolution must be
+	// rejected with ErrForbidden before any proxy connection is attempted.
+	pool := NewPool(WithResolver(staticResolver{ips: []net.IPAddr{{IP: net.ParseIP("192.168.1.1")}}}))
+	defer pool.CloseAll()
+	req, _ := http.NewRequest(http.MethodGet, "http://rebind.example/track", nil)
+	_, err := pool.Do(context.Background(), req, RequestOptions{
+		Domain:   DomainPublicMedia,
+		ProxyURL: "http://127.0.0.1:9",
+	})
+	if err == nil {
+		t.Fatal("expected proxied request to a privately-resolving host to be blocked")
+	}
+	if de, ok := model.AsDomainError(err); !ok || de.Code != model.ErrForbidden {
+		t.Fatalf("expected ErrForbidden from pre-resolution, got %v", err)
+	}
+
+	// With local DNS failing, the request must NOT be blocked by the SSRF
+	// pre-check (it will fail later at the unreachable proxy, with a
+	// transport error rather than ErrForbidden).
+	failPool := NewPool(WithResolver(staticResolver{err: errors.New("no such host")}))
+	defer failPool.CloseAll()
+	req2, _ := http.NewRequest(http.MethodGet, "http://proxy-only.example/track", nil)
+	_, err2 := failPool.Do(context.Background(), req2, RequestOptions{
+		Domain:   DomainPublicMedia,
+		ProxyURL: "http://127.0.0.1:9",
+	})
+	if err2 == nil {
+		t.Fatal("expected unreachable proxy to fail the request")
+	}
+	if de, ok := model.AsDomainError(err2); ok && de.Code == model.ErrForbidden {
+		t.Fatalf("DNS failure must fail open, got forbidden: %v", err2)
+	}
+}
