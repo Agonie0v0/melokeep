@@ -1280,6 +1280,43 @@ func TestRunHelperRollbackErrorReporting(t *testing.T) {
 	})
 }
 
+func TestSelfUpdateWarningAndDigestPinningPreserved(t *testing.T) {
+	// Default stays enabled (existing compose deployments rely on it);
+	// explicit opt-out still works.
+	m := NewManager(Options{})
+	if !m.isSelfUpdateAllowed() {
+		t.Fatal("self-update must remain allowed by default when not explicitly disabled")
+	}
+	t.Setenv("MELOKEEP_ALLOW_DOCKER_SELF_UPDATE", "0")
+	if m.isSelfUpdateAllowed() {
+		t.Fatal("explicit MELOKEEP_ALLOW_DOCKER_SELF_UPDATE=0 must disable self-update")
+	}
+
+	// The host-root warning is attached only for docker_socket mode.
+	dto := withSelfUpdateWarning(model.SelfUpdateStatusDTO{Mode: "docker_socket", Supported: true})
+	if dto.Warning == "" {
+		t.Fatal("expected host-root warning for docker_socket self-update status")
+	}
+	if dto := withSelfUpdateWarning(model.SelfUpdateStatusDTO{Mode: "webhook", Supported: true}); dto.Warning != "" {
+		t.Fatalf("webhook mode must not carry the docker.sock warning, got %q", dto.Warning)
+	}
+
+	// A user-configured @sha256: digest is preserved end-to-end (never required,
+	// never stripped): parsing, validation, normalization and pull splitting.
+	digest := "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	ref := "ghcr.io/agonie0v0/melokeep@" + digest
+	parsed, err := ValidateTargetImage(ref, "")
+	if err != nil {
+		t.Fatalf("digest-pinned official image must be allowed: %v", err)
+	}
+	if parsed.Digest != digest || !strings.Contains(parsed.Normalized, "@"+digest) {
+		t.Fatalf("digest must be preserved, got %+v", parsed)
+	}
+	if got := NormalizeImageRef(ref); got != ref {
+		t.Fatalf("NormalizeImageRef must not alter a digest-pinned ref, got %q", got)
+	}
+}
+
 func TestDefaultHealthWaitTimeout(t *testing.T) {
 	if DefaultHealthWaitTimeout != 120*time.Second {
 		t.Fatalf("DefaultHealthWaitTimeout = %v, want %v", DefaultHealthWaitTimeout, 120*time.Second)
