@@ -34,6 +34,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
@@ -61,6 +64,11 @@ class MeloKeepApiClient(
 	private val httpClientEngineFactory: (() -> HttpClientEngine)? = null,
 ) {
 	private val fixedEngine: HttpClientEngine? = httpClientEngine
+
+	private val _connectionHealth = MutableStateFlow(
+		initialHealthForConfig(settingsStore.currentConfig())
+	)
+	val connectionHealth: StateFlow<MeloConnectionHealth> = _connectionHealth.asStateFlow()
 
 	@kotlin.concurrent.Volatile
 	private var httpClient: HttpClient = buildHttpClient()
@@ -370,11 +378,71 @@ class MeloKeepApiClient(
 	}
 
 	suspend fun authStatus(baseUrl: String? = null, bearerToken: String? = null): MeloAuthStatus {
+		val currentToken = settingsStore.currentConfig().bearerToken
+		val shouldRecord = bearerToken == null || bearerToken == currentToken
+		return fetchAuthStatus(
+			baseUrl = baseUrl,
+			bearerToken = bearerToken,
+			recordHealth = shouldRecord,
+		)
+	}
+
+	private suspend fun fetchAuthStatus(
+		baseUrl: String? = null,
+		bearerToken: String? = null,
+		recordHealth: Boolean = true,
+	): MeloAuthStatus {
 		val url = buildUrl("/api/auth/status", baseUrl)
 		val response = httpClient.get(url) {
 			applyMeloHeaders(tokenOverride = bearerToken)
 		}
-		return decodeResponse(response)
+		return decodeResponse(response, recordHealth = recordHealth)
+	}
+
+	fun syncConnectionHealthForConfigChange() {
+		_connectionHealth.value = initialHealthForConfig(settingsStore.currentConfig())
+	}
+
+	suspend fun verifyConnection(): MeloConnectionHealth {
+		val cfg = settingsStore.currentConfig()
+		if (!cfg.isConfigured) {
+			_connectionHealth.value = MeloConnectionHealth.UNCONFIGURED
+			return MeloConnectionHealth.UNCONFIGURED
+		}
+		val snapshotProfileId = settingsStore.activeProfileId.value
+		val snapshotBaseUrl = cfg.baseUrl
+		val snapshotBearerToken = cfg.bearerToken
+		if (_connectionHealth.value != MeloConnectionHealth.CONNECTED) {
+			_connectionHealth.value = MeloConnectionHealth.CHECKING
+		}
+		val nextHealth = try {
+			val status = fetchAuthStatus(
+				baseUrl = cfg.baseUrl,
+				bearerToken = cfg.bearerToken,
+				recordHealth = false,
+			)
+			if (status.required && !status.authenticated) {
+				MeloConnectionHealth.AUTH_EXPIRED
+			} else {
+				MeloConnectionHealth.CONNECTED
+			}
+		} catch (e: CancellationException) {
+			throw e
+		} catch (e: MeloApiException) {
+			if (e.isUnauthorized) {
+				MeloConnectionHealth.AUTH_EXPIRED
+			} else {
+				MeloConnectionHealth.UNREACHABLE
+			}
+		} catch (_: Throwable) {
+			MeloConnectionHealth.UNREACHABLE
+		}
+
+		if (!isSameActiveTarget(snapshotProfileId, snapshotBaseUrl, snapshotBearerToken)) {
+			return _connectionHealth.value
+		}
+		_connectionHealth.value = nextHealth
+		return nextHealth
 	}
 
 	suspend fun login(
@@ -467,7 +535,7 @@ class MeloKeepApiClient(
 			contextLabel = "登录",
 		)
 
-		val loginResp: MeloLoginResponse = decodeResponse(response)
+		val loginResp: MeloLoginResponse = decodeResponse(response, isLoginAttempt = true)
 		if (!loginResp.success) {
 			throw MeloApiException(response.status.value, "登录失败，请检查账号或密码")
 		}
@@ -492,6 +560,7 @@ class MeloKeepApiClient(
 				detail = buildSecretStorageErrorDetail(e),
 			)
 		}
+		_connectionHealth.value = MeloConnectionHealth.CONNECTED
 		return loginResp
 	}
 
@@ -520,6 +589,7 @@ class MeloKeepApiClient(
 			}
 		}
 		settingsStore.clearSession(keepServerUrl = true)
+		_connectionHealth.value = MeloConnectionHealth.UNCONFIGURED
 	}
 
 	suspend fun refreshMediaTokenIfNeeded(force: Boolean = false): String {
@@ -728,6 +798,9 @@ class MeloKeepApiClient(
 					socketTimeoutMillis = 120_000L
 				}
 			}.execute { response ->
+				val responseUrl = response.call.request.url.toString()
+					.ifBlank { "$base/api/search/jobs/${jobId.encodeURLPathPart()}/events" }
+				recordResponseHealth(responseUrl, response.status.value)
 				if (!response.status.isSuccess()) {
 					val errBody = runCatching { response.bodyAsText() }.getOrDefault("")
 					throw MeloApiException(
@@ -765,8 +838,12 @@ class MeloKeepApiClient(
 		if (jobId.isBlank()) return
 		val base = settingsStore.currentConfig().baseUrl
 		if (base.isBlank()) return
-		val response = httpClient.delete("$base/api/search/jobs/${jobId.encodeURLPathPart()}") {
+		val url = "$base/api/search/jobs/${jobId.encodeURLPathPart()}"
+		val response = httpClient.delete(url) {
 			applyMeloHeaders()
+		}
+		if (response.status.value == 401) {
+			recordResponseHealth(response.call.request.url.toString().ifBlank { url }, response.status.value)
 		}
 		if (response.status.isSuccess()) {
 			response.bodyAsText()
@@ -815,6 +892,8 @@ class MeloKeepApiClient(
 				socketTimeoutMillis = 120_000L
 			}
 		}.execute { response ->
+			val responseUrl = response.call.request.url.toString().ifBlank { url }
+			recordResponseHealth(responseUrl, response.status.value)
 			if (!response.status.isSuccess()) {
 				val errBody = runCatching { response.bodyAsText() }.getOrDefault("")
 				throw MeloApiException(
@@ -852,8 +931,12 @@ class MeloKeepApiClient(
 		if (trimmedJobId.isEmpty()) return
 		val base = settingsStore.currentConfig().baseUrl.trimEnd('/')
 		if (base.isBlank()) return
-		val response = httpClient.delete("$base/api/recommendations/daily/jobs/${trimmedJobId.encodeURLPathPart()}") {
+		val url = "$base/api/recommendations/daily/jobs/${trimmedJobId.encodeURLPathPart()}"
+		val response = httpClient.delete(url) {
 			applyMeloHeaders()
+		}
+		if (response.status.value == 401) {
+			recordResponseHealth(response.call.request.url.toString().ifBlank { url }, response.status.value)
 		}
 		if (response.status.isSuccess()) {
 			response.bodyAsText()
@@ -1468,7 +1551,12 @@ class MeloKeepApiClient(
 			val r = httpClient.get(buildUrl("/api/engine/config")) {
 				applyMeloHeaders()
 			}
-			if (r.status.isSuccess()) decodeResponse<MeloEngineConfig>(r) else null
+			if (r.status.isSuccess()) {
+				decodeResponse<MeloEngineConfig>(r)
+			} else {
+				recordResponseHealth(r.call.request.url.toString(), r.status.value)
+				null
+			}
 		}.getOrNull()
 
 		val merged = if (engineCfg != null) {
@@ -1728,10 +1816,81 @@ class MeloKeepApiClient(
 		}
 	}
 
-	private suspend inline fun <reified T> decodeResponse(response: HttpResponse): T {
+	private fun initialHealthForConfig(config: MeloServerConfig): MeloConnectionHealth =
+		if (config.isConfigured) MeloConnectionHealth.CHECKING else MeloConnectionHealth.UNCONFIGURED
+
+	private fun isSameActiveTarget(
+		snapshotProfileId: String?,
+		snapshotBaseUrl: String,
+		snapshotBearerToken: String,
+	): Boolean {
+		val current = settingsStore.currentConfig()
+		return current.isConfigured &&
+			settingsStore.activeProfileId.value == snapshotProfileId &&
+			current.baseUrl == snapshotBaseUrl &&
+			current.bearerToken == snapshotBearerToken
+	}
+
+	internal fun recordResponseHealth(
+		requestUrl: String,
+		statusCode: Int,
+		isLoginAttempt: Boolean = false,
+	) {
+		updateHealthFromResponse(
+			requestUrl = requestUrl,
+			statusCode = statusCode,
+			isLoginAttempt = isLoginAttempt,
+			authStatusAuthenticated = null,
+		)
+	}
+
+	private fun updateHealthFromResponse(
+		requestUrl: String,
+		statusCode: Int,
+		isLoginAttempt: Boolean,
+		authStatusAuthenticated: Boolean?,
+	) {
+		if (isLoginAttempt) return
+		val cfg = settingsStore.currentConfig()
+		if (!cfg.isConfigured) return
+		val activeOrigin = parseHttpOrigin(cfg.baseUrl) ?: return
+		val requestOrigin = parseHttpOrigin(requestUrl) ?: return
+		if (!isSameOrigin(activeOrigin, requestOrigin)) return
+
+		val relativePath = extractRelativeApiPath(cfg.baseUrl, requestUrl) ?: return
+		val normalizedPath = relativePath.trimEnd('/').lowercase()
+
+		when {
+			statusCode == 401 -> {
+				_connectionHealth.value = MeloConnectionHealth.AUTH_EXPIRED
+			}
+			statusCode in 200..299 -> {
+				if (normalizedPath == "/api/health") return
+				if (normalizedPath == "/api/auth/status") {
+					when (authStatusAuthenticated) {
+						true -> _connectionHealth.value = MeloConnectionHealth.CONNECTED
+						false -> _connectionHealth.value = MeloConnectionHealth.AUTH_EXPIRED
+						null -> return
+					}
+					return
+				}
+				_connectionHealth.value = MeloConnectionHealth.CONNECTED
+			}
+		}
+	}
+
+	private suspend inline fun <reified T> decodeResponse(
+		response: HttpResponse,
+		isLoginAttempt: Boolean = false,
+		recordHealth: Boolean = true,
+	): T {
 		val text = response.bodyAsText()
 		val statusCode = response.status.value
+		val requestUrl = response.call.request.url.toString()
 		if (!response.status.isSuccess()) {
+			if (recordHealth) {
+				recordResponseHealth(requestUrl, statusCode, isLoginAttempt = isLoginAttempt)
+			}
 			throw MeloApiException(
 				statusCode = statusCode,
 				message = parseApiErrorMessage(text, statusCode, response.headers[HttpHeaders.Location]),
@@ -1743,29 +1902,45 @@ class MeloKeepApiClient(
 				message = "反代或网关返回错误页面 (HTTP $statusCode)，请检查反代配置或后端运行状态",
 			)
 		}
-		if (text.isBlank()) {
-			return meloJson.decodeFromString("{}")
+		val decoded: T = if (text.isBlank()) {
+			meloJson.decodeFromString("{}")
+		} else {
+			try {
+				meloJson.decodeFromString<T>(text)
+			} catch (e: CancellationException) {
+				throw e
+			} catch (e: Exception) {
+				throw MeloApiException(
+					statusCode = statusCode,
+					message = "服务返回数据解析失败: ${e.message ?: "格式错误"}",
+				)
+			}
 		}
-		return try {
-			meloJson.decodeFromString<T>(text)
-		} catch (e: CancellationException) {
-			throw e
-		} catch (e: Exception) {
-			throw MeloApiException(
+		if (recordHealth) {
+			val authStatusAuthenticated = (decoded as? MeloAuthStatus)?.let { !it.required || it.authenticated }
+			updateHealthFromResponse(
+				requestUrl = requestUrl,
 				statusCode = statusCode,
-				message = "服务返回数据解析失败: ${e.message ?: "格式错误"}",
+				isLoginAttempt = isLoginAttempt,
+				authStatusAuthenticated = authStatusAuthenticated,
 			)
 		}
+		return decoded
 	}
 
 	private suspend fun ensureSuccess(response: HttpResponse) {
 		val text = response.bodyAsText()
 		val statusCode = response.status.value
+		val requestUrl = response.call.request.url.toString()
 		if (!response.status.isSuccess()) {
+			recordResponseHealth(requestUrl, statusCode)
 			throw MeloApiException(
 				statusCode = statusCode,
 				message = parseApiErrorMessage(text, statusCode, response.headers[HttpHeaders.Location]),
 			)
+		}
+		if (!isHtmlBody(text)) {
+			recordResponseHealth(requestUrl, statusCode)
 		}
 	}
 
@@ -2077,6 +2252,27 @@ class MeloKeepApiClient(
 				"$beforeQ$fragmentPart"
 			} else {
 				"$beforeQ?${kept.joinToString("&")}$fragmentPart"
+			}
+		}
+
+		private fun extractNormalizedHttpPath(url: String): String {
+			val schemeSep = url.indexOf("://")
+			if (schemeSep < 0) return ""
+			val afterScheme = url.substring(schemeSep + 3)
+			val endOfAuthority = afterScheme.indexOfAny(charArrayOf('/', '?', '#'))
+			if (endOfAuthority < 0 || afterScheme[endOfAuthority] != '/') return "/"
+			return afterScheme.substring(endOfAuthority).substringBefore('?').substringBefore('#')
+		}
+
+		private fun extractRelativeApiPath(baseUrl: String, requestUrl: String): String? {
+			val basePath = extractNormalizedHttpPath(baseUrl).trimEnd('/')
+			val requestPath = extractNormalizedHttpPath(requestUrl)
+			if (requestPath.isEmpty()) return null
+			return when {
+				basePath.isEmpty() -> requestPath
+				requestPath == basePath -> "/"
+				requestPath.startsWith("$basePath/") -> requestPath.removePrefix(basePath)
+				else -> null
 			}
 		}
 

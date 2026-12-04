@@ -5676,6 +5676,433 @@ class MeloKeepSharedTest {
 		assertEquals(MeloServerConfig(), store.currentConfig())
 		client.close()
 	}
+
+	@Test
+	fun connectionHealthTracksApiResponsesVerifyConnectionAndLoginLogoutTransitions() = runTest {
+		val jsonHeaders = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+
+		// 1. Unconfigured store starts as UNCONFIGURED and verifyConnection() returns UNCONFIGURED without network calls
+		val emptyStore = MeloSettingsStore(InMemorySettings())
+		var emptyHits = 0
+		val emptyClient = MeloKeepApiClient(
+			emptyStore,
+			MockEngine {
+				emptyHits++
+				respond("{}", HttpStatusCode.OK, jsonHeaders)
+			},
+		)
+		assertEquals(MeloConnectionHealth.UNCONFIGURED, emptyClient.connectionHealth.value)
+		assertEquals(MeloConnectionHealth.UNCONFIGURED, emptyClient.verifyConnection())
+		assertEquals(0, emptyHits)
+		emptyClient.close()
+
+		// 2. Configured store starts as CHECKING (never optimistically CONNECTED before server verification)
+		val store = MeloSettingsStore(InMemorySettings())
+		store.saveSession(
+			baseUrl = "https://melo.example.com",
+			username = "admin",
+			bearerToken = "stored-expired-tok",
+			tokenId = "tid-1",
+			mediaToken = "",
+			mediaTokenExpiresAt = 0L,
+			authEnabled = true,
+			displayName = "主服务",
+		)
+
+		var authStatusMode = "expired_200"
+		var configReturns401 = true
+		var favoritesStatus = HttpStatusCode.Unauthorized
+		var searchSseStatus = HttpStatusCode.Unauthorized
+		var dailySseStatus = HttpStatusCode.Unauthorized
+		var loginStatus = HttpStatusCode.Unauthorized
+		val gate = MutableStateFlow<CompletableDeferred<Unit>?>(null)
+		val gateReached = MutableStateFlow<CompletableDeferred<Unit>?>(null)
+
+		val engine = MockEngine { request ->
+			val host = request.url.host
+			val path = request.url.encodedPath
+			when {
+				host == "other.example.com" && path == "/api/health" -> respond(
+					"""{"ok":true,"version":"1.0.0","sources":1}""",
+					HttpStatusCode.OK,
+					jsonHeaders,
+				)
+				path == "/api/health" -> respond(
+					"""{"ok":true,"version":"1.0.0","sources":3}""",
+					HttpStatusCode.OK,
+					jsonHeaders,
+				)
+				path == "/api/auth/status" -> {
+					gateReached.value?.complete(Unit)
+					gate.value?.await()
+					when (authStatusMode) {
+						"expired_200" -> respond(
+							"""{"required":true,"authenticated":false}""",
+							HttpStatusCode.OK,
+							jsonHeaders,
+						)
+						"authenticated_200" -> respond(
+							"""{"required":true,"authenticated":true}""",
+							HttpStatusCode.OK,
+							jsonHeaders,
+						)
+						"no_auth_200" -> respond(
+							"""{"required":false,"authenticated":false}""",
+							HttpStatusCode.OK,
+							jsonHeaders,
+						)
+						"unauthorized_401" -> respond(
+							"""{"detail":"登录已失效，请重新登录"}""",
+							HttpStatusCode.Unauthorized,
+							jsonHeaders,
+						)
+						"bad_gateway_502" -> respond(
+							"""{"detail":"Bad Gateway"}""",
+							HttpStatusCode.BadGateway,
+							jsonHeaders,
+						)
+						"network_error" -> throw IllegalStateException("connect timed out")
+						else -> respond("{}", HttpStatusCode.InternalServerError, jsonHeaders)
+					}
+				}
+				path == "/api/auth/login" -> {
+					if (loginStatus == HttpStatusCode.Unauthorized) {
+						respond("""{"detail":"用户名或密码错误"}""", HttpStatusCode.Unauthorized, jsonHeaders)
+					} else {
+						respond(
+							"""{"success":true,"auth_enabled":true,"token":"fresh-tok","token_id":"tid-2","media_token":"mt-2","media_token_expires_at":1950000000}""",
+							HttpStatusCode.OK,
+							jsonHeaders,
+						)
+					}
+				}
+				path == "/api/auth/logout" -> respond("""{"ok":true}""", HttpStatusCode.OK, jsonHeaders)
+				path == "/api/config" -> {
+					if (configReturns401) {
+						respond("""{"detail":"登录已失效，请重新登录"}""", HttpStatusCode.Unauthorized, jsonHeaders)
+					} else {
+						respond("""{"sources":["AudiusMusicClient"],"available_sources":[]}""", HttpStatusCode.OK, jsonHeaders)
+					}
+				}
+				path == "/api/favorites/trk-1" -> respond("""{"ok":true}""", favoritesStatus, jsonHeaders)
+				path == "/api/search/jobs" -> respond("""{"id":"job-health-1"}""", HttpStatusCode.OK, jsonHeaders)
+				path == "/api/search/jobs/job-health-1/events" -> {
+					if (searchSseStatus != HttpStatusCode.OK) {
+						respond("""{"detail":"unauthorized"}""", searchSseStatus, jsonHeaders)
+					} else {
+						respond(
+							content = "event: done\ndata: {\"cancelled\":false}\n\n",
+							status = HttpStatusCode.OK,
+							headers = headersOf(HttpHeaders.ContentType, ContentType.Text.EventStream.toString()),
+						)
+					}
+				}
+				path == "/api/search/jobs/job-health-1" && request.method == HttpMethod.Delete -> {
+					respond("""{"cancelled":true}""", HttpStatusCode.OK, jsonHeaders)
+				}
+				path == "/api/recommendations/daily/jobs/daily-1/events" -> {
+					if (dailySseStatus != HttpStatusCode.OK) {
+						respond("""{"detail":"unauthorized"}""", dailySseStatus, jsonHeaders)
+					} else {
+						respond(
+							content = "event: done\ndata: {\"cancelled\":false,\"daily\":{\"date\":\"2026-12-04\",\"status\":\"ready\",\"items\":[]}}\n\n",
+							status = HttpStatusCode.OK,
+							headers = headersOf(HttpHeaders.ContentType, ContentType.Text.EventStream.toString()),
+						)
+					}
+				}
+				else -> respond("{}", HttpStatusCode.NotFound, jsonHeaders)
+			}
+		}
+
+		val client = MeloKeepApiClient(store, engine)
+		assertEquals(MeloConnectionHealth.CHECKING, client.connectionHealth.value)
+
+		// Probing /api/health (same or other origin) must NOT mark active config CONNECTED
+		client.probeServer("https://other.example.com")
+		assertEquals(MeloConnectionHealth.CHECKING, client.connectionHealth.value)
+		client.probeServer("https://melo.example.com")
+		assertEquals(MeloConnectionHealth.CHECKING, client.connectionHealth.value)
+		client.recordResponseHealth("https://melo.example.com/api/health", 200)
+		assertEquals(MeloConnectionHealth.CHECKING, client.connectionHealth.value)
+		client.recordResponseHealth("https://melo.example.com/api/auth/status", 200)
+		assertEquals(MeloConnectionHealth.CHECKING, client.connectionHealth.value)
+		client.recordResponseHealth("https://other.example.com/api/config", 200)
+		assertEquals(MeloConnectionHealth.CHECKING, client.connectionHealth.value)
+
+		// 3. Stored bearerToken, regular API returns 401 -> AUTH_EXPIRED (while preserving stored config)
+		val unauthorizedErr = assertFailsWith<MeloApiException> { client.getConfig() }
+		assertTrue(unauthorizedErr.isUnauthorized)
+		assertEquals(MeloConnectionHealth.AUTH_EXPIRED, client.connectionHealth.value)
+		assertEquals("stored-expired-tok", store.currentConfig().bearerToken)
+		assertTrue(store.currentConfig().isConfigured)
+
+		// 4. ensureSuccess 200 -> CONNECTED, ensureSuccess 401 -> AUTH_EXPIRED
+		favoritesStatus = HttpStatusCode.OK
+		assertTrue(client.addFavorite("trk-1"))
+		assertEquals(MeloConnectionHealth.CONNECTED, client.connectionHealth.value)
+
+		favoritesStatus = HttpStatusCode.Unauthorized
+		assertFailsWith<MeloApiException> { client.addFavorite("trk-1") }
+		assertEquals(MeloConnectionHealth.AUTH_EXPIRED, client.connectionHealth.value)
+
+		// 5. SSE streams (searchStream & streamDailyRecommendationEvents) record 200 and 401 health
+		searchSseStatus = HttpStatusCode.OK
+		client.searchStream("test", sources = listOf("AudiusMusicClient")).toList()
+		assertEquals(MeloConnectionHealth.CONNECTED, client.connectionHealth.value)
+
+		searchSseStatus = HttpStatusCode.Unauthorized
+		assertFailsWith<MeloApiException> {
+			client.searchStream("test", sources = listOf("AudiusMusicClient")).toList()
+		}
+		assertEquals(MeloConnectionHealth.AUTH_EXPIRED, client.connectionHealth.value)
+
+		dailySseStatus = HttpStatusCode.OK
+		client.streamDailyRecommendationEvents("daily-1").toList()
+		assertEquals(MeloConnectionHealth.CONNECTED, client.connectionHealth.value)
+
+		dailySseStatus = HttpStatusCode.Unauthorized
+		assertFailsWith<MeloApiException> {
+			client.streamDailyRecommendationEvents("daily-1").toList()
+		}
+		assertEquals(MeloConnectionHealth.AUTH_EXPIRED, client.connectionHealth.value)
+
+		// 6. Failed login (401 with isLoginAttempt = true) must NOT overwrite CONNECTED to AUTH_EXPIRED
+		configReturns401 = false
+		client.getConfig()
+		assertEquals(MeloConnectionHealth.CONNECTED, client.connectionHealth.value)
+		assertFailsWith<MeloApiException> {
+			client.login("https://melo.example.com", "admin", "wrong")
+		}
+		assertEquals(MeloConnectionHealth.CONNECTED, client.connectionHealth.value)
+
+		// 7. verifyConnection() handles auth/status payloads & failures
+		authStatusMode = "expired_200"
+		assertEquals(MeloConnectionHealth.AUTH_EXPIRED, client.verifyConnection())
+		assertEquals(MeloConnectionHealth.AUTH_EXPIRED, client.connectionHealth.value)
+		assertEquals("stored-expired-tok", store.currentConfig().bearerToken)
+
+		authStatusMode = "authenticated_200"
+		assertEquals(MeloConnectionHealth.CONNECTED, client.verifyConnection())
+		assertEquals(MeloConnectionHealth.CONNECTED, client.connectionHealth.value)
+
+		// Already CONNECTED -> verifyConnection() does NOT flicker to CHECKING while in-flight
+		val inFlightConnectedGate = CompletableDeferred<Unit>()
+		val inFlightConnectedReached = CompletableDeferred<Unit>()
+		gate.value = inFlightConnectedGate
+		gateReached.value = inFlightConnectedReached
+		authStatusMode = "no_auth_200"
+		val verifyWhileConnected = backgroundScope.launch { client.verifyConnection() }
+		withContext(Dispatchers.Default) {
+			withTimeout(5_000L) {
+				inFlightConnectedReached.await()
+			}
+		}
+		assertEquals(MeloConnectionHealth.CONNECTED, client.connectionHealth.value)
+		inFlightConnectedGate.complete(Unit)
+		verifyWhileConnected.join()
+		gate.value = null
+		gateReached.value = null
+		assertEquals(MeloConnectionHealth.CONNECTED, client.connectionHealth.value)
+
+		authStatusMode = "unauthorized_401"
+		assertEquals(MeloConnectionHealth.AUTH_EXPIRED, client.verifyConnection())
+		assertEquals(MeloConnectionHealth.AUTH_EXPIRED, client.connectionHealth.value)
+
+		authStatusMode = "bad_gateway_502"
+		assertEquals(MeloConnectionHealth.UNREACHABLE, client.verifyConnection())
+		assertEquals(MeloConnectionHealth.UNREACHABLE, client.connectionHealth.value)
+
+		authStatusMode = "network_error"
+		assertEquals(MeloConnectionHealth.UNREACHABLE, client.verifyConnection())
+		assertEquals(MeloConnectionHealth.UNREACHABLE, client.connectionHealth.value)
+
+		// Not CONNECTED -> verifyConnection() transitions to CHECKING while in-flight
+		val inFlightUnreachableGate = CompletableDeferred<Unit>()
+		gate.value = inFlightUnreachableGate
+		authStatusMode = "authenticated_200"
+		val verifyFromUnreachable = backgroundScope.launch { client.verifyConnection() }
+		withContext(Dispatchers.Default) {
+			withTimeout(5_000L) {
+				client.connectionHealth.first { it == MeloConnectionHealth.CHECKING }
+			}
+		}
+		inFlightUnreachableGate.complete(Unit)
+		verifyFromUnreachable.join()
+		gate.value = null
+		assertEquals(MeloConnectionHealth.CONNECTED, client.connectionHealth.value)
+
+		// 8. login() recovers CONNECTED and logout() transitions to UNCONFIGURED
+		authStatusMode = "expired_200"
+		assertEquals(MeloConnectionHealth.AUTH_EXPIRED, client.verifyConnection())
+		loginStatus = HttpStatusCode.OK
+		client.login("https://melo.example.com", "admin", "secret")
+		assertEquals(MeloConnectionHealth.CONNECTED, client.connectionHealth.value)
+
+		client.logout()
+		assertEquals(MeloConnectionHealth.UNCONFIGURED, client.connectionHealth.value)
+		client.close()
+	}
+
+	@Test
+	fun settingsControllerVerifiesWithThrottleHandlesProfileSwitchAndIgnoresStaleProbes() = runTest {
+		val jsonHeaders = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+		val store = MeloSettingsStore(InMemorySettings())
+		store.saveSession(
+			baseUrl = "https://primary.example.com",
+			username = "alice",
+			bearerToken = "tok-primary",
+			tokenId = "tid-p",
+			mediaToken = "",
+			mediaTokenExpiresAt = 0L,
+			authEnabled = true,
+			displayName = "主力服务器",
+			profileId = "primary",
+		)
+		store.saveSession(
+			baseUrl = "https://backup.example.com",
+			username = "bob",
+			bearerToken = "tok-backup",
+			tokenId = "tid-b",
+			mediaToken = "",
+			mediaTokenExpiresAt = 0L,
+			authEnabled = true,
+			displayName = "备用服务器",
+			profileId = "backup",
+		)
+		store.switchProfile("primary")
+
+		var authStatusCalls = 0
+		var primaryStatusPayload = """{"required":true,"authenticated":true}"""
+		var backupStatusPayload = """{"required":true,"authenticated":false}"""
+		val primaryGate = MutableStateFlow<CompletableDeferred<Unit>?>(null)
+
+		val engine = MockEngine { request ->
+			val host = request.url.host
+			val path = request.url.encodedPath
+			when {
+				path == "/api/auth/status" && host == "primary.example.com" -> {
+					authStatusCalls++
+					primaryGate.value?.await()
+					respond(primaryStatusPayload, HttpStatusCode.OK, jsonHeaders)
+				}
+				path == "/api/auth/status" && host == "backup.example.com" -> {
+					authStatusCalls++
+					respond(backupStatusPayload, HttpStatusCode.OK, jsonHeaders)
+				}
+				path == "/api/config" && host == "primary.example.com" -> {
+					respond("""{"sources":["AudiusMusicClient"],"available_sources":[]}""", HttpStatusCode.OK, jsonHeaders)
+				}
+				path == "/api/config" && host == "backup.example.com" -> {
+					respond("""{"detail":"expired"}""", HttpStatusCode.Unauthorized, jsonHeaders)
+				}
+				path == "/api/auth/devices" -> respond("""{"devices":[]}""", HttpStatusCode.OK, jsonHeaders)
+				path == "/api/auth/login" -> respond(
+					"""{"success":true,"auth_enabled":true,"token":"tok-relogin","token_id":"tid-r","media_token":"","media_token_expires_at":0}""",
+					HttpStatusCode.OK,
+					jsonHeaders,
+				)
+				path == "/api/auth/logout" -> respond("""{"ok":true}""", HttpStatusCode.OK, jsonHeaders)
+				else -> respond("{}", HttpStatusCode.NotFound, jsonHeaders)
+			}
+		}
+
+		var fakeNowMs = 1_000_000L
+		val client = MeloKeepApiClient(store, engine)
+		val controllerScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+		val controller = MeloSettingsController(client, controllerScope, nowEpochMillis = { fakeNowMs })
+
+		// Controller init must start as CHECKING (not CONNECTED) and must NOT trigger unsolicited HTTP calls
+		assertEquals(MeloConnectionHealth.CHECKING, controller.state.value.connectionHealth)
+		assertEquals(0, authStatusCalls)
+
+		// 1. Initial verifyConnection -> CONNECTED
+		controller.verifyConnection()
+		controller.awaitVerifyForTest()
+		assertEquals(MeloConnectionHealth.CONNECTED, controller.state.value.connectionHealth)
+		assertEquals(1, authStatusCalls)
+
+		// 2. Within 15_000ms -> throttled (no extra HTTP request)
+		fakeNowMs += 14_999L
+		controller.verifyConnection()
+		controller.awaitVerifyForTest()
+		assertEquals(1, authStatusCalls)
+
+		// 3. force = true bypasses 15s throttle
+		controller.verifyConnection(force = true)
+		controller.awaitVerifyForTest()
+		assertEquals(2, authStatusCalls)
+
+		// 4. After >= 15_000ms elapsed -> non-forced verifyConnection runs again
+		fakeNowMs += 15_000L
+		controller.verifyConnection()
+		controller.awaitVerifyForTest()
+		assertEquals(3, authStatusCalls)
+
+		// 5. Mid-flight verifyConnection must NOT overwrite health if activeProfileId / baseUrl changes (even without cancellation)
+		val slowGate = CompletableDeferred<Unit>()
+		primaryGate.value = slowGate
+		primaryStatusPayload = """{"required":true,"authenticated":false}"""
+		val staleProbeJob = backgroundScope.launch { client.verifyConnection() }
+		withContext(Dispatchers.Default) {
+			withTimeout(5_000L) {
+				while (authStatusCalls < 4) {
+					kotlinx.coroutines.delay(10L)
+				}
+			}
+		}
+		// Switch to backup while uncancelled primary probe is still in-flight
+		backupStatusPayload = """{"required":true,"authenticated":true}"""
+		controller.switchProfile("backup")
+		controller.awaitVerifyForTest()
+		assertEquals("backup", controller.state.value.activeProfileId)
+		assertEquals(MeloConnectionHealth.CONNECTED, controller.state.value.connectionHealth)
+		// Let stale primary probe (which returned authenticated=false) finish; backup must stay CONNECTED!
+		slowGate.complete(Unit)
+		staleProbeJob.join()
+		primaryGate.value = null
+		assertEquals(MeloConnectionHealth.CONNECTED, client.connectionHealth.value)
+		assertEquals(MeloConnectionHealth.CONNECTED, controller.state.value.connectionHealth)
+
+		// 6. Switch back to primary (whose auth is now expired) -> syncs to CHECKING then resolves AUTH_EXPIRED
+		controller.switchProfile("primary")
+		controller.awaitVerifyForTest()
+		assertEquals("primary", controller.state.value.activeProfileId)
+		assertEquals(MeloConnectionHealth.AUTH_EXPIRED, controller.state.value.connectionHealth)
+
+		// 7. Even within 15s, non-CONNECTED state (AUTH_EXPIRED) is NOT throttled
+		primaryStatusPayload = """{"required":true,"authenticated":true}"""
+		controller.verifyConnection(force = false)
+		controller.awaitVerifyForTest()
+		assertEquals(MeloConnectionHealth.CONNECTED, controller.state.value.connectionHealth)
+
+		// 8. Delete active profile -> falls back to backup and verifies; delete last profile -> UNCONFIGURED
+		backupStatusPayload = """{"required":true,"authenticated":false}"""
+		controller.deleteProfile("primary")
+		controller.awaitVerifyForTest()
+		assertEquals("backup", controller.state.value.activeProfileId)
+		assertEquals(MeloConnectionHealth.AUTH_EXPIRED, controller.state.value.connectionHealth)
+		// Re-login directly recovers CONNECTED
+		client.login("https://backup.example.com", "bob", "secret", profileId = "backup")
+		withContext(Dispatchers.Default) {
+			withTimeout(5_000L) {
+				controller.state.first { it.connectionHealth == MeloConnectionHealth.CONNECTED }
+			}
+		}
+		// Logout resets to UNCONFIGURED
+		controller.logout()
+		withContext(Dispatchers.Default) {
+			withTimeout(5_000L) {
+				controller.state.first { it.connectionHealth == MeloConnectionHealth.UNCONFIGURED }
+			}
+		}
+
+		controller.deleteProfile("backup")
+		assertEquals(MeloConnectionHealth.UNCONFIGURED, controller.state.value.connectionHealth)
+
+		controllerScope.cancel()
+		client.close()
+	}
 }
 
 class MeloSourceLabelRegistryTest {
