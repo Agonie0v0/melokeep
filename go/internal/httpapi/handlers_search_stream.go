@@ -1034,15 +1034,22 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 		rc := provider.RequestContext{Config: snap}
 		proxyURL, _, account := provider.SourceRequestOptions(rc, firstNonEmpty(tr.RootSource, tr.Source))
 		trOpts := transport.RequestOptions{
-			Domain:                transport.DomainPublicMedia,
-			ConfigRevision:        snap.Revision,
-			ProxyURL:              proxyURL,
-			Account:               account,
+			Domain:         transport.DomainPublicMedia,
+			ConfigRevision: snap.Revision,
+			ProxyURL:       proxyURL,
+			Account:        account,
+			// Timeout/MaxResponseBytes stay unlimited: audio streams are
+			// long-lived and large, so a total cap would break legitimate
+			// playback. Inactivity is bounded instead by the write-stall
+			// deadline applied when copying the body (see below), the same
+			// pattern local file serving uses. HTTPS downgrade is NOT
+			// allowed: an https source must never silently fall back to
+			// plaintext via redirect.
 			Timeout:               -1,
 			ResponseHeaderTimeout: 20 * time.Second,
 			MaxResponseBytes:      -1,
 			Idempotent:            true,
-			AllowHTTPSDowngrade:   true,
+			AllowHTTPSDowngrade:   false,
 		}
 		sendUpstream := func(rangeHeader string) (*http.Response, error) {
 			upReq, reqErr := http.NewRequestWithContext(r.Context(), http.MethodGet, target.URL, nil)
@@ -1112,10 +1119,22 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", sanitizeStreamContentType(ct))
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Content-Security-Policy", "default-src 'none'")
-		w.WriteHeader(resp.StatusCode)
+		// Copy through the same write-stall deadline wrapper as local file
+		// serving: a client that stops reading (or a connection that wedges)
+		// fails the write within inlineStreamWriteStallTimeout instead of
+		// pinning this proxy connection and the upstream stream forever.
+		respCtl := http.NewResponseController(w)
+		defer func() { _ = respCtl.SetWriteDeadline(time.Time{}) }()
+		wrappedW := &deadlineResponseWriter{
+			ResponseWriter: w,
+			rc:             respCtl,
+			ctx:            r.Context(),
+			timeout:        inlineStreamWriteStallTimeout,
+		}
+		wrappedW.WriteHeader(resp.StatusCode)
 		if r.Method != http.MethodHead {
 			bufPtr := streamCopyBufPool.Get().(*[]byte)
-			_, _ = io.CopyBuffer(w, resp.Body, *bufPtr)
+			_, _ = io.CopyBuffer(wrappedW, resp.Body, *bufPtr)
 			streamCopyBufPool.Put(bufPtr)
 		}
 		_ = resp.Body.Close()
