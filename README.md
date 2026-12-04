@@ -97,7 +97,7 @@ services:
     volumes:
       - ./music:/music
       - ./data:/data
-      # - /var/run/docker.sock:/var/run/docker.sock # 可选：取消注释以启用 Web 端单容器一键更新
+      # - /var/run/docker.sock:/var/run/docker.sock # 可选：取消注释以启用 Web 端单容器一键更新（注意：挂载 docker.sock 等同授予容器宿主机 root 级权限）
     environment:
       MELOKEEP_USER: admin
       MELOKEEP_PASS: "请改成你自己的强密码" # 若密码含 $ 请写成 $$

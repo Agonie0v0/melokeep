@@ -841,6 +841,21 @@ func (m *Manager) Probe(ctx context.Context) model.SelfUpdateStatusDTO {
 	}
 }
 
+// SelfUpdateDockerSocketWarning is surfaced on the self-update status whenever
+// docker_socket mode is in play: mounting docker.sock and letting the web
+// process drive it is host-root-equivalent, and users must opt into that
+// knowingly. The default remains enabled when the socket is present so
+// existing docker-compose deployments keep working unchanged; the warning
+// (and MELOKEEP_ALLOW_DOCKER_SELF_UPDATE=0) is the mitigation, not a default flip.
+const SelfUpdateDockerSocketWarning = "警告：docker.sock 自更新已启用，持有 Docker 套接字的进程等同拥有宿主机 root 级权限；如不需要 Web 端一键更新，请不要挂载 docker.sock，或设置 MELOKEEP_ALLOW_DOCKER_SELF_UPDATE=0 关闭自更新"
+
+func withSelfUpdateWarning(dto model.SelfUpdateStatusDTO) model.SelfUpdateStatusDTO {
+	if dto.Mode == "docker_socket" {
+		dto.Warning = SelfUpdateDockerSocketWarning
+	}
+	return dto
+}
+
 // Status returns the current self-update capability and active/last task state.
 func (m *Manager) Status(ctx context.Context) model.SelfUpdateStatusDTO {
 	m.mu.Lock()
@@ -852,16 +867,16 @@ func (m *Manager) Status(ctx context.Context) model.SelfUpdateStatusDTO {
 	m.mu.Unlock()
 
 	if current != nil && current.InProgress {
-		return *current
+		return withSelfUpdateWarning(*current)
 	}
 	probe := m.Probe(ctx)
 	if current != nil {
 		current.Supported = probe.Supported
 		current.Mode = probe.Mode
 		current.Reason = probe.Reason
-		return *current
+		return withSelfUpdateWarning(*current)
 	}
-	return probe
+	return withSelfUpdateWarning(probe)
 }
 
 // Start initiates an asynchronous container self-update if supported and not already running.
