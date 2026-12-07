@@ -52,6 +52,7 @@ import paige.navic.ui.screen.settings.component.SettingsToggleItem
 import paige.navic.ui.screen.settings.dialog.ArtworkShapeDialog
 import paige.navic.ui.screen.settings.dialog.GridSizeDialog
 import paige.navic.ui.screen.settings.dialog.GridSizePreview
+import paige.navic.ui.theme.meloScreenCanvasColor
 
 @Composable
 fun SettingsAppearanceScreen() {
@@ -68,6 +69,7 @@ fun SettingsAppearanceScreen() {
 	var showGridSizeDialog by rememberSaveable { mutableStateOf(false) }
 
 	Scaffold(
+		containerColor = MaterialTheme.colorScheme.meloScreenCanvasColor,
 		topBar = {
 			NestedTopBar(
 				title = { Text(stringResource(R.string.title_appearance)) },

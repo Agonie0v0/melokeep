@@ -96,7 +96,9 @@ import paige.navic.ui.screen.artist.component.ArtistDetailScreenHeading
 import paige.navic.ui.screen.artist.component.ArtistDetailScreenTopBar
 import paige.navic.ui.screen.artist.viewmodel.ArtistDetailViewModel
 import paige.navic.ui.screen.playlist.dialog.PlaylistUpdateDialog
+import paige.navic.ui.theme.LocalMeloLiquidGlass
 import paige.navic.ui.theme.NavicTheme
+import paige.navic.ui.theme.meloScreenCanvasColor
 import paige.navic.ui.util.rememberColorSchemeFromCoverArt
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
@@ -156,7 +158,7 @@ fun ArtistDetailScreen(
 
 	var playlistDialogShown by rememberSaveable { mutableStateOf(false) }
 
-	val colorScheme = if (preferenceManager.dynamicTheming) {
+	val colorScheme = if (!LocalMeloLiquidGlass.current && preferenceManager.dynamicTheming) {
 		rememberColorSchemeFromCoverArt(
 			coverArtId = artistState.data?.artist?.coverArtId,
 			specVersion = ColorSpec.SpecVersion.SPEC_2025
@@ -167,6 +169,7 @@ fun ArtistDetailScreen(
 
 	NavicTheme(colorScheme) {
 		Scaffold(
+			containerColor = MaterialTheme.colorScheme.meloScreenCanvasColor,
 			topBar = {
 				ArtistDetailScreenTopBar(
 					scrolled = scrolled,

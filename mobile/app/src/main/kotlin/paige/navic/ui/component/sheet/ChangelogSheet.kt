@@ -26,6 +26,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.LinearProgressIndicator
@@ -88,6 +89,8 @@ import org.koin.compose.viewmodel.koinViewModel
 import paige.navic.R
 import paige.navic.domain.manager.runtime.PreferenceManager
 import paige.navic.domain.model.settings.UpdateCheckFrequency
+import paige.navic.ui.theme.LocalMeloLiquidGlass
+import paige.navic.ui.theme.meloGlassSurface
 import paige.navic.generated.BuildInfo
 import paige.navic.ui.component.common.Markdown
 import paige.navic.ui.component.dialog.LinkConfirmationDialog
@@ -874,6 +877,11 @@ fun ChangelogSheet() {
 
 		ModalBottomSheet(
 			onDismissRequest = { viewModel.clearRelease() },
+			containerColor = if (LocalMeloLiquidGlass.current) {
+				MaterialTheme.colorScheme.meloGlassSurface
+			} else {
+				BottomSheetDefaults.ContainerColor
+			},
 			sheetState = rememberBottomSheetState(
 				initialValue = SheetValue.Hidden,
 				enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded)

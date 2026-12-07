@@ -46,6 +46,7 @@ import paige.navic.ui.icons.outlined.Refresh
 import paige.navic.ui.screen.settings.component.SettingsChoiceItem
 import paige.navic.ui.screen.settings.component.SettingsGroup
 import paige.navic.ui.screen.settings.component.SettingsGroupDefaults
+import paige.navic.ui.theme.meloScreenCanvasColor
 
 @Composable
 fun SettingsEqualizerScreen() {
@@ -54,6 +55,7 @@ fun SettingsEqualizerScreen() {
 	val scope = rememberCoroutineScope()
 
 	Scaffold(
+		containerColor = MaterialTheme.colorScheme.meloScreenCanvasColor,
 		topBar = {
 			NestedTopBar(
 				title = { Text(stringResource(R.string.option_equalizer)) },

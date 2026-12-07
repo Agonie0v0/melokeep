@@ -30,6 +30,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.text.font.FontWeight
@@ -44,10 +45,13 @@ import kotlinx.serialization.json.longOrNull
 import paige.navic.di.LocalNavStack
 import paige.navic.di.LocalSnackBarState
 import paige.navic.ui.navigation.Screen
+import paige.navic.ui.theme.LocalMeloLiquidGlass
 import paige.navic.ui.theme.defaultFont
+import paige.navic.ui.theme.meloGlassSurface
 import paige.navic.ui.theme.meloGoldBorder
 import paige.navic.ui.theme.meloGoldContainer
 import paige.navic.ui.theme.meloGoldText
+import paige.navic.ui.theme.meloLiquidCardBorder
 import paige.navic.ui.theme.positive
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -716,16 +720,26 @@ internal fun MeloConnectionStatusPill(
 	} else {
 		MaterialTheme.colorScheme.error
 	}
+	val isLiquidGlass = LocalMeloLiquidGlass.current
+	val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
 	Surface(
 		modifier = modifier
 			.clip(CircleShape)
 			.clickable(onClick = onClick),
 		shape = CircleShape,
-		color = MaterialTheme.colorScheme.surfaceContainer,
-		border = BorderStroke(
-			MeloHairlineWidth,
-			MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
-		)
+		color = if (isLiquidGlass) {
+			MaterialTheme.colorScheme.meloGlassSurface
+		} else {
+			MaterialTheme.colorScheme.surfaceContainer
+		},
+		border = if (isLiquidGlass) {
+			meloLiquidCardBorder(isDark)
+		} else {
+			BorderStroke(
+				MeloHairlineWidth,
+				MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+			)
+		}
 	) {
 		Row(
 			modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),

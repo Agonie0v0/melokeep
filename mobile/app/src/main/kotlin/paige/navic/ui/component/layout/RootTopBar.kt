@@ -37,6 +37,9 @@ import paige.navic.ui.icons.outlined.AccountCircle
 import paige.navic.ui.icons.outlined.Search
 import paige.navic.ui.navigation.Screen
 import paige.navic.ui.screen.settings.viewmodel.NavtabsViewModel
+import paige.navic.ui.theme.LocalMeloLiquidGlass
+import paige.navic.ui.theme.meloGlassSurface
+import paige.navic.ui.theme.meloScreenCanvasColor
 
 @Composable
 fun RootTopBar(
@@ -65,7 +68,12 @@ fun RootTopBar(
 		},
 		scrollBehavior = scrollBehavior,
 		colors = TopAppBarDefaults.topAppBarColors(
-			scrolledContainerColor = MaterialTheme.colorScheme.surface
+			containerColor = MaterialTheme.colorScheme.meloScreenCanvasColor,
+			scrolledContainerColor = if (LocalMeloLiquidGlass.current) {
+				MaterialTheme.colorScheme.meloGlassSurface
+			} else {
+				MaterialTheme.colorScheme.surface
+			}
 		),
 	)
 }

@@ -13,6 +13,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -99,11 +100,18 @@ import paige.navic.ui.icons.outlined.Note
 import paige.navic.ui.icons.outlined.Speed
 import paige.navic.ui.icons.outlined.Statistics
 import paige.navic.ui.screen.song.viewmodel.SongDetailViewModel
+import androidx.compose.ui.graphics.luminance
+import paige.navic.ui.theme.LocalMeloLiquidGlass
 import paige.navic.ui.theme.MeloStudioPresets
 import paige.navic.ui.theme.NavicTheme
+import paige.navic.ui.theme.meloCardSurface
+import paige.navic.ui.theme.meloGlassSurface
 import paige.navic.ui.theme.meloGoldBorder
 import paige.navic.ui.theme.meloGoldContainer
 import paige.navic.ui.theme.meloGoldText
+import paige.navic.ui.theme.meloLiquidBorderBrush
+import paige.navic.ui.theme.meloLiquidSheenBrush
+import paige.navic.ui.theme.meloScreenCanvasColor
 import paige.navic.ui.theme.meloSubtleBorder
 import paige.navic.ui.theme.positive
 import paige.navic.ui.theme.tabularNums
@@ -200,7 +208,7 @@ fun SongDetailSheet(
 	NavicTheme(colorScheme) {
 		Surface(
 			modifier = Modifier.fillMaxSize(),
-			color = MaterialTheme.colorScheme.background
+			color = MaterialTheme.colorScheme.meloScreenCanvasColor
 		) {
 			Column(modifier = Modifier.fillMaxSize()) {
 				Row(
@@ -364,7 +372,7 @@ internal fun SongDetailStudioContent(
 					Surface(
 						modifier = Modifier.fillMaxWidth(),
 						shape = RoundedCornerShape(18.dp),
-						color = MaterialTheme.colorScheme.surfaceContainer,
+						color = MaterialTheme.colorScheme.meloCardSurface,
 						border = BorderStroke(1.dp, MaterialTheme.colorScheme.meloSubtleBorder)
 					) {
 						Row(
@@ -460,11 +468,21 @@ internal fun SongDetailStudioContent(
 				.align(Alignment.TopCenter)
 				.padding(top = 6.dp)
 		) {
+			val isLiquidGlass = LocalMeloLiquidGlass.current
+			val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
 			Surface(
 				shape = CircleShape,
-				color = MaterialTheme.colorScheme.surfaceContainerHighest,
-				border = BorderStroke(1.dp, MaterialTheme.colorScheme.positive.copy(alpha = 0.45f)),
-				shadowElevation = 6.dp
+				color = if (isLiquidGlass) {
+					MaterialTheme.colorScheme.meloGlassSurface
+				} else {
+					MaterialTheme.colorScheme.surfaceContainerHighest
+				},
+				border = if (isLiquidGlass) {
+					BorderStroke(1.dp, meloLiquidBorderBrush(isDarkTheme))
+				} else {
+					BorderStroke(1.dp, MaterialTheme.colorScheme.positive.copy(alpha = 0.45f))
+				},
+				shadowElevation = if (isLiquidGlass) 0.dp else 6.dp
 			) {
 				Row(
 					modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
@@ -524,11 +542,30 @@ private fun SongOverviewStudioCard(
 		song?.fileSize?.takeIf { it > 0L }?.toFileSize() ?: "--"
 	}
 
+	val isLiquidGlass = LocalMeloLiquidGlass.current
+	val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
+	val overviewShape = RoundedCornerShape(22.dp)
 	Surface(
-		modifier = Modifier.fillMaxWidth(),
-		shape = RoundedCornerShape(22.dp),
-		color = MaterialTheme.colorScheme.surfaceContainerHigh,
-		border = BorderStroke(1.dp, MaterialTheme.colorScheme.meloSubtleBorder)
+		modifier = Modifier
+			.fillMaxWidth()
+			.then(
+				if (isLiquidGlass) {
+					Modifier.background(meloLiquidSheenBrush(isDarkTheme), overviewShape)
+				} else {
+					Modifier
+				}
+			),
+		shape = overviewShape,
+		color = if (isLiquidGlass) {
+			MaterialTheme.colorScheme.meloCardSurface
+		} else {
+			MaterialTheme.colorScheme.surfaceContainerHigh
+		},
+		border = if (isLiquidGlass) {
+			BorderStroke(1.dp, meloLiquidBorderBrush(isDarkTheme))
+		} else {
+			BorderStroke(1.dp, MaterialTheme.colorScheme.meloSubtleBorder)
+		}
 	) {
 		Column(
 			modifier = Modifier.padding(14.dp),
@@ -635,7 +672,7 @@ private fun SongOverviewStudioCard(
 			Surface(
 				modifier = Modifier.fillMaxWidth(),
 				shape = RoundedCornerShape(14.dp),
-				color = MaterialTheme.colorScheme.surfaceContainer,
+				color = MaterialTheme.colorScheme.meloCardSurface,
 				border = BorderStroke(1.dp, MaterialTheme.colorScheme.meloSubtleBorder)
 			) {
 				Row(
@@ -752,11 +789,26 @@ private fun SongDetailGroupSection(
 			)
 		}
 
+		val isLiquidGlass = LocalMeloLiquidGlass.current
+		val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
+		val groupShape = RoundedCornerShape(18.dp)
 		Surface(
-			modifier = Modifier.fillMaxWidth(),
-			shape = RoundedCornerShape(18.dp),
-			color = MaterialTheme.colorScheme.surfaceContainer,
-			border = BorderStroke(1.dp, MaterialTheme.colorScheme.meloSubtleBorder)
+			modifier = Modifier
+				.fillMaxWidth()
+				.then(
+					if (isLiquidGlass) {
+						Modifier.background(meloLiquidSheenBrush(isDarkTheme), groupShape)
+					} else {
+						Modifier
+					}
+				),
+			shape = groupShape,
+			color = MaterialTheme.colorScheme.meloCardSurface,
+			border = if (isLiquidGlass) {
+				BorderStroke(1.dp, meloLiquidBorderBrush(isDarkTheme))
+			} else {
+				BorderStroke(1.dp, MaterialTheme.colorScheme.meloSubtleBorder)
+			}
 		) {
 			Column(modifier = Modifier.fillMaxWidth()) {
 				rows.forEachIndexed { index, row ->

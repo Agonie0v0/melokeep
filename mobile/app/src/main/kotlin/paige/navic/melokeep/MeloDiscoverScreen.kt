@@ -42,6 +42,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
@@ -75,6 +76,7 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalFocusManager
@@ -120,8 +122,16 @@ import paige.navic.ui.icons.outlined.KeyboardArrowDown
 import paige.navic.ui.icons.outlined.QueuePlayNext
 import paige.navic.ui.icons.outlined.Refresh
 import paige.navic.ui.icons.outlined.Search
+import paige.navic.ui.theme.LocalMeloLiquidGlass
 import paige.navic.ui.theme.MeloBottomChromeClearance
 import paige.navic.ui.theme.defaultFont
+import paige.navic.ui.theme.meloCardSurface
+import paige.navic.ui.theme.meloGlassSurface
+import paige.navic.ui.theme.meloLiquidCardBorder
+import paige.navic.ui.theme.meloLiquidChromeBorder
+import paige.navic.ui.theme.meloLiquidSheenBrush
+import paige.navic.ui.theme.meloScreenCanvasColor
+import paige.navic.ui.theme.meloSubtleBorder
 import paige.navic.ui.theme.positive
 import paige.navic.ui.theme.tabularNums
 import paige.navic.util.toHoursMinutesSeconds
@@ -224,7 +234,7 @@ fun MeloDiscoverScreen(
 
 	Surface(
 		modifier = Modifier.fillMaxSize(),
-		color = MaterialTheme.colorScheme.background
+		color = MaterialTheme.colorScheme.meloScreenCanvasColor
 	) {
 		Column(modifier = Modifier.fillMaxSize()) {
 			DiscoverUnifiedTopBar(
@@ -436,14 +446,24 @@ private fun DiscoverConnectionPill(
 	isAuthenticated: Boolean,
 	onClick: () -> Unit
 ) {
+	val isLiquidGlass = LocalMeloLiquidGlass.current
+	val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
 	Surface(
 		onClick = onClick,
 		shape = CircleShape,
-		color = MaterialTheme.colorScheme.surfaceContainer,
-		border = BorderStroke(
-			width = MeloHairlineWidth,
-			color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
-		)
+		color = if (isLiquidGlass) {
+			MaterialTheme.colorScheme.meloGlassSurface
+		} else {
+			MaterialTheme.colorScheme.surfaceContainer
+		},
+		border = if (isLiquidGlass) {
+			meloLiquidCardBorder(isDark)
+		} else {
+			BorderStroke(
+				width = MeloHairlineWidth,
+				color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+			)
+		}
 	) {
 		Row(
 			modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
@@ -484,14 +504,20 @@ private fun DiscoverDualModePill(
 	onSelectMode: (DiscoverMode) -> Unit,
 	modifier: Modifier = Modifier
 ) {
+	val isLiquidGlass = LocalMeloLiquidGlass.current
+	val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
 	Surface(
 		modifier = modifier,
 		shape = CircleShape,
-		color = MaterialTheme.colorScheme.surfaceContainer,
-		border = BorderStroke(
-			width = MeloHairlineWidth,
-			color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
-		)
+		color = MaterialTheme.colorScheme.meloCardSurface,
+		border = if (isLiquidGlass) {
+			meloLiquidCardBorder(isDark)
+		} else {
+			BorderStroke(
+				width = MeloHairlineWidth,
+				color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+			)
+		}
 	) {
 		Row(
 			modifier = Modifier
@@ -956,16 +982,17 @@ private fun DiscoverQuietTagChip(
 	editing: Boolean = false,
 	onClick: () -> Unit
 ) {
+	val isLiquidGlass = LocalMeloLiquidGlass.current
 	Surface(
 		onClick = onClick,
 		shape = CircleShape,
-		color = MaterialTheme.colorScheme.surfaceContainer,
+		color = MaterialTheme.colorScheme.meloCardSurface,
 		border = BorderStroke(
 			width = MeloHairlineWidth,
-			color = if (editing) {
-				MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)
-			} else {
-				MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+			color = when {
+				editing -> MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)
+				isLiquidGlass -> MaterialTheme.colorScheme.meloSubtleBorder
+				else -> MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
 			}
 		)
 	) {
@@ -1010,16 +1037,22 @@ private fun DiscoverUnifiedSearchCapsule(
 	onClear: () -> Unit,
 	onOpenSourcePicker: () -> Unit
 ) {
+	val isLiquidGlass = LocalMeloLiquidGlass.current
+	val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
 	Surface(
 		modifier = Modifier
 			.fillMaxWidth()
 			.padding(horizontal = 16.dp, vertical = 2.dp),
 		shape = RoundedCornerShape(14.dp),
-		color = MaterialTheme.colorScheme.surfaceContainer,
-		border = BorderStroke(
-			width = MeloHairlineWidth,
-			color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
-		)
+		color = MaterialTheme.colorScheme.meloCardSurface,
+		border = if (isLiquidGlass) {
+			meloLiquidCardBorder(isDark)
+		} else {
+			BorderStroke(
+				width = MeloHairlineWidth,
+				color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+			)
+		}
 	) {
 		Row(
 			modifier = Modifier
@@ -1211,20 +1244,21 @@ private fun DiscoverFilterAndStatusStrip(
 					s == "complete" || s == "done" || s == "stopped" || s == "error" || s == "failed"
 				}
 			}
+			val isLiquidGlass = LocalMeloLiquidGlass.current
 			Surface(
 				onClick = onToggleSourceDetails,
 				shape = CircleShape,
 				color = if (sourceDetailsExpanded) {
 					MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
 				} else {
-					MaterialTheme.colorScheme.surfaceContainer
+					MaterialTheme.colorScheme.meloCardSurface
 				},
 				border = BorderStroke(
 					width = MeloHairlineWidth,
-					color = if (sourceDetailsExpanded) {
-						MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
-					} else {
-						MaterialTheme.colorScheme.outline.copy(alpha = 0.30f)
+					color = when {
+						sourceDetailsExpanded -> MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+						isLiquidGlass -> MaterialTheme.colorScheme.meloSubtleBorder
+						else -> MaterialTheme.colorScheme.outline.copy(alpha = 0.30f)
 					}
 				)
 			) {
@@ -1345,15 +1379,16 @@ private fun SourceProgressRow(
 			val isError = stateLower == "error" || stateLower == "failed"
 			val isSearching = stateLower == "searching"
 			val isDone = stateLower == "complete" || stateLower == "done"
+			val isLiquidGlass = LocalMeloLiquidGlass.current
 			Surface(
 				shape = CircleShape,
-				color = MaterialTheme.colorScheme.surfaceContainer,
+				color = MaterialTheme.colorScheme.meloCardSurface,
 				border = BorderStroke(
 					width = MeloHairlineWidth,
-					color = if (isError) {
-						MaterialTheme.colorScheme.error.copy(alpha = 0.4f)
-					} else {
-						MaterialTheme.colorScheme.outline.copy(alpha = 0.30f)
+					color = when {
+						isError -> MaterialTheme.colorScheme.error.copy(alpha = 0.4f)
+						isLiquidGlass -> MaterialTheme.colorScheme.meloSubtleBorder
+						else -> MaterialTheme.colorScheme.outline.copy(alpha = 0.30f)
 					}
 				)
 			) {
@@ -1418,20 +1453,37 @@ private fun MultiSelectGlassDock(
 	onExitMultiSelect: () -> Unit,
 	onBatchDownload: () -> Unit
 ) {
+	val isLiquidGlass = LocalMeloLiquidGlass.current
+	val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
 	Surface(
 		modifier = Modifier.fillMaxWidth(),
 		shape = RoundedCornerShape(16.dp),
-		color = MaterialTheme.colorScheme.surfaceContainerHigh,
-		border = BorderStroke(
-			width = MeloHairlineWidth,
-			color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
-		),
+		color = if (isLiquidGlass) {
+			MaterialTheme.colorScheme.meloGlassSurface
+		} else {
+			MaterialTheme.colorScheme.surfaceContainerHigh
+		},
+		border = if (isLiquidGlass) {
+			meloLiquidChromeBorder(isDark)
+		} else {
+			BorderStroke(
+				width = MeloHairlineWidth,
+				color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
+			)
+		},
 		tonalElevation = 0.dp,
-		shadowElevation = 4.dp
+		shadowElevation = if (isLiquidGlass) 0.dp else 4.dp
 	) {
 		Row(
 			modifier = Modifier
 				.fillMaxWidth()
+				.then(
+					if (isLiquidGlass) {
+						Modifier.background(meloLiquidSheenBrush(isDark))
+					} else {
+						Modifier
+					}
+				)
 				.padding(horizontal = 14.dp, vertical = 8.dp),
 			verticalAlignment = Alignment.CenterVertically,
 			horizontalArrangement = Arrangement.SpaceBetween
@@ -1570,10 +1622,11 @@ private fun DiscoverTrackGroupCard(
 	)
 	val rowIndent = if (multiSelectMode) 52.dp else 70.dp
 
+	val isLiquidGlass = LocalMeloLiquidGlass.current
 	Surface(
 		modifier = Modifier.fillMaxWidth(),
 		shape = shape,
-		color = MaterialTheme.colorScheme.surfaceContainer
+		color = MaterialTheme.colorScheme.meloCardSurface
 	) {
 		Column(
 			modifier = Modifier
@@ -1721,7 +1774,13 @@ private fun DiscoverTrackGroupCard(
 					Column(
 						modifier = Modifier
 							.fillMaxWidth()
-							.background(MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.7f))
+							.background(
+								if (isLiquidGlass) {
+									MaterialTheme.colorScheme.primary.copy(alpha = 0.04f)
+								} else {
+									MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.7f)
+								}
+							)
 					) {
 						group.alternatives.forEachIndexed { altIdx, alt ->
 							key(alt.id.ifBlank { "alt-$altIdx" }) {
@@ -1901,6 +1960,11 @@ private fun TrackVersionsBottomSheet(
 			initialValue = SheetValue.Hidden,
 			enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded)
 		),
+		containerColor = if (LocalMeloLiquidGlass.current) {
+			MaterialTheme.colorScheme.meloGlassSurface
+		} else {
+			BottomSheetDefaults.ContainerColor
+		},
 		sheetTitle = "选择下载音质"
 	) {
 		Column(
@@ -2170,12 +2234,18 @@ private fun SourcePickerBottomSheet(
 	onClearAll: () -> Unit,
 	onDismissRequest: () -> Unit
 ) {
+	val isLiquidGlass = LocalMeloLiquidGlass.current
 	ModalBottomSheet(
 		onDismissRequest = onDismissRequest,
 		sheetState = rememberBottomSheetState(
 			initialValue = SheetValue.Hidden,
 			enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded)
 		),
+		containerColor = if (isLiquidGlass) {
+			MaterialTheme.colorScheme.meloGlassSurface
+		} else {
+			BottomSheetDefaults.ContainerColor
+		},
 		sheetTitle = "搜索音源"
 	) {
 		Column(
@@ -2215,10 +2285,14 @@ private fun SourcePickerBottomSheet(
 			Surface(
 				modifier = Modifier.fillMaxWidth(),
 				shape = RoundedCornerShape(14.dp),
-				color = MaterialTheme.colorScheme.surfaceContainer,
+				color = MaterialTheme.colorScheme.meloCardSurface,
 				border = BorderStroke(
 					width = MeloHairlineWidth,
-					color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+					color = if (isLiquidGlass) {
+						MaterialTheme.colorScheme.meloSubtleBorder
+					} else {
+						MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+					}
 				)
 			) {
 				LazyColumn(

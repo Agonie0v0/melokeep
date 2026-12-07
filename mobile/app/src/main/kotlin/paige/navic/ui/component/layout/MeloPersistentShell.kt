@@ -41,6 +41,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -61,10 +62,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -114,8 +117,15 @@ import paige.navic.ui.icons.outlined.Check
 import paige.navic.ui.icons.outlined.Download
 import paige.navic.ui.icons.outlined.LibraryMusic
 import paige.navic.ui.navigation.Screen
+import paige.navic.ui.theme.LocalMeloLiquidGlass
+import paige.navic.ui.theme.meloCardSurface
 import paige.navic.ui.theme.meloGlassSurface
 import paige.navic.ui.theme.meloGoldText
+import paige.navic.ui.theme.meloLiquidBorderBrush
+import paige.navic.ui.theme.meloLiquidCardBorder
+import paige.navic.ui.theme.meloLiquidChromeBorder
+import paige.navic.ui.theme.meloLiquidSheenBrush
+import paige.navic.ui.theme.meloScreenCanvasColor
 import paige.navic.ui.theme.meloSubtleBorder
 import paige.navic.ui.theme.positive
 import paige.navic.ui.theme.tabularNums
@@ -185,7 +195,7 @@ fun MeloPersistentRootHost(
 		}
 	}
 
-	val backgroundColor = MaterialTheme.colorScheme.background
+	val backgroundColor = MaterialTheme.colorScheme.meloScreenCanvasColor
 
 	Box(
 		modifier = modifier
@@ -299,6 +309,21 @@ fun MeloPersistentBottomOverlay(
 		exit = slideOutVertically(tween(160)) { it } + fadeOut(tween(140)),
 		label = "MeloBottomOverlayVisibility"
 	) {
+		val isLiquidGlass = LocalMeloLiquidGlass.current
+		val bottomOverlayScrim = if (isLiquidGlass) {
+			Brush.verticalGradient(
+				0.0f to Color.Transparent,
+				0.55f to MaterialTheme.colorScheme.background.copy(alpha = 0.20f),
+				1.0f to MaterialTheme.colorScheme.background.copy(alpha = 0.45f)
+			)
+		} else {
+			Brush.verticalGradient(
+				0.0f to Color.Transparent,
+				0.25f to MaterialTheme.colorScheme.background.copy(alpha = 0.96f),
+				0.50f to MaterialTheme.colorScheme.background,
+				1.0f to MaterialTheme.colorScheme.background
+			)
+		}
 		Box(
 			modifier = Modifier
 				.fillMaxWidth()
@@ -314,14 +339,7 @@ fun MeloPersistentBottomOverlay(
 						Modifier
 					}
 				)
-				.background(
-					Brush.verticalGradient(
-						0.0f to Color.Transparent,
-						0.25f to MaterialTheme.colorScheme.background.copy(alpha = 0.96f),
-						0.50f to MaterialTheme.colorScheme.background,
-						1.0f to MaterialTheme.colorScheme.background
-					)
-				)
+				.background(bottomOverlayScrim)
 				.windowInsetsPadding(WindowInsets.navigationBars)
 				.padding(horizontal = 12.dp)
 				.padding(bottom = 10.dp),
@@ -424,6 +442,9 @@ fun MeloPlayerDeck(
 	var thresholdHapticFired by remember { mutableStateOf(false) }
 	val shape = RoundedCornerShape(20.dp)
 
+	val isLiquidGlass = LocalMeloLiquidGlass.current
+	val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+
 	val openNowPlaying = dropUnlessResumed {
 		if (song != null && Screen.NowPlaying !in backStack) {
 			backStack.add(Screen.NowPlaying)
@@ -509,11 +530,25 @@ fun MeloPlayerDeck(
 				),
 			shape = shape,
 			color = MaterialTheme.colorScheme.meloGlassSurface,
-			border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.meloSubtleBorder),
-			shadowElevation = 4.dp,
+			border = if (isLiquidGlass) {
+				meloLiquidChromeBorder(isDark)
+			} else {
+				BorderStroke(0.5.dp, MaterialTheme.colorScheme.meloSubtleBorder)
+			},
+			shadowElevation = if (isLiquidGlass) 0.dp else 4.dp,
 			onClick = openNowPlaying
 		) {
-			Box(modifier = Modifier.fillMaxWidth()) {
+			Box(
+				modifier = Modifier
+					.fillMaxWidth()
+					.then(
+						if (isLiquidGlass) {
+							Modifier.background(meloLiquidSheenBrush(isDark))
+						} else {
+							Modifier
+						}
+					)
+			) {
 				Row(
 					modifier = Modifier
 						.fillMaxWidth()
@@ -761,6 +796,9 @@ private fun MeloDeckProgressBar(
 /**
  * 方案 B 4-Tab 毛玻璃悬浮坞（曲库 · 探索 · 工坊 · 我的），支持工坊实时数字角标。
  */
+private val MeloNavDockShape = RoundedCornerShape(24.dp)
+private val MeloNavTabShape = RoundedCornerShape(20.dp)
+
 @Composable
 fun MeloNavDock(
 	activeTab: MeloRootTab,
@@ -779,17 +817,30 @@ fun MeloNavDock(
 	}.collectAsStateWithLifecycle(0)
 	val totalStudioBadge = activeTaskCount + phoneDownloadingCount
 	val haptics = LocalHapticFeedback.current
+	val isLiquidGlass = LocalMeloLiquidGlass.current
+	val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
 
 	Surface(
 		modifier = modifier.fillMaxWidth(),
-		shape = RoundedCornerShape(24.dp),
+		shape = MeloNavDockShape,
 		color = MaterialTheme.colorScheme.meloGlassSurface,
-		border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.meloSubtleBorder),
-		shadowElevation = 5.dp
+		border = if (isLiquidGlass) {
+			meloLiquidChromeBorder(isDark)
+		} else {
+			BorderStroke(0.5.dp, MaterialTheme.colorScheme.meloSubtleBorder)
+		},
+		shadowElevation = if (isLiquidGlass) 0.dp else 5.dp
 	) {
 		Row(
 			modifier = Modifier
 				.fillMaxWidth()
+				.then(
+					if (isLiquidGlass) {
+						Modifier.background(meloLiquidSheenBrush(isDark))
+					} else {
+						Modifier
+					}
+				)
 				.padding(horizontal = 6.dp, vertical = 5.dp),
 			horizontalArrangement = Arrangement.spacedBy(4.dp),
 			verticalAlignment = Alignment.CenterVertically
@@ -797,10 +848,11 @@ fun MeloNavDock(
 			MeloRootTab.entries.forEach { tab ->
 				val selected = activeTab == tab
 				val pillColor by animateColorAsState(
-					targetValue = if (selected) {
-						MaterialTheme.colorScheme.primary.copy(alpha = 0.11f)
-					} else {
-						Color.Transparent
+					targetValue = when {
+						!selected -> Color.Transparent
+						isLiquidGlass && !isDark -> Color.White.copy(alpha = 0.78f)
+						isLiquidGlass && isDark -> MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
+						else -> MaterialTheme.colorScheme.primary.copy(alpha = 0.11f)
 					},
 					animationSpec = tween(150),
 					label = "DockTabBg"
@@ -818,8 +870,21 @@ fun MeloNavDock(
 				Box(
 					modifier = Modifier
 						.weight(1f)
-						.clip(RoundedCornerShape(20.dp))
+						.clip(MeloNavTabShape)
 						.background(pillColor)
+						.then(
+							if (isLiquidGlass && selected) {
+								Modifier
+									.background(meloLiquidSheenBrush(isDark))
+									.border(
+										width = 0.75.dp,
+										brush = meloLiquidBorderBrush(isDark),
+										shape = MeloNavTabShape
+									)
+							} else {
+								Modifier
+							}
+						)
 						.clickable(
 							interactionSource = remember { MutableInteractionSource() },
 							indication = null
@@ -910,9 +975,36 @@ fun MeloPersistentSideRail(
 			.distinctUntilChanged()
 	}.collectAsStateWithLifecycle(DeckTrackSnapshot())
 
+	val isLiquidGlass = LocalMeloLiquidGlass.current
+	val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+	val railRimColor = MaterialTheme.colorScheme.meloSubtleBorder
+
 	NavigationRail(
-		modifier = modifier,
-		containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+		modifier = modifier.then(
+			if (isLiquidGlass) {
+				Modifier
+					.background(meloLiquidSheenBrush(isDark))
+					.drawWithCache {
+						val stroke = 0.85.dp.toPx()
+						onDrawWithContent {
+							drawContent()
+							drawLine(
+								color = railRimColor,
+								start = Offset(size.width - stroke / 2f, 0f),
+								end = Offset(size.width - stroke / 2f, size.height),
+								strokeWidth = stroke
+							)
+						}
+					}
+			} else {
+				Modifier
+			}
+		),
+		containerColor = if (isLiquidGlass) {
+			MaterialTheme.colorScheme.meloGlassSurface
+		} else {
+			MaterialTheme.colorScheme.surfaceContainerLow
+		},
 		header = {
 			Spacer(Modifier.height(12.dp))
 			Surface(
@@ -922,7 +1014,16 @@ fun MeloPersistentSideRail(
 					}
 				},
 				shape = RoundedCornerShape(14.dp),
-				color = MaterialTheme.colorScheme.surfaceContainerHigh,
+				color = if (isLiquidGlass) {
+					MaterialTheme.colorScheme.meloCardSurface
+				} else {
+					MaterialTheme.colorScheme.surfaceContainerHigh
+				},
+				border = if (isLiquidGlass) {
+					meloLiquidCardBorder(isDark)
+				} else {
+					null
+				},
 				modifier = Modifier.size(48.dp)
 			) {
 				Box(contentAlignment = Alignment.Center) {
@@ -943,11 +1044,27 @@ fun MeloPersistentSideRail(
 		}
 	) {
 		Spacer(Modifier.height(12.dp))
+		val railItemColors = if (isLiquidGlass) {
+			NavigationRailItemDefaults.colors(
+				indicatorColor = if (isDark) {
+					MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
+				} else {
+					Color.White.copy(alpha = 0.78f)
+				},
+				selectedIconColor = MaterialTheme.colorScheme.primary,
+				selectedTextColor = MaterialTheme.colorScheme.primary,
+				unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+				unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+			)
+		} else {
+			NavigationRailItemDefaults.colors()
+		}
 		MeloRootTab.entries.forEach { tab ->
 			val selected = isAtRoot && activeTab == tab
 			NavigationRailItem(
 				selected = selected,
 				onClick = { onSelectTab(tab) },
+				colors = railItemColors,
 				icon = {
 					Box(contentAlignment = Alignment.TopEnd) {
 						Icon(

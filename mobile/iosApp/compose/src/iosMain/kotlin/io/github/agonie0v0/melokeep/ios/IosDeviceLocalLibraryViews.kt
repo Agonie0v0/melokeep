@@ -306,7 +306,7 @@ internal fun IosLibDeviceLocalSection(
 								color = if (selected) {
 									MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
 								} else {
-									MaterialTheme.colorScheme.surfaceContainer
+									MaterialTheme.colorScheme.meloCardSurface
 								},
 								border = BorderStroke(
 									IosHairlineWidth,
@@ -629,7 +629,7 @@ internal fun IosLibDeviceLocalSection(
 								color = when {
 									isSelected -> MaterialTheme.colorScheme.primary.copy(alpha = 0.11f)
 									isPlaying -> MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)
-									else -> MaterialTheme.colorScheme.surfaceContainer
+									else -> MaterialTheme.colorScheme.meloCardSurface
 								},
 								modifier = Modifier
 									.fillMaxWidth()
@@ -902,7 +902,7 @@ internal fun IosLibDeviceLocalSection(
 		val addedSec = deviceState.addedAtById[track.id] ?: 0L
 		AlertDialog(
 			onDismissRequest = { infoDialogTrack = null },
-			containerColor = MaterialTheme.colorScheme.surfaceContainer,
+			containerColor = meloModalSheetColor(fallback = MaterialTheme.colorScheme.surfaceContainer),
 			title = {
 				Text(
 					text = "歌曲信息",
@@ -941,7 +941,7 @@ internal fun IosLibDeviceLocalSection(
 		}
 		AlertDialog(
 			onDismissRequest = { pendingDeleteTracks = null },
-			containerColor = MaterialTheme.colorScheme.surfaceContainer,
+			containerColor = meloModalSheetColor(fallback = MaterialTheme.colorScheme.surfaceContainer),
 			title = { Text("删除本地文件") },
 			text = { Text(summary) },
 			confirmButton = {
@@ -980,7 +980,7 @@ private fun IosDeviceDrilldownHeader(
 			.fillMaxWidth()
 			.padding(bottom = 10.dp),
 		shape = RoundedCornerShape(14.dp),
-		color = MaterialTheme.colorScheme.surfaceContainer,
+		color = MaterialTheme.colorScheme.meloCardSurface,
 		border = iosLibHairlineBorder(),
 	) {
 		Row(
@@ -1034,7 +1034,7 @@ private fun IosDeviceActionPill(
 		color = if (active) {
 			MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
 		} else {
-			MaterialTheme.colorScheme.surfaceContainer
+			MaterialTheme.colorScheme.meloCardSurface
 		},
 		border = BorderStroke(
 			IosHairlineWidth,
@@ -1089,7 +1089,7 @@ private fun IosDeviceGroupRow(
 ) {
 	Surface(
 		shape = iosLibGroupedItemShape(isFirst = isFirst, isLast = isLast),
-		color = MaterialTheme.colorScheme.surfaceContainer,
+		color = MaterialTheme.colorScheme.meloCardSurface,
 		modifier = Modifier
 			.fillMaxWidth()
 			.clickable(onClick = onClick),
@@ -1229,16 +1229,18 @@ private fun IosDeviceBatchActionDock(
 ) {
 	val isAllSelected = totalCount > 0 && selectedCount >= totalCount
 	val hasSelection = selectedCount > 0
+	val isLiquid = LocalIosLiquidGlass.current
 	Surface(
 		shape = RoundedCornerShape(18.dp),
 		color = MaterialTheme.colorScheme.meloGlassSurface,
-		border = iosLibHairlineBorder(),
-		shadowElevation = 8.dp,
+		border = if (isLiquid) iosLiquidChromeBorder(MaterialTheme.colorScheme.isMeloDark) else iosLibHairlineBorder(),
+		shadowElevation = if (isLiquid) 0.dp else 8.dp,
 		modifier = Modifier.fillMaxWidth(),
 	) {
 		Column(
 			modifier = Modifier
 				.fillMaxWidth()
+				.iosLiquidSurfaceSheen()
 				.padding(horizontal = 12.dp, vertical = 10.dp),
 			verticalArrangement = Arrangement.spacedBy(8.dp),
 		) {
@@ -1367,7 +1369,7 @@ private fun IosDeviceScanAndFolderSheet(
 	ModalBottomSheet(
 		onDismissRequest = onDismiss,
 		sheetState = sheetState,
-		containerColor = MaterialTheme.colorScheme.background,
+		containerColor = meloModalSheetColor(),
 		contentColor = MaterialTheme.colorScheme.onSurface,
 		dragHandle = null,
 	) {

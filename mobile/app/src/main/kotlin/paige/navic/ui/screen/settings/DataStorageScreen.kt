@@ -84,6 +84,7 @@ import paige.navic.ui.screen.settings.component.SettingsGroupDefaults
 import paige.navic.ui.screen.settings.component.SettingsNavItem
 import paige.navic.ui.screen.settings.dialog.ConfirmDownloadDeletionSheet
 import paige.navic.ui.screen.settings.viewmodel.SettingsDataStorageViewModel
+import paige.navic.ui.theme.meloScreenCanvasColor
 import paige.navic.util.toFileSize
 import kotlin.time.Clock
 import kotlin.time.Instant
@@ -220,6 +221,7 @@ fun SettingsDataStorageScreen() {
 	}
 
 	Scaffold(
+		containerColor = MaterialTheme.colorScheme.meloScreenCanvasColor,
 		topBar = {
 			NestedTopBar(
 				title = { Text(stringResource(R.string.title_data_storage)) },

@@ -15,6 +15,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import paige.navic.ui.theme.MeloBottomChromeClearance
+import paige.navic.ui.theme.meloScreenCanvasColor
 
 /**
  * 第四 Tab「我的」：顶部双服务状态总览卡 + 4 大功能域分组极简工作台。
@@ -27,7 +28,7 @@ fun MeloHubProfileScreen(
 	Column(
 		modifier = Modifier
 			.fillMaxSize()
-			.background(MaterialTheme.colorScheme.background)
+			.background(MaterialTheme.colorScheme.meloScreenCanvasColor)
 	) {
 		MeloCleanTopBar(
 			title = "我的",

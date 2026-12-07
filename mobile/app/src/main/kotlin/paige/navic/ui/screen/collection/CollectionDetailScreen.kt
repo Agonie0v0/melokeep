@@ -79,7 +79,9 @@ import paige.navic.ui.screen.collection.component.CollectionDetailScreenSongRowD
 import paige.navic.ui.screen.collection.component.CollectionDetailScreenTopBar
 import paige.navic.ui.screen.collection.viewmodel.CollectionDetailViewModel
 import paige.navic.ui.screen.playlist.dialog.PlaylistUpdateDialog
+import paige.navic.ui.theme.LocalMeloLiquidGlass
 import paige.navic.ui.theme.NavicTheme
+import paige.navic.ui.theme.meloScreenCanvasColor
 import paige.navic.ui.util.rememberColorSchemeFromCoverArt
 import paige.navic.ui.util.withoutTop
 
@@ -130,7 +132,7 @@ fun CollectionDetailScreen(
 			}
 		}
 	}
-	val colorScheme = if (preferenceManager.dynamicTheming) {
+	val colorScheme = if (!LocalMeloLiquidGlass.current && preferenceManager.dynamicTheming) {
 		rememberColorSchemeFromCoverArt(
 			coverArtId = collection?.coverArtId,
 			specVersion = ColorSpec.SpecVersion.SPEC_2025
@@ -141,6 +143,7 @@ fun CollectionDetailScreen(
 
 	NavicTheme(colorScheme) {
 		Scaffold(
+			containerColor = MaterialTheme.colorScheme.meloScreenCanvasColor,
 			topBar = {
 				CollectionDetailScreenTopBar(
 					albumInfo = state.data?.albumInfo,
@@ -173,14 +176,14 @@ fun CollectionDetailScreen(
 			PullToRefreshBox(
 				modifier = Modifier
 					.padding(top = contentPadding.calculateTopPadding())
-					.background(MaterialTheme.colorScheme.surface),
+					.background(MaterialTheme.colorScheme.meloScreenCanvasColor),
 				finished = state !is UiState.Loading,
 				onRefresh = { viewModel.refreshCollection(true) },
 				key = state
 			) {
 				LazyColumn(
 					modifier = Modifier
-						.background(MaterialTheme.colorScheme.surface)
+						.background(MaterialTheme.colorScheme.meloScreenCanvasColor)
 						.fillMaxSize(),
 					horizontalAlignment = Alignment.CenterHorizontally,
 					contentPadding = contentPadding.withoutTop(),

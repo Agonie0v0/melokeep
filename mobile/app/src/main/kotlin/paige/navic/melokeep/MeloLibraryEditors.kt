@@ -62,6 +62,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -98,9 +99,11 @@ import paige.navic.ui.icons.outlined.Queue
 import paige.navic.ui.icons.outlined.QueuePlayNext
 import paige.navic.ui.icons.outlined.Share
 import paige.navic.ui.icons.outlined.Star
+import paige.navic.ui.theme.LocalMeloLiquidGlass
 import paige.navic.ui.theme.defaultFont
 import paige.navic.ui.theme.meloGlassSurface
 import paige.navic.ui.theme.meloGoldText
+import paige.navic.ui.theme.meloLiquidSheenBrush
 import paige.navic.ui.theme.tabularNums
 import paige.navic.ui.theme.warning
 import paige.navic.util.toFileSize
@@ -174,7 +177,11 @@ internal fun LibraryNavidromeSongActionSheet(
 			initialValue = SheetValue.Hidden,
 			enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded)
 		),
-		containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+		containerColor = if (LocalMeloLiquidGlass.current) {
+			MaterialTheme.colorScheme.meloGlassSurface
+		} else {
+			MaterialTheme.colorScheme.surfaceContainerLow
+		}
 	) {
 		Column(
 			modifier = Modifier
@@ -386,7 +393,11 @@ internal fun LibraryNavidromePhysicalDeleteSheet(
 			initialValue = SheetValue.Hidden,
 			enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded)
 		),
-		containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+		containerColor = if (LocalMeloLiquidGlass.current) {
+			MaterialTheme.colorScheme.meloGlassSurface
+		} else {
+			MaterialTheme.colorScheme.surfaceContainerLow
+		}
 	) {
 		Column(
 			modifier = Modifier
@@ -561,6 +572,8 @@ internal fun LibraryBatchSelectionDock(
 	onAddToPlaylist: () -> Unit = {},
 	onSelectAll: () -> Unit = {}
 ) {
+	val isLiquidGlass = LocalMeloLiquidGlass.current
+	val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
 	Surface(
 		modifier = Modifier
 			.widthIn(max = 560.dp)
@@ -568,11 +581,18 @@ internal fun LibraryBatchSelectionDock(
 		shape = RoundedCornerShape(20.dp),
 		color = MaterialTheme.colorScheme.meloGlassSurface,
 		border = libraryHairlineBorder(),
-		shadowElevation = 10.dp
+		shadowElevation = if (isLiquidGlass) 0.dp else 10.dp
 	) {
 		Row(
 			modifier = Modifier
 				.fillMaxWidth()
+				.then(
+					if (isLiquidGlass) {
+						Modifier.background(meloLiquidSheenBrush(isDark))
+					} else {
+						Modifier
+					}
+				)
 				.padding(horizontal = 12.dp, vertical = 10.dp),
 			verticalAlignment = Alignment.CenterVertically,
 			horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -703,7 +723,11 @@ internal fun LibraryFileTagEditorSheet(
 			initialValue = SheetValue.Hidden,
 			enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded)
 		),
-		containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+		containerColor = if (LocalMeloLiquidGlass.current) {
+			MaterialTheme.colorScheme.meloGlassSurface
+		} else {
+			MaterialTheme.colorScheme.surfaceContainerLow
+		}
 	) {
 		Column(
 			modifier = Modifier
@@ -1089,7 +1113,11 @@ internal fun LibraryMoveTargetFolderSheet(
 			initialValue = SheetValue.Hidden,
 			enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded)
 		),
-		containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+		containerColor = if (LocalMeloLiquidGlass.current) {
+			MaterialTheme.colorScheme.meloGlassSurface
+		} else {
+			MaterialTheme.colorScheme.surfaceContainerLow
+		}
 	) {
 		Column(
 			modifier = Modifier
@@ -1189,7 +1217,11 @@ internal fun LibraryLocalTrackActionSheet(
 			initialValue = SheetValue.Hidden,
 			enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded)
 		),
-		containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+		containerColor = if (LocalMeloLiquidGlass.current) {
+			MaterialTheme.colorScheme.meloGlassSurface
+		} else {
+			MaterialTheme.colorScheme.surfaceContainerLow
+		}
 	) {
 		Column(
 			modifier = Modifier
@@ -1318,7 +1350,11 @@ internal fun LibraryLocalPlaylistPickerSheet(
 			initialValue = SheetValue.Hidden,
 			enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded)
 		),
-		containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+		containerColor = if (LocalMeloLiquidGlass.current) {
+			MaterialTheme.colorScheme.meloGlassSurface
+		} else {
+			MaterialTheme.colorScheme.surfaceContainerLow
+		}
 	) {
 		Column(
 			modifier = Modifier

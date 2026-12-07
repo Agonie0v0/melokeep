@@ -85,6 +85,7 @@ import paige.navic.ui.navigation.PersistentViewModelStoreOwner
 import paige.navic.ui.screen.song.component.SongListScreenItem
 import paige.navic.ui.screen.song.component.SongListScreenSortButton
 import paige.navic.ui.screen.song.viewmodel.SongListViewModel
+import paige.navic.ui.theme.meloScreenCanvasColor
 import paige.navic.ui.util.withoutTop
 import paige.navic.ui.viewmodel.RootViewModel
 
@@ -210,6 +211,7 @@ fun SongListScreen(
 	val downloadsMap = remember(allDownloads) { allDownloads.associateBy { it.songId } }
 
 	Scaffold(
+		containerColor = MaterialTheme.colorScheme.meloScreenCanvasColor,
 		topBar = {
 			if (selecting) {
 				Column {
@@ -303,7 +305,7 @@ fun SongListScreen(
 		PullToRefreshBox(
 			modifier = Modifier
 				.padding(top = innerPadding.calculateTopPadding())
-				.background(MaterialTheme.colorScheme.surface),
+				.background(MaterialTheme.colorScheme.meloScreenCanvasColor),
 			finished = !isLoading,
 			onRefresh = { finishSelection(); viewModel.refreshSongs(true) },
 			key = state

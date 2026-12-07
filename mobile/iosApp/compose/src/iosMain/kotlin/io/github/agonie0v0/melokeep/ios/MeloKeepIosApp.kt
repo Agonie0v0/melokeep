@@ -26,6 +26,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -363,12 +364,17 @@ fun MeloKeepIosApp(
 			}
 			val bottomChromeHiddenByScroll = hideOnScroll && bottomBarScrollManager.isTriggered
 			val bgColor = MaterialTheme.colorScheme.background
+			val isLiquidGlass = LocalIosLiquidGlass.current
 
 			Box(
 				modifier = Modifier
 					.fillMaxSize()
 					.background(bgColor),
 			) {
+				if (isLiquidGlass) {
+					IosLiquidBackdrop(modifier = Modifier.fillMaxSize())
+				}
+
 				// 4-Tab 零销毁保活主工作台：首次访问挂载，切 Tab 仅 GPU alpha + zIndex 切换
 				Box(
 					modifier = Modifier
@@ -395,7 +401,7 @@ fun MeloKeepIosApp(
 									.fillMaxSize()
 									.zIndex(if (isSelected) 1f else 0f)
 									.graphicsLayer { alpha = tabAlphaState.value }
-									.background(bgColor)
+									.background(MaterialTheme.colorScheme.meloScreenCanvasColor)
 									.then(
 										if (isSelected) {
 											Modifier
@@ -692,6 +698,21 @@ private fun IosPersistentBottomOverlay(
 		animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
 		label = "IosBottomOverlayScrollCollapse",
 	)
+	val isLiquid = LocalIosLiquidGlass.current
+	val scrimBrush = if (isLiquid) {
+		Brush.verticalGradient(
+			0.0f to Color.Transparent,
+			0.38f to MaterialTheme.colorScheme.background.copy(alpha = 0.42f),
+			1.0f to MaterialTheme.colorScheme.background.copy(alpha = 0.72f),
+		)
+	} else {
+		Brush.verticalGradient(
+			0.0f to Color.Transparent,
+			0.25f to MaterialTheme.colorScheme.background.copy(alpha = 0.96f),
+			0.50f to MaterialTheme.colorScheme.background,
+			1.0f to MaterialTheme.colorScheme.background,
+		)
+	}
 	Box(
 		modifier = Modifier
 			.fillMaxWidth()
@@ -708,14 +729,7 @@ private fun IosPersistentBottomOverlay(
 					Modifier
 				},
 			)
-			.background(
-				Brush.verticalGradient(
-					0.0f to Color.Transparent,
-					0.25f to MaterialTheme.colorScheme.background.copy(alpha = 0.96f),
-					0.50f to MaterialTheme.colorScheme.background,
-					1.0f to MaterialTheme.colorScheme.background,
-				),
-			)
+			.background(scrimBrush)
 			.navigationBarsPadding()
 			.padding(horizontal = 12.dp)
 			.padding(bottom = 10.dp),
@@ -800,6 +814,8 @@ private fun DetachedMiniPlayer(
 		).joinToString(" · ").ifBlank { track.album }
 	}
 
+	val isLiquid = LocalIosLiquidGlass.current
+	val isDark = MaterialTheme.colorScheme.isMeloDark
 	val shape = RoundedCornerShape(20.dp)
 	Surface(
 		modifier = Modifier
@@ -819,10 +835,14 @@ private fun DetachedMiniPlayer(
 			},
 		shape = shape,
 		color = MaterialTheme.colorScheme.meloGlassSurface,
-		border = BorderStroke(IosHairlineWidth, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
-		shadowElevation = 4.dp,
+		border = if (isLiquid) {
+			iosLiquidChromeBorder(isDark)
+		} else {
+			BorderStroke(IosHairlineWidth, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+		},
+		shadowElevation = if (isLiquid) 0.dp else 4.dp,
 	) {
-		Column(modifier = Modifier.fillMaxWidth()) {
+		Column(modifier = Modifier.fillMaxWidth().iosLiquidSurfaceSheen()) {
 			Row(
 				modifier = Modifier
 					.fillMaxWidth()
@@ -971,6 +991,8 @@ private fun MeloIosNavDock(
 	onSelectTab: (IosRootTab) -> Unit,
 	modifier: Modifier = Modifier,
 ) {
+	val isLiquid = LocalIosLiquidGlass.current
+	val isDark = MaterialTheme.colorScheme.isMeloDark
 	val offlineState by offlineStateFlow.collectAsState()
 	val totalStudioBadge = serverActiveTasks + offlineState.activeDownloads.size
 	val dockShape = RoundedCornerShape(24.dp)
@@ -981,23 +1003,32 @@ private fun MeloIosNavDock(
 			.height(62.dp),
 		shape = dockShape,
 		color = MaterialTheme.colorScheme.meloGlassSurface,
-		border = BorderStroke(IosHairlineWidth, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
-		shadowElevation = 4.dp,
+		border = if (isLiquid) {
+			iosLiquidChromeBorder(isDark)
+		} else {
+			BorderStroke(IosHairlineWidth, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+		},
+		shadowElevation = if (isLiquid) 0.dp else 4.dp,
 	) {
 		Row(
-			modifier = Modifier.fillMaxSize().padding(horizontal = 6.dp, vertical = 5.dp),
+			modifier = Modifier
+				.fillMaxSize()
+				.iosLiquidSurfaceSheen()
+				.padding(horizontal = 6.dp, vertical = 5.dp),
 			horizontalArrangement = Arrangement.SpaceEvenly,
 			verticalAlignment = Alignment.CenterVertically,
 		) {
 			IosRootTab.entries.forEach { tab ->
 				val selected = tab == currentTab
 				val interactionSource = remember { MutableInteractionSource() }
+				val pillTarget = when {
+					selected && isLiquid && isDark -> MaterialTheme.colorScheme.primary.copy(alpha = 0.20f)
+					selected && isLiquid -> Color.White.copy(alpha = 0.78f)
+					selected -> MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+					else -> Color.Transparent
+				}
 				val pillBg by animateColorAsState(
-					targetValue = if (selected) {
-						MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
-					} else {
-						Color.Transparent
-					},
+					targetValue = pillTarget,
 					animationSpec = tween(150),
 					label = "IosDockTabBg_${tab.name}",
 				)
@@ -1017,6 +1048,21 @@ private fun MeloIosNavDock(
 						.fillMaxHeight()
 						.clip(RoundedCornerShape(18.dp))
 						.background(pillBg)
+						.then(
+							if (selected && isLiquid) {
+								Modifier.border(
+									width = 0.75.dp,
+									color = if (isDark) {
+										Color.White.copy(alpha = 0.24f)
+									} else {
+										Color.White.copy(alpha = 0.96f)
+									},
+									shape = RoundedCornerShape(18.dp),
+								)
+							} else {
+								Modifier
+							},
+						)
 						.clickable(
 							interactionSource = interactionSource,
 							indication = null,
@@ -1111,6 +1157,18 @@ private fun NowPlayingFullScreenSheet(
 		label = "IosArtworkBreathScale",
 	)
 
+	val isLiquid = LocalIosLiquidGlass.current
+	val isDark = MaterialTheme.colorScheme.isMeloDark
+	val circleChromeModifier = if (isLiquid) {
+		Modifier
+			.size(36.dp)
+			.clip(CircleShape)
+			.background(MaterialTheme.colorScheme.meloCardSurface)
+			.border(0.75.dp, iosLiquidBorderBrush(isDark), CircleShape)
+	} else {
+		Modifier
+	}
+
 	Surface(
 		modifier = Modifier
 			.fillMaxSize()
@@ -1148,7 +1206,7 @@ private fun NowPlayingFullScreenSheet(
 					horizontalArrangement = Arrangement.SpaceBetween,
 					verticalAlignment = Alignment.CenterVertically,
 				) {
-					IconButton(onClick = onDismiss) {
+					IconButton(onClick = onDismiss, modifier = circleChromeModifier) {
 						Icon(
 							Icons.Rounded.KeyboardArrowDown,
 							contentDescription = "收起播放页",
@@ -1159,10 +1217,12 @@ private fun NowPlayingFullScreenSheet(
 					Surface(
 						shape = CircleShape,
 						color = MaterialTheme.colorScheme.meloGlassSurface,
-						border = BorderStroke(IosHairlineWidth, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
+						border = iosSurfaceBorder(),
 					) {
 						Row(
-							modifier = Modifier.padding(3.dp),
+							modifier = Modifier
+								.iosLiquidSurfaceSheen()
+								.padding(3.dp),
 							horizontalArrangement = Arrangement.spacedBy(2.dp),
 							verticalAlignment = Alignment.CenterVertically,
 						) {
@@ -1275,7 +1335,10 @@ private fun NowPlayingFullScreenSheet(
 							}
 						}
 
-						IconButton(onClick = { showQueueSheet = true }, modifier = Modifier.size(36.dp)) {
+						IconButton(
+							onClick = { showQueueSheet = true },
+							modifier = if (isLiquid) circleChromeModifier else Modifier.size(36.dp),
+						) {
 							Icon(
 								Icons.Rounded.QueueMusic,
 								contentDescription = "播放队列",
@@ -1490,7 +1553,15 @@ private fun NowPlayingFullScreenSheet(
 						}
 						FilledIconButton(
 							onClick = { audioPlayer.togglePlayPause() },
-							modifier = Modifier.size(66.dp),
+							modifier = Modifier
+								.size(66.dp)
+								.then(
+									if (isLiquid) {
+										Modifier.border(0.9.dp, iosLiquidBorderBrush(isDark), CircleShape)
+									} else {
+										Modifier
+									},
+								),
 							shape = CircleShape,
 							colors = IconButtonDefaults.filledIconButtonColors(
 								containerColor = MaterialTheme.colorScheme.primary,
@@ -1526,12 +1597,29 @@ private fun NowPlayingFullScreenSheet(
 					}
 
 					// 底部辅助按钮行
+					val auxPillModifier = if (isLiquid) {
+						Modifier
+							.clip(CircleShape)
+							.background(MaterialTheme.colorScheme.meloCardSurface)
+							.border(0.75.dp, iosLiquidBorderBrush(isDark), CircleShape)
+					} else {
+						Modifier
+					}
+					val auxPadding = if (isLiquid) {
+						PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+					} else {
+						ButtonDefaults.TextButtonContentPadding
+					}
 					Row(
 						modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
 						horizontalArrangement = Arrangement.SpaceEvenly,
 						verticalAlignment = Alignment.CenterVertically,
 					) {
-						TextButton(onClick = { showSpeedSheet = true }) {
+						TextButton(
+							onClick = { showSpeedSheet = true },
+							modifier = auxPillModifier,
+							contentPadding = auxPadding,
+						) {
 							val speedActive = abs(playerState.playbackSpeed - 1.0f) > 0.005f
 							val speedTint = if (speedActive) {
 								MaterialTheme.colorScheme.primary
@@ -1542,7 +1630,11 @@ private fun NowPlayingFullScreenSheet(
 							Spacer(Modifier.width(4.dp))
 							Text("${playerState.playbackSpeed}x", color = speedTint, style = MaterialTheme.typography.labelLarge.tabularNums())
 						}
-						TextButton(onClick = { showSleepSheet = true }) {
+						TextButton(
+							onClick = { showSleepSheet = true },
+							modifier = auxPillModifier,
+							contentPadding = auxPadding,
+						) {
 							val timerActive = playerState.sleepTimer.active
 							val timerLabel = when {
 								!timerActive -> "定时"
@@ -1562,7 +1654,11 @@ private fun NowPlayingFullScreenSheet(
 								style = MaterialTheme.typography.labelLarge.tabularNums(),
 							)
 						}
-						TextButton(onClick = { showQueueSheet = true }) {
+						TextButton(
+							onClick = { showQueueSheet = true },
+							modifier = auxPillModifier,
+							contentPadding = auxPadding,
+						) {
 							Icon(Icons.Rounded.QueueMusic, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
 							Spacer(Modifier.width(4.dp))
 							Text("队列 (${playerState.queue.size})", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelLarge.tabularNums())
@@ -1626,6 +1722,7 @@ private fun NowPlayingFullScreenSheet(
 	confirmDeleteOfflineTrack?.let { target ->
 		AlertDialog(
 			onDismissRequest = { confirmDeleteOfflineTrack = null },
+			containerColor = meloModalSheetColor(fallback = MaterialTheme.colorScheme.surfaceContainerHigh),
 			title = { Text("移除离线缓存") },
 			text = { Text("确定删除「${target.title}」的手机离线缓存文件吗？") },
 			confirmButton = {
@@ -1966,7 +2063,7 @@ private fun IosSleepTimerModalSheet(
 ) {
 	ModalBottomSheet(
 		onDismissRequest = onDismiss,
-		containerColor = MaterialTheme.colorScheme.background,
+		containerColor = meloModalSheetColor(),
 		contentColor = MaterialTheme.colorScheme.onSurface,
 		dragHandle = null,
 	) {
@@ -2039,7 +2136,7 @@ private fun IosSpeedModalSheet(
 ) {
 	ModalBottomSheet(
 		onDismissRequest = onDismiss,
-		containerColor = MaterialTheme.colorScheme.background,
+		containerColor = meloModalSheetColor(),
 		contentColor = MaterialTheme.colorScheme.onSurface,
 		dragHandle = null,
 	) {
@@ -2151,7 +2248,7 @@ private fun QueueManagerSheet(
 
 	ModalBottomSheet(
 		onDismissRequest = onDismiss,
-		containerColor = MaterialTheme.colorScheme.background,
+		containerColor = meloModalSheetColor(),
 		contentColor = MaterialTheme.colorScheme.onSurface,
 		dragHandle = null,
 	) {

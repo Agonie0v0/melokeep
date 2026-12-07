@@ -52,6 +52,7 @@ import paige.navic.ui.screen.album.viewmodel.AlbumListViewModel
 import paige.navic.ui.screen.artist.viewmodel.ArtistListViewModel
 import paige.navic.ui.screen.song.viewmodel.SongListViewModel
 import paige.navic.ui.screen.starred.component.StarredScreenContent
+import paige.navic.ui.theme.meloScreenCanvasColor
 
 @Composable
 fun StarredScreen() {
@@ -111,6 +112,7 @@ fun StarredScreen() {
 	val isReachable by songsViewModel.isReachable.collectAsStateWithLifecycle()
 
 	Scaffold(
+		containerColor = MaterialTheme.colorScheme.meloScreenCanvasColor,
 		topBar = { NestedTopBar({ Text(stringResource(R.string.title_starred)) }) },
 		bottomBar = {
 			val sizeClass = LocalSizeClass.current
@@ -132,7 +134,7 @@ fun StarredScreen() {
 		PullToRefreshBox(
 			modifier = Modifier
 				.padding(top = innerPadding.calculateTopPadding())
-				.background(MaterialTheme.colorScheme.surface),
+				.background(MaterialTheme.colorScheme.meloScreenCanvasColor),
 			finished = !isLoading,
 			onRefresh = {
 				albumsViewModel.refreshAlbums(true)

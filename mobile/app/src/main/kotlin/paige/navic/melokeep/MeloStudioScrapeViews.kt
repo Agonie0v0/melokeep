@@ -9,6 +9,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
@@ -71,6 +72,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -97,8 +99,14 @@ import paige.navic.ui.icons.outlined.Delete
 import paige.navic.ui.icons.outlined.Lock
 import paige.navic.ui.icons.outlined.Refresh
 import paige.navic.ui.icons.outlined.Search
+import paige.navic.ui.theme.LocalMeloLiquidGlass
 import paige.navic.ui.theme.MeloBottomChromeClearance
 import paige.navic.ui.theme.defaultFont
+import paige.navic.ui.theme.meloCardSurface
+import paige.navic.ui.theme.meloGlassSurface
+import paige.navic.ui.theme.meloLiquidChromeBorder
+import paige.navic.ui.theme.meloLiquidSheenBrush
+import paige.navic.ui.theme.meloSubtleBorder
 import paige.navic.ui.theme.positive
 import paige.navic.ui.theme.tabularNums
 import paige.navic.ui.theme.warning
@@ -277,6 +285,7 @@ internal fun StudioLibraryScrapeTabContent(
 			}
 
 			item(key = "scrape-status-filters", contentType = "scrape-filters") {
+				val isLiquidGlass = LocalMeloLiquidGlass.current
 				LazyRow(
 					modifier = Modifier.padding(bottom = 12.dp),
 					horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -295,14 +304,14 @@ internal fun StudioLibraryScrapeTabContent(
 							color = if (selected) {
 								MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
 							} else {
-								MaterialTheme.colorScheme.surfaceContainer
+								MaterialTheme.colorScheme.meloCardSurface
 							},
 							border = BorderStroke(
 								width = MeloHairlineWidth,
-								color = if (selected) {
-									MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
-								} else {
-									MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+								color = when {
+									selected -> MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+									isLiquidGlass -> MaterialTheme.colorScheme.meloSubtleBorder
+									else -> MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
 								}
 							)
 						) {
@@ -532,21 +541,38 @@ private fun ScrapeMultiSelectBatchDock(
 	onToggleSelectAll: () -> Unit,
 	onBatchDelete: () -> Unit
 ) {
+	val isLiquidGlass = LocalMeloLiquidGlass.current
+	val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
 	Surface(
 		modifier = Modifier
 			.widthIn(max = 560.dp)
 			.fillMaxWidth(),
 		shape = RoundedCornerShape(18.dp),
-		color = MaterialTheme.colorScheme.surfaceContainerHigh,
-		border = BorderStroke(
-			width = MeloHairlineWidth,
-			color = MaterialTheme.colorScheme.outline.copy(alpha = 0.40f)
-		),
-		shadowElevation = 6.dp
+		color = if (isLiquidGlass) {
+			MaterialTheme.colorScheme.meloGlassSurface
+		} else {
+			MaterialTheme.colorScheme.surfaceContainerHigh
+		},
+		border = if (isLiquidGlass) {
+			meloLiquidChromeBorder(isDark)
+		} else {
+			BorderStroke(
+				width = MeloHairlineWidth,
+				color = MaterialTheme.colorScheme.outline.copy(alpha = 0.40f)
+			)
+		},
+		shadowElevation = if (isLiquidGlass) 0.dp else 6.dp
 	) {
 		Row(
 			modifier = Modifier
 				.fillMaxWidth()
+				.then(
+					if (isLiquidGlass) {
+						Modifier.background(meloLiquidSheenBrush(isDark))
+					} else {
+						Modifier
+					}
+				)
 				.padding(horizontal = 12.dp, vertical = 9.dp),
 			verticalAlignment = Alignment.CenterVertically,
 			horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -658,7 +684,7 @@ private fun LibraryJobSummaryRow(
 		color = when {
 			multiSelectMode && isChecked -> MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)
 			isSelected -> MaterialTheme.colorScheme.primary.copy(alpha = 0.06f)
-			else -> MaterialTheme.colorScheme.surfaceContainer
+			else -> MaterialTheme.colorScheme.meloCardSurface
 		}
 	) {
 		Column(modifier = Modifier.fillMaxWidth()) {
@@ -835,6 +861,7 @@ internal fun StudioLibraryFilePickerSheet(
 	val allLoadedSelected = state.libraryFiles.isNotEmpty() &&
 		state.libraryFiles.all { it.path in state.selectedFilePaths }
 
+	val isLiquidGlass = LocalMeloLiquidGlass.current
 	ModalBottomSheet(
 		onDismissRequest = onDismissRequest,
 		sheetState = rememberBottomSheetState(
@@ -842,7 +869,11 @@ internal fun StudioLibraryFilePickerSheet(
 			enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded)
 		),
 		sheetTitle = "选择曲库文件",
-		containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+		containerColor = if (isLiquidGlass) {
+			MaterialTheme.colorScheme.meloGlassSurface
+		} else {
+			MaterialTheme.colorScheme.surfaceContainerHigh
+		}
 	) {
 		Column(
 			modifier = Modifier
@@ -889,10 +920,14 @@ internal fun StudioLibraryFilePickerSheet(
 
 			Surface(
 				shape = CircleShape,
-				color = MaterialTheme.colorScheme.surfaceContainer,
+				color = MaterialTheme.colorScheme.meloCardSurface,
 				border = BorderStroke(
 					width = MeloHairlineWidth,
-					color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+					color = if (isLiquidGlass) {
+						MaterialTheme.colorScheme.meloSubtleBorder
+					} else {
+						MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+					}
 				)
 			) {
 				Row(
@@ -1238,7 +1273,11 @@ internal fun StudioScrapeDiffSheet(
 			enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded)
 		),
 		sheetTitle = "刮削详情与归档",
-		containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+		containerColor = if (LocalMeloLiquidGlass.current) {
+			MaterialTheme.colorScheme.meloGlassSurface
+		} else {
+			MaterialTheme.colorScheme.surfaceContainerHigh
+		}
 	) {
 		if (job == null) {
 			Box(

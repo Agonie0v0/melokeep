@@ -69,6 +69,7 @@ import paige.navic.ui.screen.playlist.component.PlaylistListScreenListItem
 import paige.navic.ui.screen.playlist.component.PlaylistListScreenSortButton
 import paige.navic.ui.screen.playlist.dialog.PlaylistCreateDialog
 import paige.navic.ui.screen.playlist.viewmodel.PlaylistListViewModel
+import paige.navic.ui.theme.meloScreenCanvasColor
 import paige.navic.ui.util.withoutTop
 import paige.navic.ui.viewmodel.RootViewModel
 
@@ -127,6 +128,7 @@ fun PlaylistListScreen(
 	}
 
 	Scaffold(
+		containerColor = MaterialTheme.colorScheme.meloScreenCanvasColor,
 		topBar = {
 			if (!nested) {
 				RootTopBar(
@@ -176,7 +178,7 @@ fun PlaylistListScreen(
 		PullToRefreshBox(
 			modifier = Modifier
                 .padding(top = innerPadding.calculateTopPadding())
-                .background(MaterialTheme.colorScheme.surface),
+                .background(MaterialTheme.colorScheme.meloScreenCanvasColor),
 			finished = !isLoading,
 			onRefresh = { viewModel.refreshPlaylists(true) },
 			key = state

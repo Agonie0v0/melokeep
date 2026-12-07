@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -50,6 +51,8 @@ import paige.navic.ui.icons.Icons
 import paige.navic.ui.icons.outlined.DragHandle
 import paige.navic.ui.icons.outlined.Edit
 import paige.navic.ui.screen.settings.viewmodel.CoverArtProvidersViewModel
+import paige.navic.ui.theme.LocalMeloLiquidGlass
+import paige.navic.ui.theme.meloGlassSurface
 import paige.navic.ui.util.DraggableListState
 import paige.navic.ui.util.dragHandle
 import paige.navic.ui.util.draggableItems
@@ -76,7 +79,12 @@ fun CoverArtProvidersSheet(
 
 	ModalBottomSheet(
 		onDismissRequest = onDismissRequest,
-		sheetTitle = stringResource(R.string.title_cover_art_providers)
+		sheetTitle = stringResource(R.string.title_cover_art_providers),
+		containerColor = if (LocalMeloLiquidGlass.current) {
+			MaterialTheme.colorScheme.meloGlassSurface
+		} else {
+			BottomSheetDefaults.ContainerColor
+		}
 	) {
 		Column(
 			modifier = Modifier.padding(horizontal = 16.dp),

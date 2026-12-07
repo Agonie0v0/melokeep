@@ -15,6 +15,7 @@ import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialExpressiveTheme
 import androidx.compose.material3.MotionScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -88,10 +89,17 @@ fun NavicTheme(
 		)
 	}
 
-	MaterialExpressiveTheme(
-		colorScheme = effectiveScheme,
-		motionScheme = motionScheme,
-		typography = typography(),
-		content = content
-	)
+	val isLiquidGlass = MeloStudioPresets.isLiquidGlassPreset(studioPreset)
+
+	CompositionLocalProvider(
+		LocalMeloStudioPreset provides studioPreset,
+		LocalMeloLiquidGlass provides isLiquidGlass
+	) {
+		MaterialExpressiveTheme(
+			colorScheme = effectiveScheme,
+			motionScheme = motionScheme,
+			typography = typography(),
+			content = content
+		)
+	}
 }

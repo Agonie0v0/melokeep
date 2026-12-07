@@ -77,6 +77,7 @@ import paige.navic.ui.icons.outlined.Error
 import paige.navic.ui.screen.song.viewmodel.SongDetailViewModel
 import paige.navic.ui.theme.MeloStudioPresets
 import paige.navic.ui.theme.NavicTheme
+import paige.navic.ui.theme.meloScreenCanvasColor
 import paige.navic.ui.theme.positive
 import paige.navic.ui.theme.tabularNums
 import paige.navic.ui.util.rememberColorSchemeFromCoverArt
@@ -128,7 +129,7 @@ fun SongDetailScreen(
 	NavicTheme(colorScheme) {
 		Surface(
 			modifier = Modifier.fillMaxSize(),
-			color = MaterialTheme.colorScheme.background
+			color = MaterialTheme.colorScheme.meloScreenCanvasColor
 		) {
 			Column(modifier = Modifier.fillMaxSize()) {
 				MeloCleanTopBar(

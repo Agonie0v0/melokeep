@@ -136,6 +136,7 @@ import paige.navic.ui.screen.playlist.viewmodel.PlaylistListViewModel
 import paige.navic.ui.screen.song.viewmodel.SongListViewModel
 import paige.navic.ui.theme.MeloBottomChromeClearance
 import paige.navic.ui.theme.defaultFont
+import paige.navic.ui.theme.meloCardSurface
 import paige.navic.ui.theme.meloGoldContainer
 import paige.navic.ui.theme.meloGoldText
 import paige.navic.ui.theme.positive
@@ -1034,7 +1035,7 @@ private fun NavidromeQuickCard(
 		onClick = onClick,
 		modifier = modifier,
 		shape = RoundedCornerShape(14.dp),
-		color = MaterialTheme.colorScheme.surfaceContainer,
+		color = MaterialTheme.colorScheme.meloCardSurface,
 		border = libraryHairlineBorder()
 	) {
 		Row(
@@ -1087,7 +1088,7 @@ private fun VinylGalleryAlbumCard(
 				onLongClick = onLongClick
 			),
 		shape = RoundedCornerShape(16.dp),
-		color = MaterialTheme.colorScheme.surfaceContainer,
+		color = MaterialTheme.colorScheme.meloCardSurface,
 		border = BorderStroke(MeloHairlineWidth, subtleBorder)
 	) {
 		Column(
@@ -1204,7 +1205,7 @@ private fun PlaylistPosterCard(
 			onLongClick = onLongClick
 		),
 		shape = RoundedCornerShape(14.dp),
-		color = MaterialTheme.colorScheme.surfaceContainer,
+		color = MaterialTheme.colorScheme.meloCardSurface,
 		border = libraryHairlineBorder()
 	) {
 		Column {
@@ -1313,7 +1314,7 @@ private fun NavidromeAlbumsSubContent(
 						color = if (hasActiveFilter) {
 							MaterialTheme.colorScheme.primaryContainer
 						} else {
-							MaterialTheme.colorScheme.surfaceContainer
+							MaterialTheme.colorScheme.meloCardSurface
 						},
 						border = libraryHairlineBorder()
 					) {
@@ -1439,7 +1440,7 @@ private fun NavidromeAlbumsSubContent(
 							onLongClick = { onAlbumMoreClick(album) }
 						),
 					shape = libraryGroupedItemShape(isFirst, isLast),
-					color = MaterialTheme.colorScheme.surfaceContainer
+					color = MaterialTheme.colorScheme.meloCardSurface
 				) {
 					Column {
 						Row(
@@ -1505,7 +1506,7 @@ private fun AlbumCardGridTile(
 			onLongClick = onMoreClick
 		),
 		shape = RoundedCornerShape(14.dp),
-		color = MaterialTheme.colorScheme.surfaceContainer,
+		color = MaterialTheme.colorScheme.meloCardSurface,
 		border = libraryHairlineBorder()
 	) {
 		Column(
@@ -1734,7 +1735,7 @@ private fun NavidromeArtistsSubContent(
 							onLongClick = { onArtistMoreClick(artist) }
 						),
 					shape = libraryGroupedItemShape(isFirst, isLast),
-					color = MaterialTheme.colorScheme.surfaceContainer
+					color = MaterialTheme.colorScheme.meloCardSurface
 				) {
 					Column {
 						Row(
@@ -1889,7 +1890,7 @@ private fun NavidromeSongsSubContent(
 							color = if (isMultiSelecting) {
 								MaterialTheme.colorScheme.primaryContainer
 							} else {
-								MaterialTheme.colorScheme.surfaceContainer
+								MaterialTheme.colorScheme.meloCardSurface
 							},
 							border = libraryHairlineBorder()
 						) {
@@ -2245,10 +2246,11 @@ private fun NavidromeSongRowContent(
 		}
 	}
 	val isDownloaded = download?.status == DownloadStatus.DOWNLOADED
-	val rowBgColor = when {
+	val baseRowColor = MaterialTheme.colorScheme.meloCardSurface
+	val highlightTint = when {
 		isSelecting && isSelected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f)
 		isPlaying -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.22f)
-		else -> MaterialTheme.colorScheme.surfaceContainer
+		else -> Color.Transparent
 	}
 
 	MeloSwipeableSongRow(
@@ -2259,8 +2261,14 @@ private fun NavidromeSongRowContent(
 		Row(
 			modifier = Modifier
 				.fillMaxWidth()
-				.background(MaterialTheme.colorScheme.surfaceContainer)
-				.background(rowBgColor)
+				.background(baseRowColor)
+				.then(
+					if (highlightTint != Color.Transparent) {
+						Modifier.background(highlightTint)
+					} else {
+						Modifier
+					}
+				)
 				.combinedClickable(
 					onClick = onClick,
 					onLongClick = onLongClick ?: onMoreClick

@@ -32,6 +32,7 @@ import androidx.navigation3.runtime.NavKey
 import paige.navic.di.LocalNavStack
 import paige.navic.ui.navigation.Screen
 import paige.navic.ui.theme.defaultFont
+import paige.navic.ui.theme.meloCardSurface
 
 fun LazyGridScope.libraryScreenOverviewButton(
 	icon: ImageVector,
@@ -56,7 +57,7 @@ fun LazyGridScope.libraryScreenOverviewButton(
 				pressedShape = MaterialTheme.shapes.extraSmall
 			),
 			colors = ButtonDefaults.buttonColors(
-				containerColor = MaterialTheme.colorScheme.surfaceContainer,
+				containerColor = MaterialTheme.colorScheme.meloCardSurface,
 				contentColor = MaterialTheme.colorScheme.onSurfaceVariant
 			),
 			onClick = dropUnlessResumed {

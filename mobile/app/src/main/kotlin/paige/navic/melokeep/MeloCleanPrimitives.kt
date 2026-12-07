@@ -7,6 +7,7 @@
 package paige.navic.melokeep
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,9 +33,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -44,8 +49,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import paige.navic.ui.icons.Icons
 import paige.navic.ui.icons.outlined.ArrowBack
+import paige.navic.ui.theme.LocalMeloLiquidGlass
+import paige.navic.ui.theme.meloCardSurface
+import paige.navic.ui.theme.meloGlassSurface
+import paige.navic.ui.theme.meloLiquidCardBorder
+import paige.navic.ui.theme.meloLiquidSheenBrush
+import paige.navic.ui.theme.meloSubtleBorder
 
 internal val MeloHairlineWidth: Dp = 0.5.dp
+private val MeloGroupedCardShape = RoundedCornerShape(14.dp)
 
 @Composable
 internal fun MeloSectionLabel(
@@ -83,20 +95,32 @@ internal fun MeloGroupedCard(
 	modifier: Modifier = Modifier,
 	content: @Composable ColumnScope.() -> Unit,
 ) {
-	val shape = RoundedCornerShape(14.dp)
+	val isLiquidGlass = LocalMeloLiquidGlass.current
+	val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
 	Surface(
 		modifier = modifier.fillMaxWidth(),
-		shape = shape,
-		color = MaterialTheme.colorScheme.surfaceContainer,
-		border = BorderStroke(
-			width = MeloHairlineWidth,
-			color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
-		)
+		shape = MeloGroupedCardShape,
+		color = MaterialTheme.colorScheme.meloCardSurface,
+		border = if (isLiquidGlass) {
+			meloLiquidCardBorder(isDark)
+		} else {
+			BorderStroke(
+				width = MeloHairlineWidth,
+				color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+			)
+		}
 	) {
 		Column(
 			modifier = Modifier
 				.fillMaxWidth()
-				.clip(shape),
+				.clip(MeloGroupedCardShape)
+				.then(
+					if (isLiquidGlass) {
+						Modifier.background(meloLiquidSheenBrush(isDark))
+					} else {
+						Modifier
+					}
+				),
 			content = content
 		)
 	}
@@ -107,10 +131,15 @@ internal fun MeloHairlineDivider(
 	modifier: Modifier = Modifier,
 	startIndent: Dp = 0.dp,
 ) {
+	val dividerColor = if (LocalMeloLiquidGlass.current) {
+		MaterialTheme.colorScheme.meloSubtleBorder
+	} else {
+		MaterialTheme.colorScheme.outline.copy(alpha = 0.30f)
+	}
 	HorizontalDivider(
 		modifier = modifier.padding(start = startIndent),
 		thickness = MeloHairlineWidth,
-		color = MaterialTheme.colorScheme.outline.copy(alpha = 0.30f)
+		color = dividerColor
 	)
 }
 
@@ -145,25 +174,45 @@ internal fun MeloQuietEmptyState(
 			modifier = Modifier.widthIn(max = 320.dp)
 		)
 		if (!actionLabel.isNullOrBlank() && onAction != null) {
+			val isLiquidGlass = LocalMeloLiquidGlass.current
+			val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
 			Spacer(modifier = Modifier.height(2.dp))
 			Surface(
 				onClick = onAction,
 				shape = CircleShape,
-				color = MaterialTheme.colorScheme.surfaceContainer,
-				border = BorderStroke(
-					width = MeloHairlineWidth,
-					color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
-				)
+				color = if (isLiquidGlass) {
+					MaterialTheme.colorScheme.meloGlassSurface
+				} else {
+					MaterialTheme.colorScheme.surfaceContainer
+				},
+				border = if (isLiquidGlass) {
+					meloLiquidCardBorder(isDark)
+				} else {
+					BorderStroke(
+						width = MeloHairlineWidth,
+						color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
+					)
+				}
 			) {
-				Text(
-					text = actionLabel,
-					style = MaterialTheme.typography.labelMedium,
-					fontWeight = FontWeight.Medium,
-					color = MaterialTheme.colorScheme.primary,
-					maxLines = 1,
-					overflow = TextOverflow.Ellipsis,
-					modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
-				)
+				Box(
+					modifier = Modifier.then(
+						if (isLiquidGlass) {
+							Modifier.background(meloLiquidSheenBrush(isDark))
+						} else {
+							Modifier
+						}
+					)
+				) {
+					Text(
+						text = actionLabel,
+						style = MaterialTheme.typography.labelMedium,
+						fontWeight = FontWeight.Medium,
+						color = MaterialTheme.colorScheme.primary,
+						maxLines = 1,
+						overflow = TextOverflow.Ellipsis,
+						modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+					)
+				}
 			}
 		}
 	}
@@ -177,14 +226,31 @@ internal fun MeloCleanTopBar(
 	applyStatusBarPadding: Boolean = true,
 	trailing: (@Composable RowScope.() -> Unit)? = null,
 ) {
+	val isLiquidGlass = LocalMeloLiquidGlass.current
+	val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+	val topGlassSurface = MaterialTheme.colorScheme.meloGlassSurface
+	val topBarGradient = remember(isDark, topGlassSurface) {
+		Brush.verticalGradient(
+			0.0f to topGlassSurface.copy(alpha = if (isDark) 0.72f else 0.78f),
+			0.65f to topGlassSurface.copy(alpha = if (isDark) 0.34f else 0.42f),
+			1.0f to Color.Transparent
+		)
+	}
 	Surface(
 		modifier = modifier.fillMaxWidth(),
-		color = MaterialTheme.colorScheme.background,
+		color = if (isLiquidGlass) Color.Transparent else MaterialTheme.colorScheme.background,
 		tonalElevation = 0.dp
 	) {
 		Row(
 			modifier = Modifier
 				.fillMaxWidth()
+				.then(
+					if (isLiquidGlass) {
+						Modifier.background(topBarGradient)
+					} else {
+						Modifier
+					}
+				)
 				.then(
 					if (applyStatusBarPadding) {
 						Modifier.windowInsetsPadding(WindowInsets.statusBars)
@@ -200,15 +266,31 @@ internal fun MeloCleanTopBar(
 				Surface(
 					onClick = onBack,
 					shape = CircleShape,
-					color = MaterialTheme.colorScheme.surfaceContainer,
-					border = BorderStroke(
-						width = MeloHairlineWidth,
-						color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
-					),
+					color = if (isLiquidGlass) {
+						MaterialTheme.colorScheme.meloGlassSurface
+					} else {
+						MaterialTheme.colorScheme.surfaceContainer
+					},
+					border = if (isLiquidGlass) {
+						meloLiquidCardBorder(isDark)
+					} else {
+						BorderStroke(
+							width = MeloHairlineWidth,
+							color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+						)
+					},
 					modifier = Modifier.size(38.dp)
 				) {
 					Box(
-						modifier = Modifier.fillMaxSize(),
+						modifier = Modifier
+							.fillMaxSize()
+							.then(
+								if (isLiquidGlass) {
+									Modifier.background(meloLiquidSheenBrush(isDark))
+								} else {
+									Modifier
+								}
+							),
 						contentAlignment = Alignment.Center
 					) {
 						Icon(

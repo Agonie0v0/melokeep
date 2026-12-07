@@ -5,6 +5,7 @@ import "./style.css";
 import "./styles/themes.css";
 import "./styles/motion.css";
 import "./styles/redesign.css";
+import "./styles/liquid-glass.css";
 
 class AppErrorBoundary extends Component<
   { children: ReactNode },

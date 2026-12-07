@@ -175,7 +175,7 @@ fun IosHubProfileRoute(
 	Column(
 		modifier = Modifier
 			.fillMaxSize()
-			.background(MaterialTheme.colorScheme.background),
+			.background(MaterialTheme.colorScheme.meloScreenCanvasColor),
 	) {
 		IosCleanTopBar(title = "我的")
 
@@ -256,15 +256,23 @@ fun IosHubProfileRoute(
 						MaterialTheme.colorScheme.onSurfaceVariant,
 					)
 				}
+				val isLiquid = LocalIosLiquidGlass.current
+				val isDark = MaterialTheme.colorScheme.isMeloDark
+				val disconnectedBorder = if (isLiquid) {
+					if (isDark) Color.White.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.72f)
+				} else {
+					MaterialTheme.colorScheme.outline.copy(alpha = 0.28f)
+				}
 				val meloContainerColor = when {
 					meloAuthExpired -> MaterialTheme.colorScheme.error.copy(alpha = 0.08f)
 					meloConnected -> MaterialTheme.colorScheme.meloPositive.copy(alpha = 0.08f)
+					isLiquid -> MaterialTheme.colorScheme.meloCardSurface
 					else -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f)
 				}
 				val meloBorderColor = when {
 					meloAuthExpired -> MaterialTheme.colorScheme.error.copy(alpha = 0.38f)
 					meloConnected -> MaterialTheme.colorScheme.meloPositive.copy(alpha = 0.35f)
-					else -> MaterialTheme.colorScheme.outline.copy(alpha = 0.28f)
+					else -> disconnectedBorder
 				}
 
 				val navidromeStatusLabel = if (navidromeConnected) "已连接" else "未连接"
@@ -278,15 +286,15 @@ fun IosHubProfileRoute(
 				} else {
 					MaterialTheme.colorScheme.onSurfaceVariant
 				}
-				val navidromeContainerColor = if (navidromeConnected) {
-					MaterialTheme.colorScheme.meloPositive.copy(alpha = 0.08f)
-				} else {
-					MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f)
+				val navidromeContainerColor = when {
+					navidromeConnected -> MaterialTheme.colorScheme.meloPositive.copy(alpha = 0.08f)
+					isLiquid -> MaterialTheme.colorScheme.meloCardSurface
+					else -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f)
 				}
 				val navidromeBorderColor = if (navidromeConnected) {
 					MaterialTheme.colorScheme.meloPositive.copy(alpha = 0.35f)
 				} else {
-					MaterialTheme.colorScheme.outline.copy(alpha = 0.28f)
+					disconnectedBorder
 				}
 
 				IosGroupedCard {
@@ -639,7 +647,7 @@ fun IosHubProfileRoute(
 	if (confirmClearCacheOpen) {
 		AlertDialog(
 			onDismissRequest = { confirmClearCacheOpen = false },
-			containerColor = MaterialTheme.colorScheme.surfaceContainer,
+			containerColor = meloModalSheetColor(fallback = MaterialTheme.colorScheme.surfaceContainer),
 			title = { Text("清理临时缓存") },
 			text = {
 				Text("当前临时缓存约 ${formatBytesHuman(tempCacheBytes)}（封面图片与网络临时文件），清理不会删除已离线缓存的歌曲。")
@@ -818,10 +826,12 @@ private fun compactIosPresetLabel(presetId: String): String = when (presetId) {
 	MeloStudioPresets.VINYL_GOLD -> "流金黑胶"
 	MeloStudioPresets.MIDNIGHT_AURORA -> "午夜极光"
 	MeloStudioPresets.CYBER_AMETHYST -> "暗紫霓虹"
+	MeloStudioPresets.LIQUID_DARK -> "暗夜琉璃"
 	MeloStudioPresets.PURE_LIGHT -> "纯净晨雾"
 	MeloStudioPresets.WARM_VINYL -> "暖调黑胶纸"
 	MeloStudioPresets.NORDIC_FROST -> "北欧冰川"
 	MeloStudioPresets.ROSE_MIST -> "雾樱漫音"
+	MeloStudioPresets.LIQUID_GLASS -> "液态琉璃"
 	MeloStudioPresets.DYNAMIC -> "动态壁纸色"
 	else -> presetId
 }

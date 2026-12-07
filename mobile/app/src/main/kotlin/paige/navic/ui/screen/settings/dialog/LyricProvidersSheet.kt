@@ -46,6 +46,8 @@ import paige.navic.ui.core.UiState
 import paige.navic.ui.icons.Icons
 import paige.navic.ui.icons.outlined.DragHandle
 import paige.navic.ui.screen.settings.viewmodel.LyricsPriorityViewModel
+import paige.navic.ui.theme.LocalMeloLiquidGlass
+import paige.navic.ui.theme.meloGlassSurface
 import paige.navic.ui.util.DraggableListState
 import paige.navic.ui.util.dragHandle
 import paige.navic.ui.util.draggableItems
@@ -72,6 +74,11 @@ fun LyricsPrioritySheet(
 
 	ModalBottomSheet(
 		onDismissRequest = onDismissRequest,
+		containerColor = if (LocalMeloLiquidGlass.current) {
+			MaterialTheme.colorScheme.meloGlassSurface
+		} else {
+			BottomSheetDefaults.ContainerColor
+		},
 		dragHandle = {
 			Surface(
 				modifier = Modifier.padding(vertical = 6.dp),

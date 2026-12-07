@@ -1152,11 +1152,11 @@ func sanitizeUIPreferencesPatch(dst *model.UIPreferencesDTO, req model.UIPrefere
 			dst.Appearance.Mode = req.Appearance.Mode
 		}
 		switch req.Appearance.LightPreset {
-		case "pure-light", "warm-vinyl", "nordic-frost", "rose-mist":
+		case "pure-light", "warm-vinyl", "nordic-frost", "rose-mist", "liquid-glass":
 			dst.Appearance.LightPreset = req.Appearance.LightPreset
 		}
 		switch req.Appearance.DarkPreset {
-		case "obsidian", "vinyl-gold", "midnight-aurora", "cyber-amethyst":
+		case "obsidian", "vinyl-gold", "midnight-aurora", "cyber-amethyst", "liquid-dark":
 			dst.Appearance.DarkPreset = req.Appearance.DarkPreset
 		}
 		if req.Appearance.CustomAccent != nil {

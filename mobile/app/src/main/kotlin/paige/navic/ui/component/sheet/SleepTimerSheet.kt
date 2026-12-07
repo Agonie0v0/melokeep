@@ -66,6 +66,8 @@ import paige.navic.ui.icons.outlined.Bedtime
 import paige.navic.ui.icons.outlined.Close
 import paige.navic.ui.icons.outlined.Queue
 import paige.navic.ui.icons.outlined.QueuePlayNext
+import paige.navic.ui.theme.LocalMeloLiquidGlass
+import paige.navic.ui.theme.meloGlassSurface
 import paige.navic.ui.theme.positive
 import paige.navic.ui.theme.tabularNums
 import paige.navic.ui.util.label
@@ -137,7 +139,11 @@ fun SleepTimerSheet(
 					.background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.28f))
 			)
 		},
-		containerColor = MaterialTheme.colorScheme.background,
+		containerColor = if (LocalMeloLiquidGlass.current) {
+			MaterialTheme.colorScheme.meloGlassSurface
+		} else {
+			MaterialTheme.colorScheme.background
+		},
 		sheetState = rememberBottomSheetState(
 			initialValue = SheetValue.Hidden,
 			enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded)

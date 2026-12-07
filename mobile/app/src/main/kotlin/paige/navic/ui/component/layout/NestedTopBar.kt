@@ -35,6 +35,9 @@ import paige.navic.R
 import paige.navic.di.LocalNavStack
 import paige.navic.ui.icons.Icons
 import paige.navic.ui.icons.outlined.ArrowBack
+import paige.navic.ui.theme.LocalMeloLiquidGlass
+import paige.navic.ui.theme.meloCardSurface
+import paige.navic.ui.theme.meloGlassSurface
 
 
 object NestedTopBarDefaults {
@@ -65,7 +68,14 @@ fun NestedTopBar(
 	title: @Composable () -> Unit,
 	actions: @Composable RowScope.() -> Unit = {},
 	navigationAction: @Composable () -> Unit = NestedTopBarDefaults::NavigationAction,
-	colors: TopAppBarColors = TopAppBarDefaults.topAppBarColors()
+	colors: TopAppBarColors = TopAppBarDefaults.topAppBarColors(
+		containerColor = if (LocalMeloLiquidGlass.current) Color.Transparent else Color.Unspecified,
+		scrolledContainerColor = if (LocalMeloLiquidGlass.current) {
+			MaterialTheme.colorScheme.meloGlassSurface
+		} else {
+			Color.Unspecified
+		}
+	)
 ) {
 	TopAppBar(
 		title = title,
@@ -97,7 +107,13 @@ object NestedTopBarButtonDefaults {
 		disabledContainerColor: Color = Color.Unspecified,
 		disabledContentColor: Color = Color.Unspecified
 	) = NestedTopBarButtonColors(
-		containerColor = containerColor.takeOrElse { MaterialTheme.colorScheme.surfaceContainer },
+		containerColor = containerColor.takeOrElse {
+			if (LocalMeloLiquidGlass.current) {
+				MaterialTheme.colorScheme.meloCardSurface
+			} else {
+				MaterialTheme.colorScheme.surfaceContainer
+			}
+		},
 		contentColor = contentColor.takeOrElse { MaterialTheme.colorScheme.onSurfaceVariant },
 		disabledContainerColor = disabledContainerColor.takeOrElse { MaterialTheme.colorScheme.surfaceContainerLow },
 		disabledContentColor = disabledContentColor

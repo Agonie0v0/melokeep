@@ -89,6 +89,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -123,6 +124,85 @@ import platform.Foundation.NSURL
 import platform.UIKit.UIApplication
 import kotlin.math.abs
 import kotlin.math.roundToInt
+
+private val IosLiquidSwatchShape = RoundedCornerShape(14.dp)
+
+private val IosLiquidSwatchDarkSheen: Brush = Brush.linearGradient(
+	colors = listOf(
+		Color(0xFF38BDF8).copy(alpha = 0.18f),
+		Color.White.copy(alpha = 0.08f),
+		Color(0xFF818CF8).copy(alpha = 0.10f),
+		Color.Transparent,
+	),
+)
+
+private val IosLiquidSwatchLightSheen: Brush = Brush.linearGradient(
+	colors = listOf(
+		Color.White.copy(alpha = 0.65f),
+		Color(0xFFBAE6FD).copy(alpha = 0.24f),
+		Color.White.copy(alpha = 0.12f),
+		Color.Transparent,
+	),
+)
+
+private val IosLiquidSwatchDotGloss: Brush = Brush.linearGradient(
+	colors = listOf(
+		Color.White.copy(alpha = 0.65f),
+		Color.Transparent,
+	),
+)
+
+private val IosLiquidDarkSwatchDarkBorder = BorderStroke(
+	width = 0.85.dp,
+	brush = Brush.linearGradient(
+		colors = listOf(
+			Color.White.copy(alpha = 0.38f),
+			Color(0xFF38BDF8).copy(alpha = 0.48f),
+			Color.White.copy(alpha = 0.14f),
+		),
+	),
+)
+
+private val IosLiquidLightSwatchDarkBorder = BorderStroke(
+	width = 0.85.dp,
+	brush = Brush.linearGradient(
+		colors = listOf(
+			Color.White.copy(alpha = 0.92f),
+			Color(0xFF38BDF8).copy(alpha = 0.48f),
+			Color.White.copy(alpha = 0.45f),
+		),
+	),
+)
+
+private val IosLiquidDarkSwatchLightBorder = BorderStroke(
+	width = 0.85.dp,
+	brush = Brush.linearGradient(
+		colors = listOf(
+			Color.White.copy(alpha = 0.38f),
+			Color(0xFF0071E3).copy(alpha = 0.48f),
+			Color.White.copy(alpha = 0.14f),
+		),
+	),
+)
+
+private val IosLiquidLightSwatchLightBorder = BorderStroke(
+	width = 0.85.dp,
+	brush = Brush.linearGradient(
+		colors = listOf(
+			Color.White.copy(alpha = 0.92f),
+			Color(0xFF0071E3).copy(alpha = 0.48f),
+			Color.White.copy(alpha = 0.45f),
+		),
+	),
+)
+
+private val IosLiquidFrostedBadgeDarkBg = Color(0xFF10203A).copy(alpha = 0.88f)
+private val IosLiquidFrostedBadgeLightBg = Color(0xFFE9F2FB).copy(alpha = 0.94f)
+private val IosLiquidFrostedBadgeDarkFg = Color(0xFF7DD3FC)
+private val IosLiquidFrostedBadgeLightFg = Color(0xFF005BB8)
+private val IosLiquidFrostedBadgeDarkBorder = BorderStroke(0.75.dp, Color(0xFF38BDF8).copy(alpha = 0.45f))
+private val IosLiquidFrostedBadgeLightBorder = BorderStroke(0.75.dp, Color(0xFF0071E3).copy(alpha = 0.45f))
+private val IosLiquidDotRingColor = Color.White.copy(alpha = 0.65f)
 
 private const val IOS_LYRICS_OFFSET_MIN_MS = -5000
 private const val IOS_LYRICS_OFFSET_MAX_MS = 5000
@@ -171,7 +251,7 @@ fun IosLyricsAndStageSheet(
 	ModalBottomSheet(
 		onDismissRequest = onDismissRequest,
 		sheetState = sheetState,
-		containerColor = MaterialTheme.colorScheme.background,
+		containerColor = meloModalSheetColor(),
 		contentColor = MaterialTheme.colorScheme.onSurface,
 		dragHandle = null,
 	) {
@@ -231,7 +311,7 @@ fun IosAudioEngineSheet(
 	ModalBottomSheet(
 		onDismissRequest = onDismissRequest,
 		sheetState = sheetState,
-		containerColor = MaterialTheme.colorScheme.background,
+		containerColor = meloModalSheetColor(),
 		contentColor = MaterialTheme.colorScheme.onSurface,
 		dragHandle = null,
 	) {
@@ -675,7 +755,7 @@ fun IosSourcesAndProxySheet(
 	ModalBottomSheet(
 		onDismissRequest = onDismissRequest,
 		sheetState = sheetState,
-		containerColor = MaterialTheme.colorScheme.background,
+		containerColor = meloModalSheetColor(),
 		contentColor = MaterialTheme.colorScheme.onSurface,
 		dragHandle = null,
 	) {
@@ -1021,7 +1101,7 @@ internal fun IosSettingsHomeSheet(
 	ModalBottomSheet(
 		onDismissRequest = onDismissRequest,
 		sheetState = sheetState,
-		containerColor = MaterialTheme.colorScheme.background,
+		containerColor = meloModalSheetColor(),
 		contentColor = MaterialTheme.colorScheme.onSurface,
 		dragHandle = null,
 	) {
@@ -1172,7 +1252,7 @@ internal fun IosSettingsMeloConnectionSheet(
 	ModalBottomSheet(
 		onDismissRequest = onDismiss,
 		sheetState = sheetState,
-		containerColor = MaterialTheme.colorScheme.background,
+		containerColor = meloModalSheetColor(),
 		contentColor = MaterialTheme.colorScheme.onSurface,
 		dragHandle = null,
 	) {
@@ -1465,8 +1545,8 @@ private fun IosNavidromeAddButton(onClick: () -> Unit) {
 	Surface(
 		onClick = onClick,
 		shape = CircleShape,
-		color = MaterialTheme.colorScheme.surfaceContainer,
-		border = BorderStroke(IosHairlineWidth, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
+		color = MaterialTheme.colorScheme.meloCardSurface,
+		border = iosSurfaceBorder(),
 	) {
 		Row(
 			modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
@@ -1506,7 +1586,7 @@ internal fun IosSettingsNavidromeServerSheet(
 	ModalBottomSheet(
 		onDismissRequest = onDismiss,
 		sheetState = sheetState,
-		containerColor = MaterialTheme.colorScheme.background,
+		containerColor = meloModalSheetColor(),
 		contentColor = MaterialTheme.colorScheme.onSurface,
 		dragHandle = null,
 	) {
@@ -1649,6 +1729,7 @@ private fun IosNavidromeEditorDialog(
 	if (!editorState.showDialog) return
 	AlertDialog(
 		onDismissRequest = { if (!editorState.saving) editorState.showDialog = false },
+		containerColor = meloModalSheetColor(fallback = MaterialTheme.colorScheme.surfaceContainerHigh),
 		title = { Text(if (editorState.editTarget != null) "编辑 Navidrome 服务器" else "添加 Navidrome 服务器") },
 		text = {
 			Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1778,7 +1859,7 @@ internal fun IosSettingsServerConnectionsSheet(
 	ModalBottomSheet(
 		onDismissRequest = onDismiss,
 		sheetState = sheetState,
-		containerColor = MaterialTheme.colorScheme.background,
+		containerColor = meloModalSheetColor(),
 		contentColor = MaterialTheme.colorScheme.onSurface,
 		dragHandle = null,
 	) {
@@ -1799,8 +1880,10 @@ internal fun IosSettingsServerConnectionsSheet(
 
 			Surface(
 				shape = RoundedCornerShape(12.dp),
-				color = MaterialTheme.colorScheme.surfaceContainer,
-				border = BorderStroke(IosHairlineWidth, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)),
+				color = MaterialTheme.colorScheme.meloCardSurface,
+				border = iosSurfaceBorder(
+					fallbackColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f),
+				),
 				modifier = Modifier
 					.fillMaxWidth()
 					.padding(horizontal = 16.dp, vertical = 6.dp),
@@ -1953,7 +2036,7 @@ internal fun IosSettingsThemeAppearanceSheet(
 	ModalBottomSheet(
 		onDismissRequest = onDismissRequest,
 		sheetState = sheetState,
-		containerColor = MaterialTheme.colorScheme.background,
+		containerColor = meloModalSheetColor(),
 		contentColor = MaterialTheme.colorScheme.onSurface,
 		dragHandle = null,
 	) {
@@ -2195,6 +2278,8 @@ private fun IosThemePresetGrid(
 	selectedPresetId: String,
 	onSelect: (String) -> Unit,
 ) {
+	val isLiquidActive = LocalIosLiquidGlass.current
+	val isDarkActive = MaterialTheme.colorScheme.isMeloDark
 	Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
 		presets.chunked(2).forEach { rowPresets ->
 			Row(
@@ -2203,22 +2288,45 @@ private fun IosThemePresetGrid(
 			) {
 				rowPresets.forEach { preset ->
 					val selected = selectedPresetId == preset.id
+					val isLiquidSwatch = MeloStudioPresets.isLiquidGlassPreset(preset.id)
+					val cardBorder = when {
+						selected -> BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
+						isLiquidSwatch && preset.isDark -> if (isDarkActive) {
+							IosLiquidDarkSwatchDarkBorder
+						} else {
+							IosLiquidLightSwatchDarkBorder
+						}
+						isLiquidSwatch -> if (isDarkActive) {
+							IosLiquidDarkSwatchLightBorder
+						} else {
+							IosLiquidLightSwatchLightBorder
+						}
+						else -> iosSurfaceBorder()
+					}
+					val diagonalSheenBrush = when {
+						isLiquidSwatch && preset.isDark -> IosLiquidSwatchDarkSheen
+						isLiquidSwatch -> IosLiquidSwatchLightSheen
+						else -> null
+					}
 					Surface(
 						onClick = { onSelect(preset.id) },
-						shape = RoundedCornerShape(14.dp),
-						color = MaterialTheme.colorScheme.surfaceContainer,
-						border = BorderStroke(
-							width = if (selected) 1.5.dp else IosHairlineWidth,
-							color = if (selected) {
-								MaterialTheme.colorScheme.primary
-							} else {
-								MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
-							},
-						),
+						shape = IosLiquidSwatchShape,
+						color = MaterialTheme.colorScheme.meloCardSurface,
+						border = cardBorder,
 						modifier = Modifier.weight(1f),
 					) {
 						Column(
-							modifier = Modifier.padding(12.dp),
+							modifier = Modifier
+								.then(
+									if (diagonalSheenBrush != null) {
+										Modifier.background(diagonalSheenBrush)
+									} else if (isLiquidActive) {
+										Modifier.iosLiquidSurfaceSheen()
+									} else {
+										Modifier
+									},
+								)
+								.padding(12.dp),
 							verticalArrangement = Arrangement.spacedBy(8.dp),
 						) {
 							Row(
@@ -2230,42 +2338,79 @@ private fun IosThemePresetGrid(
 									horizontalArrangement = Arrangement.spacedBy(4.dp),
 									verticalAlignment = Alignment.CenterVertically,
 								) {
+									val dotGloss = if (isLiquidSwatch) IosLiquidSwatchDotGloss else null
+									val dotBorderColor = if (isLiquidSwatch) {
+										IosLiquidDotRingColor
+									} else {
+										MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+									}
+									val dotBorderWidth = if (isLiquidSwatch) 0.75.dp else IosHairlineWidth
 									Box(
 										modifier = Modifier
 											.size(14.dp)
 											.clip(CircleShape)
 											.background(preset.previewBackground)
-											.border(
-												IosHairlineWidth,
-												MaterialTheme.colorScheme.outline.copy(alpha = 0.35f),
-												CircleShape,
-											),
+											.then(if (dotGloss != null) Modifier.background(dotGloss) else Modifier)
+											.border(dotBorderWidth, dotBorderColor, CircleShape),
 									)
 									Box(
 										modifier = Modifier
 											.size(14.dp)
 											.clip(CircleShape)
 											.background(preset.previewContainer)
-											.border(
-												IosHairlineWidth,
-												MaterialTheme.colorScheme.outline.copy(alpha = 0.35f),
-												CircleShape,
-											),
+											.then(if (dotGloss != null) Modifier.background(dotGloss) else Modifier)
+											.border(dotBorderWidth, dotBorderColor, CircleShape),
 									)
 									Box(
 										modifier = Modifier
 											.size(14.dp)
 											.clip(CircleShape)
-											.background(preset.previewAccent),
+											.background(preset.previewAccent)
+											.then(if (dotGloss != null) Modifier.background(dotGloss) else Modifier),
 									)
 								}
-								if (selected) {
-									Icon(
-										imageVector = Icons.Rounded.Check,
-										contentDescription = "已选中",
-										tint = MaterialTheme.colorScheme.primary,
-										modifier = Modifier.size(16.dp),
-									)
+								Row(
+									horizontalArrangement = Arrangement.spacedBy(4.dp),
+									verticalAlignment = Alignment.CenterVertically,
+								) {
+									if (isLiquidSwatch) {
+										Surface(
+											shape = CircleShape,
+											color = if (preset.isDark) {
+												IosLiquidFrostedBadgeDarkBg
+											} else {
+												IosLiquidFrostedBadgeLightBg
+											},
+											border = if (preset.isDark) {
+												IosLiquidFrostedBadgeDarkBorder
+											} else {
+												IosLiquidFrostedBadgeLightBorder
+											},
+										) {
+											Text(
+												text = "琉璃",
+												style = MaterialTheme.typography.labelSmall.copy(
+													fontSize = 9.sp,
+													fontWeight = FontWeight.SemiBold,
+												),
+												color = if (preset.isDark) {
+													IosLiquidFrostedBadgeDarkFg
+												} else {
+													IosLiquidFrostedBadgeLightFg
+												},
+												maxLines = 1,
+												modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+											)
+										}
+									}
+									if (selected) {
+										Icon(
+											imageVector = Icons.Rounded.Check,
+											contentDescription = "已选中",
+											tint = MaterialTheme.colorScheme.primary,
+											modifier = Modifier.size(16.dp),
+										)
+									}
 								}
 							}
 							Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -2315,7 +2460,7 @@ internal fun IosSettingsStorageSheet(
 	ModalBottomSheet(
 		onDismissRequest = onDismissRequest,
 		sheetState = sheetState,
-		containerColor = MaterialTheme.colorScheme.background,
+		containerColor = meloModalSheetColor(),
 		contentColor = MaterialTheme.colorScheme.onSurface,
 		dragHandle = null,
 	) {
@@ -4118,7 +4263,7 @@ internal fun IosAppUpdateDialog(
 
 	AlertDialog(
 		onDismissRequest = onDismiss,
-		containerColor = MaterialTheme.colorScheme.surfaceContainer,
+		containerColor = meloModalSheetColor(fallback = MaterialTheme.colorScheme.surfaceContainer),
 		title = {
 			Text(
 				text = when {

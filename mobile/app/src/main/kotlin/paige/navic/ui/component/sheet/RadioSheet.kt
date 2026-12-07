@@ -40,6 +40,8 @@ import paige.navic.ui.component.common.MarqueeText
 import paige.navic.ui.icons.Icons
 import paige.navic.ui.icons.outlined.Delete
 import paige.navic.ui.icons.outlined.Edit
+import paige.navic.ui.theme.LocalMeloLiquidGlass
+import paige.navic.ui.theme.meloGlassSurface
 
 @Composable
 fun RadioSheet(
@@ -61,7 +63,11 @@ fun RadioSheet(
 	ModalBottomSheet(
 		onDismissRequest = onDismissRequest,
 		dragHandle = null,
-		containerColor = MaterialTheme.colorScheme.surface,
+		containerColor = if (LocalMeloLiquidGlass.current) {
+			MaterialTheme.colorScheme.meloGlassSurface
+		} else {
+			MaterialTheme.colorScheme.surface
+		},
 		sheetState = rememberBottomSheetState(
 			initialValue = SheetValue.Hidden,
 			enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded)

@@ -237,7 +237,7 @@ fun IosPhoneDownloadCenterContent(
 	Box(
 		modifier = Modifier
 			.fillMaxSize()
-			.background(MaterialTheme.colorScheme.background),
+			.background(MaterialTheme.colorScheme.meloScreenCanvasColor),
 	) {
 		LazyColumn(
 			modifier = Modifier.fillMaxSize(),
@@ -672,7 +672,7 @@ fun IosPhoneDownloadCenterSheet(
 	ModalBottomSheet(
 		onDismissRequest = onDismiss,
 		sheetState = sheetState,
-		containerColor = MaterialTheme.colorScheme.background,
+		containerColor = meloModalSheetColor(),
 		contentColor = MaterialTheme.colorScheme.onSurface,
 		dragHandle = null,
 	) {
@@ -949,15 +949,12 @@ private fun IosPhoneStatusPill(
 		color = if (selected) {
 			MaterialTheme.colorScheme.primaryContainer
 		} else {
-			MaterialTheme.colorScheme.surfaceContainer
+			MaterialTheme.colorScheme.meloCardSurface
 		},
 		border = if (selected) {
 			null
 		} else {
-			BorderStroke(
-				width = IosHairlineWidth,
-				color = MaterialTheme.colorScheme.outline.copy(alpha = 0.30f),
-			)
+			iosSurfaceBorder(fallbackColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.30f))
 		},
 	) {
 		Row(
@@ -1072,9 +1069,13 @@ private fun IosPhoneDownloadItemRow(
 	val rowBackground = if (multiSelectMode && checked) {
 		MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f)
 	} else {
-		MaterialTheme.colorScheme.surfaceContainer
+		MaterialTheme.colorScheme.meloCardSurface
 	}
-	val borderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+	val borderColor = if (LocalIosLiquidGlass.current) {
+		MaterialTheme.colorScheme.meloSubtleBorder
+	} else {
+		MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+	}
 	val sourceLabel = if (item.isLocalSource) "本地库" else "Navidrome"
 
 	Column(
@@ -1428,19 +1429,22 @@ private fun IosPhoneBatchSelectionDock(
 		checkedDownloaded.sumOf { it.sizeBytes }
 	}
 
+	val isLiquid = LocalIosLiquidGlass.current
 	Surface(
 		shape = RoundedCornerShape(16.dp),
 		color = MaterialTheme.colorScheme.meloGlassSurface,
-		border = BorderStroke(
-			width = IosHairlineWidth,
-			color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f),
-		),
-		shadowElevation = 4.dp,
+		border = if (isLiquid) {
+			iosLiquidChromeBorder(MaterialTheme.colorScheme.isMeloDark)
+		} else {
+			BorderStroke(IosHairlineWidth, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+		},
+		shadowElevation = if (isLiquid) 0.dp else 4.dp,
 		modifier = Modifier.fillMaxWidth(),
 	) {
 		Row(
 			modifier = Modifier
 				.fillMaxWidth()
+				.iosLiquidSurfaceSheen()
 				.padding(horizontal = 14.dp, vertical = 10.dp),
 			verticalAlignment = Alignment.CenterVertically,
 			horizontalArrangement = Arrangement.SpaceBetween,

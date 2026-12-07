@@ -95,8 +95,10 @@ import paige.navic.ui.icons.outlined.Share
 import paige.navic.ui.icons.outlined.Speed
 import paige.navic.ui.icons.outlined.Star
 import paige.navic.ui.navigation.Screen
+import paige.navic.ui.theme.LocalMeloLiquidGlass
 import paige.navic.ui.theme.MeloStudioPresets
 import paige.navic.ui.theme.NavicTheme
+import paige.navic.ui.theme.meloGlassSurface
 import paige.navic.ui.theme.positive
 import paige.navic.ui.theme.tabularNums
 import paige.navic.ui.util.InlineExplicitIcon
@@ -180,7 +182,11 @@ fun SongSheet(
 						.background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.28f))
 				)
 			},
-			containerColor = MaterialTheme.colorScheme.background,
+			containerColor = if (LocalMeloLiquidGlass.current) {
+				MaterialTheme.colorScheme.meloGlassSurface
+			} else {
+				MaterialTheme.colorScheme.background
+			},
 			sheetState = rememberBottomSheetState(
 				initialValue = SheetValue.Hidden,
 				enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded)

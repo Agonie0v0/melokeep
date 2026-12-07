@@ -42,6 +42,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -67,7 +68,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -122,8 +125,16 @@ import paige.navic.ui.icons.outlined.KeyboardArrowDown
 import paige.navic.ui.icons.outlined.Search
 import paige.navic.ui.icons.outlined.Send
 import paige.navic.ui.navigation.Screen
+import paige.navic.ui.theme.LocalMeloLiquidGlass
 import paige.navic.ui.theme.MeloBottomChromeClearance
 import paige.navic.ui.theme.defaultFont
+import paige.navic.ui.theme.meloCardSurface
+import paige.navic.ui.theme.meloGlassSurface
+import paige.navic.ui.theme.meloLiquidCardBorder
+import paige.navic.ui.theme.meloLiquidChromeBorder
+import paige.navic.ui.theme.meloLiquidSheenBrush
+import paige.navic.ui.theme.meloScreenCanvasColor
+import paige.navic.ui.theme.meloSubtleBorder
 import paige.navic.ui.theme.positive
 import paige.navic.ui.theme.tabularNums
 import java.io.ByteArrayOutputStream
@@ -196,7 +207,7 @@ fun MeloAiScreen(
 
 	Surface(
 		modifier = Modifier.fillMaxSize(),
-		color = MaterialTheme.colorScheme.background
+		color = MaterialTheme.colorScheme.meloScreenCanvasColor
 	) {
 		Column(modifier = Modifier.fillMaxSize()) {
 			MeloCleanTopBar(
@@ -249,14 +260,24 @@ private fun AiTopBarActionButton(
 	contentDescription: String,
 	onClick: () -> Unit
 ) {
+	val isLiquidGlass = LocalMeloLiquidGlass.current
+	val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
 	Surface(
 		onClick = onClick,
 		shape = CircleShape,
-		color = MaterialTheme.colorScheme.surfaceContainer,
-		border = BorderStroke(
-			width = MeloHairlineWidth,
-			color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
-		),
+		color = if (isLiquidGlass) {
+			MaterialTheme.colorScheme.meloGlassSurface
+		} else {
+			MaterialTheme.colorScheme.surfaceContainer
+		},
+		border = if (isLiquidGlass) {
+			meloLiquidCardBorder(isDark)
+		} else {
+			BorderStroke(
+				width = MeloHairlineWidth,
+				color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+			)
+		},
 		modifier = Modifier.size(34.dp)
 	) {
 		Box(
@@ -278,14 +299,24 @@ private fun AiConnectionStatusChip(
 	isAuthenticated: Boolean,
 	onClick: () -> Unit
 ) {
+	val isLiquidGlass = LocalMeloLiquidGlass.current
+	val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
 	Surface(
 		onClick = onClick,
 		shape = CircleShape,
-		color = MaterialTheme.colorScheme.surfaceContainer,
-		border = BorderStroke(
-			width = MeloHairlineWidth,
-			color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
-		)
+		color = if (isLiquidGlass) {
+			MaterialTheme.colorScheme.meloGlassSurface
+		} else {
+			MaterialTheme.colorScheme.surfaceContainer
+		},
+		border = if (isLiquidGlass) {
+			meloLiquidCardBorder(isDark)
+		} else {
+			BorderStroke(
+				width = MeloHairlineWidth,
+				color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+			)
+		}
 	) {
 		Row(
 			modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
@@ -812,21 +843,26 @@ private fun AiTrajectoryCapsule(
 		else -> "执行轨迹"
 	}
 
+	val isLiquidGlass = LocalMeloLiquidGlass.current
+	val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
 	Surface(
 		modifier = Modifier
 			.fillMaxWidth()
 			.clip(RoundedCornerShape(12.dp))
 			.clickable { expanded = !expanded },
 		shape = RoundedCornerShape(12.dp),
-		color = MaterialTheme.colorScheme.surfaceContainer,
-		border = BorderStroke(
-			width = MeloHairlineWidth,
-			color = if (hasFailure) {
-				MaterialTheme.colorScheme.error.copy(alpha = 0.45f)
-			} else {
-				MaterialTheme.colorScheme.outline.copy(alpha = 0.30f)
-			}
-		)
+		color = MaterialTheme.colorScheme.meloCardSurface,
+		border = when {
+			hasFailure -> BorderStroke(
+				width = MeloHairlineWidth,
+				color = MaterialTheme.colorScheme.error.copy(alpha = 0.45f)
+			)
+			isLiquidGlass -> meloLiquidCardBorder(isDark)
+			else -> BorderStroke(
+				width = MeloHairlineWidth,
+				color = MaterialTheme.colorScheme.outline.copy(alpha = 0.30f)
+			)
+		}
 	) {
 		Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
 			Row(
@@ -1065,18 +1101,23 @@ private fun AiMusicMicroCard(
 		).joinToString(" · ").ifBlank { "全网音源" }
 	}
 
+	val isLiquidGlass = LocalMeloLiquidGlass.current
+	val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
 	Surface(
 		modifier = Modifier.width(264.dp),
 		shape = RoundedCornerShape(14.dp),
-		color = MaterialTheme.colorScheme.surfaceContainer,
-		border = BorderStroke(
-			width = MeloHairlineWidth,
-			color = if (isCurrent) {
-				MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
-			} else {
-				MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
-			}
-		)
+		color = MaterialTheme.colorScheme.meloCardSurface,
+		border = when {
+			isCurrent -> BorderStroke(
+				width = MeloHairlineWidth,
+				color = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+			)
+			isLiquidGlass -> meloLiquidCardBorder(isDark)
+			else -> BorderStroke(
+				width = MeloHairlineWidth,
+				color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+			)
+		}
 	) {
 		Row(
 			modifier = Modifier
@@ -1169,13 +1210,18 @@ private fun AiSuggestedSearchChip(
 	query: String,
 	onClick: () -> Unit
 ) {
+	val isLiquidGlass = LocalMeloLiquidGlass.current
 	Surface(
 		onClick = onClick,
 		shape = CircleShape,
-		color = MaterialTheme.colorScheme.surfaceContainer,
+		color = MaterialTheme.colorScheme.meloCardSurface,
 		border = BorderStroke(
 			width = MeloHairlineWidth,
-			color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+			color = if (isLiquidGlass) {
+				MaterialTheme.colorScheme.meloSubtleBorder
+			} else {
+				MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+			}
 		)
 	) {
 		Row(
@@ -1328,20 +1374,21 @@ private fun AiSessionPill(
 	leadingIcon: ImageVector? = null,
 	onClick: () -> Unit
 ) {
+	val isLiquidGlass = LocalMeloLiquidGlass.current
 	Surface(
 		onClick = onClick,
 		shape = CircleShape,
 		color = if (selected) {
 			MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
 		} else {
-			MaterialTheme.colorScheme.surfaceContainer
+			MaterialTheme.colorScheme.meloCardSurface
 		},
 		border = BorderStroke(
 			width = MeloHairlineWidth,
-			color = if (selected) {
-				MaterialTheme.colorScheme.primary.copy(alpha = 0.40f)
-			} else {
-				MaterialTheme.colorScheme.outline.copy(alpha = 0.30f)
+			color = when {
+				selected -> MaterialTheme.colorScheme.primary.copy(alpha = 0.40f)
+				isLiquidGlass -> MaterialTheme.colorScheme.meloSubtleBorder
+				else -> MaterialTheme.colorScheme.outline.copy(alpha = 0.30f)
 			}
 		)
 	) {
@@ -1452,6 +1499,8 @@ private fun AiEmptyPromptView(
 @Composable
 private fun AiMessageBubble(message: MeloAgentMessage) {
 	val isUser = message.role.lowercase() == "user"
+	val isLiquidGlass = LocalMeloLiquidGlass.current
+	val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
 	Row(
 		modifier = Modifier.fillMaxWidth(),
 		horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start
@@ -1466,17 +1515,17 @@ private fun AiMessageBubble(message: MeloAgentMessage) {
 			color = if (isUser) {
 				MaterialTheme.colorScheme.primaryContainer
 			} else {
-				MaterialTheme.colorScheme.surfaceContainer
+				MaterialTheme.colorScheme.meloCardSurface
 			},
 			contentColor = if (isUser) {
 				MaterialTheme.colorScheme.onPrimaryContainer
 			} else {
 				MaterialTheme.colorScheme.onSurface
 			},
-			border = if (isUser) {
-				null
-			} else {
-				BorderStroke(
+			border = when {
+				isUser -> null
+				isLiquidGlass -> meloLiquidCardBorder(isDark)
+				else -> BorderStroke(
 					width = MeloHairlineWidth,
 					color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
 				)
@@ -1527,14 +1576,20 @@ private fun StreamingPartialBubble(
 	status: String,
 	onStop: () -> Unit
 ) {
+	val isLiquidGlass = LocalMeloLiquidGlass.current
+	val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
 	Surface(
 		modifier = Modifier.fillMaxWidth(),
 		shape = RoundedCornerShape(14.dp),
-		color = MaterialTheme.colorScheme.surfaceContainer,
-		border = BorderStroke(
-			width = MeloHairlineWidth,
-			color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
-		)
+		color = MaterialTheme.colorScheme.meloCardSurface,
+		border = if (isLiquidGlass) {
+			meloLiquidCardBorder(isDark)
+		} else {
+			BorderStroke(
+				width = MeloHairlineWidth,
+				color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+			)
+		}
 	) {
 		Column(
 			modifier = Modifier.padding(13.dp),
@@ -1603,14 +1658,20 @@ private fun AiInputDock(
 			.padding(horizontal = 14.dp, vertical = 6.dp),
 		verticalArrangement = Arrangement.spacedBy(6.dp)
 	) {
+		val isLiquidGlass = LocalMeloLiquidGlass.current
+		val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
 		AnimatedVisibility(visible = selectedImageUri != null) {
 			Surface(
 				shape = RoundedCornerShape(12.dp),
-				color = MaterialTheme.colorScheme.surfaceContainer,
-				border = BorderStroke(
-					width = MeloHairlineWidth,
-					color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
-				)
+				color = MaterialTheme.colorScheme.meloCardSurface,
+				border = if (isLiquidGlass) {
+					meloLiquidCardBorder(isDark)
+				} else {
+					BorderStroke(
+						width = MeloHairlineWidth,
+						color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+					)
+				}
 			) {
 				Row(
 					modifier = Modifier
@@ -1658,16 +1719,27 @@ private fun AiInputDock(
 			Surface(
 				modifier = Modifier.weight(1f),
 				shape = RoundedCornerShape(22.dp),
-				color = MaterialTheme.colorScheme.surfaceContainer,
-				border = BorderStroke(
-					width = MeloHairlineWidth,
-					color = MaterialTheme.colorScheme.outline.copy(alpha = 0.40f)
-				),
+				color = MaterialTheme.colorScheme.meloGlassSurface,
+				border = if (isLiquidGlass) {
+					meloLiquidChromeBorder(isDark)
+				} else {
+					BorderStroke(
+						width = MeloHairlineWidth,
+						color = MaterialTheme.colorScheme.outline.copy(alpha = 0.40f)
+					)
+				},
 				tonalElevation = 0.dp
 			) {
 				Row(
 					modifier = Modifier
 						.fillMaxWidth()
+						.then(
+							if (isLiquidGlass) {
+								Modifier.background(meloLiquidSheenBrush(isDark))
+							} else {
+								Modifier
+							}
+						)
 						.padding(start = 4.dp, end = 14.dp, top = 3.dp, bottom = 3.dp),
 					verticalAlignment = Alignment.CenterVertically
 				) {
@@ -1775,12 +1847,18 @@ internal fun SessionManagerBottomSheet(
 	onDeleteSession: (String) -> Unit,
 	onDismissRequest: () -> Unit
 ) {
+	val isLiquidGlass = LocalMeloLiquidGlass.current
 	ModalBottomSheet(
 		onDismissRequest = onDismissRequest,
 		sheetState = rememberBottomSheetState(
 			initialValue = SheetValue.Hidden,
 			enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded)
 		),
+		containerColor = if (isLiquidGlass) {
+			MaterialTheme.colorScheme.meloGlassSurface
+		} else {
+			BottomSheetDefaults.ContainerColor
+		},
 		sheetTitle = "AI 对话会话"
 	) {
 		Column(
@@ -1828,10 +1906,14 @@ internal fun SessionManagerBottomSheet(
 				Surface(
 					modifier = Modifier.fillMaxWidth(),
 					shape = RoundedCornerShape(14.dp),
-					color = MaterialTheme.colorScheme.surfaceContainer,
+					color = MaterialTheme.colorScheme.meloCardSurface,
 					border = BorderStroke(
 						width = MeloHairlineWidth,
-						color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+						color = if (isLiquidGlass) {
+							MaterialTheme.colorScheme.meloSubtleBorder
+						} else {
+							MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+						}
 					)
 				) {
 					LazyColumn(

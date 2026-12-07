@@ -61,6 +61,8 @@ import paige.navic.ui.icons.outlined.Check
 import paige.navic.ui.icons.outlined.Download
 import paige.navic.ui.icons.outlined.ListArrow
 import paige.navic.ui.icons.outlined.Star
+import paige.navic.ui.theme.LocalMeloLiquidGlass
+import paige.navic.ui.theme.meloGlassSurface
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -88,7 +90,11 @@ fun <T> SortSheet(
 					.background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.28f))
 			)
 		},
-		containerColor = MaterialTheme.colorScheme.background,
+		containerColor = if (LocalMeloLiquidGlass.current) {
+			MaterialTheme.colorScheme.meloGlassSurface
+		} else {
+			MaterialTheme.colorScheme.background
+		},
 		sheetState = rememberBottomSheetState(
 			initialValue = SheetValue.Hidden,
 			enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded)

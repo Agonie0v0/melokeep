@@ -36,6 +36,8 @@ import paige.navic.ui.component.sheet.ArtistSheet
 import paige.navic.ui.core.UiState
 import paige.navic.ui.screen.artist.viewmodel.ArtistState
 import paige.navic.ui.screen.playlist.dialog.PlaylistUpdateDialog
+import paige.navic.ui.theme.LocalMeloLiquidGlass
+import paige.navic.ui.theme.meloGlassSurface
 
 @Composable
 fun ArtistDetailScreenTopBar(
@@ -54,9 +56,14 @@ fun ArtistDetailScreenTopBar(
 	var playlistDialogShown by rememberSaveable { mutableStateOf(false) }
 
 	if (state != null) {
+		val isLiquidGlass = LocalMeloLiquidGlass.current
 		NestedTopBar(
 			colors = TopAppBarDefaults.topAppBarColors(
-				containerColor = MaterialTheme.colorScheme.surface.copy(alpha = alpha)
+				containerColor = if (isLiquidGlass) {
+					MaterialTheme.colorScheme.meloGlassSurface.copy(alpha = alpha * MaterialTheme.colorScheme.meloGlassSurface.alpha)
+				} else {
+					MaterialTheme.colorScheme.surface.copy(alpha = alpha)
+				}
 			),
 			title = {
 				AnimatedVisibility(

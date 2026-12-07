@@ -47,6 +47,7 @@ import paige.navic.ui.icons.Icons
 import paige.navic.ui.icons.outlined.Delete
 import paige.navic.ui.icons.outlined.Refresh
 import paige.navic.ui.theme.defaultFont
+import paige.navic.ui.theme.meloCardSurface
 import paige.navic.ui.theme.positive
 import paige.navic.ui.theme.tabularNums
 import paige.navic.ui.theme.warning
@@ -420,7 +421,7 @@ private fun DownloadJobRow(
 		color = if (isCurrent) {
 			MaterialTheme.colorScheme.primary.copy(alpha = 0.06f)
 		} else {
-			MaterialTheme.colorScheme.surfaceContainer
+			MaterialTheme.colorScheme.meloCardSurface
 		}
 	) {
 		Column(modifier = Modifier.fillMaxWidth()) {

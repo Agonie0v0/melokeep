@@ -233,7 +233,7 @@ fun IosOnboardingOverlay(
 	Column(
 		modifier = modifier
 			.fillMaxSize()
-			.background(MaterialTheme.colorScheme.background)
+			.background(MaterialTheme.colorScheme.meloScreenCanvasColor)
 			.statusBarsPadding()
 			.navigationBarsPadding()
 			.imePadding(),

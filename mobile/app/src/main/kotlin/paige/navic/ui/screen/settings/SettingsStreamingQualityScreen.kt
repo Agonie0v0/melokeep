@@ -48,6 +48,7 @@ import paige.navic.ui.screen.settings.component.SettingsGroup
 import paige.navic.ui.screen.settings.component.SettingsGroupDefaults
 import paige.navic.ui.screen.settings.component.SettingsRadioItem
 import paige.navic.ui.screen.settings.component.SettingsToggleItem
+import paige.navic.ui.theme.meloScreenCanvasColor
 
 @Composable
 fun SettingsStreamingQualityScreen() {
@@ -59,6 +60,7 @@ fun SettingsStreamingQualityScreen() {
 	val supportsTranscoding by sessionManager.supportsTranscoding.collectAsStateWithLifecycle()
 
 	Scaffold(
+		containerColor = MaterialTheme.colorScheme.meloScreenCanvasColor,
 		topBar = { NestedTopBar({ Text(stringResource(R.string.title_streaming_quality)) }) }
 	) { innerPadding ->
 		CompositionLocalProvider(

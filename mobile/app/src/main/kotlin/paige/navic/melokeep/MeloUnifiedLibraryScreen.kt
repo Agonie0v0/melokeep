@@ -69,10 +69,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalFocusManager
@@ -126,8 +128,14 @@ import paige.navic.ui.icons.outlined.Note
 import paige.navic.ui.icons.outlined.Refresh
 import paige.navic.ui.icons.outlined.Search
 import paige.navic.ui.navigation.Screen
+import paige.navic.ui.theme.LocalMeloLiquidGlass
 import paige.navic.ui.theme.MeloBottomChromeClearance
 import paige.navic.ui.theme.defaultFont
+import paige.navic.ui.theme.meloCardSurface
+import paige.navic.ui.theme.meloGlassSurface
+import paige.navic.ui.theme.meloLiquidCardBorder
+import paige.navic.ui.theme.meloScreenCanvasColor
+import paige.navic.ui.theme.meloSubtleBorder
 import paige.navic.ui.theme.tabularNums
 
 internal enum class LibrarySourceMode(val label: String) {
@@ -345,7 +353,7 @@ fun MeloUnifiedLibraryScreen(
 	Box(
 		modifier = Modifier
 			.fillMaxSize()
-			.background(MaterialTheme.colorScheme.background)
+			.background(MaterialTheme.colorScheme.meloScreenCanvasColor)
 	) {
 		AnimatedContent(
 			targetState = activeLocalDetail,
@@ -906,11 +914,14 @@ private fun HeaderCircleButton(
 	onClick: () -> Unit,
 	active: Boolean = false
 ) {
+	val isLiquidGlass = LocalMeloLiquidGlass.current
 	Surface(
 		onClick = onClick,
 		shape = CircleShape,
 		color = if (active) {
 			MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+		} else if (isLiquidGlass) {
+			MaterialTheme.colorScheme.meloGlassSurface
 		} else {
 			MaterialTheme.colorScheme.surfaceContainer
 		},
@@ -1032,13 +1043,30 @@ private fun UnifiedLibraryTopHeader(
 		localSubTab == LibraryLocalSubTab.ALBUMS ||
 		localSubTab == LibraryLocalSubTab.ARTISTS
 
+	val isLiquidGlass = LocalMeloLiquidGlass.current
+	val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+	val topGlassSurface = MaterialTheme.colorScheme.meloGlassSurface
+
 	Surface(
-		color = MaterialTheme.colorScheme.background,
+		color = if (isLiquidGlass) Color.Transparent else MaterialTheme.colorScheme.background,
 		modifier = Modifier.fillMaxWidth()
 	) {
 		Column(
 			modifier = Modifier
 				.fillMaxWidth()
+				.then(
+					if (isLiquidGlass) {
+						Modifier.background(
+							Brush.verticalGradient(
+								0.0f to topGlassSurface.copy(alpha = if (isDark) 0.72f else 0.78f),
+								0.70f to topGlassSurface.copy(alpha = if (isDark) 0.32f else 0.40f),
+								1.0f to Color.Transparent
+							)
+						)
+					} else {
+						Modifier
+					}
+				)
 				.statusBarsPadding()
 				.padding(top = 8.dp, bottom = 6.dp),
 			verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -1053,7 +1081,11 @@ private fun UnifiedLibraryTopHeader(
 			) {
 				Surface(
 					shape = CircleShape,
-					color = MaterialTheme.colorScheme.surfaceContainerHigh,
+					color = if (isLiquidGlass) {
+						MaterialTheme.colorScheme.meloCardSurface
+					} else {
+						MaterialTheme.colorScheme.surfaceContainerHigh
+					},
 					border = libraryHairlineBorder(),
 					modifier = Modifier
 						.weight(1f)
@@ -1200,7 +1232,7 @@ private fun UnifiedLibraryTopHeader(
 						.fillMaxWidth()
 						.padding(horizontal = 16.dp),
 					shape = CircleShape,
-					color = MaterialTheme.colorScheme.surfaceContainer,
+					color = MaterialTheme.colorScheme.meloCardSurface,
 					border = libraryHairlineBorder()
 				) {
 					Row(
@@ -1285,7 +1317,7 @@ private fun UnifiedLibraryTopHeader(
 						.fillMaxWidth()
 						.padding(horizontal = 16.dp),
 					shape = CircleShape,
-					color = MaterialTheme.colorScheme.surfaceContainer,
+					color = MaterialTheme.colorScheme.meloCardSurface,
 					border = libraryHairlineBorder()
 				) {
 					Row(
@@ -1411,7 +1443,7 @@ private fun UnifiedLibraryTopHeader(
 									}
 								},
 								shape = CircleShape,
-								color = MaterialTheme.colorScheme.surfaceContainer,
+								color = MaterialTheme.colorScheme.meloCardSurface,
 								border = libraryHairlineBorder()
 							) {
 								Row(
@@ -1546,11 +1578,20 @@ private fun MeloLocalUnconfiguredCard(
 
 @Composable
 internal fun libraryHairlineBorderColor(): Color =
-	MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+	if (LocalMeloLiquidGlass.current) {
+		MaterialTheme.colorScheme.meloSubtleBorder
+	} else {
+		MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+	}
 
 @Composable
 internal fun libraryHairlineBorder(): BorderStroke =
-	BorderStroke(MeloHairlineWidth, libraryHairlineBorderColor())
+	if (LocalMeloLiquidGlass.current) {
+		val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+		meloLiquidCardBorder(isDark)
+	} else {
+		BorderStroke(MeloHairlineWidth, libraryHairlineBorderColor())
+	}
 
 internal fun libraryGroupedItemShape(isFirst: Boolean, isLast: Boolean): Shape = when {
 	isFirst && isLast -> RoundedCornerShape(14.dp)
@@ -1646,7 +1687,7 @@ internal fun LibraryDockPill(
 	Surface(
 		onClick = onClick,
 		shape = CircleShape,
-		color = if (emphasized) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
+		color = if (emphasized) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.meloCardSurface,
 		contentColor = if (emphasized) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
 		border = libraryHairlineBorder()
 	) {
@@ -1798,7 +1839,7 @@ private fun AndroidContinueListeningBar(
 					color = if (resumeMinDurationSec >= 0) {
 						MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
 					} else {
-						MaterialTheme.colorScheme.surfaceContainer
+						MaterialTheme.colorScheme.meloCardSurface
 					},
 					border = BorderStroke(
 						MeloHairlineWidth,
@@ -1889,7 +1930,7 @@ private fun AndroidContinueListeningBar(
 				Surface(
 					onClick = { onResumeItem(item) },
 					shape = RoundedCornerShape(14.dp),
-					color = MaterialTheme.colorScheme.surfaceContainer,
+					color = MaterialTheme.colorScheme.meloCardSurface,
 					border = libraryHairlineBorder(),
 					modifier = Modifier.width(248.dp)
 				) {

@@ -58,6 +58,8 @@ import paige.navic.melokeep.CompactInlineChoiceRow
 import paige.navic.melokeep.CompactLabeledSliderRow
 import paige.navic.melokeep.LyricsColorSwatchRow
 import paige.navic.melokeep.StatusBarToggleChip
+import paige.navic.ui.theme.LocalMeloLiquidGlass
+import paige.navic.ui.theme.meloGlassSurface
 import paige.navic.ui.theme.tabularNums
 import kotlin.math.roundToInt
 
@@ -368,7 +370,11 @@ fun LyricsStyleBottomSheet(
 	ModalBottomSheet(
 		onDismissRequest = onDismissRequest,
 		sheetState = sheetState,
-		containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+		containerColor = if (LocalMeloLiquidGlass.current) {
+			MaterialTheme.colorScheme.meloGlassSurface
+		} else {
+			MaterialTheme.colorScheme.surfaceContainerLow
+		}
 	) {
 		Column(
 			modifier = Modifier

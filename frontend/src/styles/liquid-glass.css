@@ -1,0 +1,971 @@
+/* ==================== Liquid Glass 设计材质系统（液态琉璃 / 暗夜琉璃） ==================== */
+
+/* 0. 主题预览卡材质标识（独立于当前激活主题，便于在未切换前预览折射质感） */
+.theme-swatch-preview[data-material="liquid-glass"],
+.appearance-card-canvas[data-material="liquid-glass"] {
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+}
+
+.theme-swatch-preview[data-material="liquid-glass"] {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.78),
+    inset 0 0 0 1px rgba(125, 211, 252, 0.34),
+    0 4px 12px -4px rgba(0, 113, 227, 0.28);
+}
+
+.theme-swatch-preview[data-material="liquid-glass"]::before,
+.appearance-card-canvas[data-material="liquid-glass"]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(
+      90% 80% at 15% 12%,
+      rgba(125, 211, 252, 0.28),
+      transparent 60%
+    ),
+    linear-gradient(
+      132deg,
+      rgba(255, 255, 255, 0.56) 0%,
+      rgba(255, 255, 255, 0.16) 38%,
+      rgba(56, 189, 248, 0.08) 54%,
+      rgba(255, 255, 255, 0) 70%
+    );
+  z-index: 1;
+}
+
+.theme-swatch-preview[data-material="liquid-glass"] > i {
+  position: relative;
+  z-index: 2;
+  border: 1px solid rgba(255, 255, 255, 0.58);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.7),
+    0 2px 6px rgba(11, 22, 40, 0.18);
+}
+
+.appearance-card-canvas[data-material="liquid-glass"] > * {
+  position: relative;
+  z-index: 0;
+}
+
+.appearance-card-canvas[data-material="liquid-glass"]
+  :is(.mock-nav, .mock-card) {
+  border: 1px solid rgba(255, 255, 255, 0.42);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.62),
+    0 4px 12px -4px rgba(11, 22, 40, 0.16);
+}
+
+.appearance-card-canvas[data-material="liquid-glass"] .mock-btn {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.7),
+    0 2px 6px -2px rgba(0, 113, 227, 0.45);
+}
+
+/* ==================== 1. 环境流光画布与安全图层隔离 ==================== */
+:root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"]) {
+  background-color: var(--bg);
+}
+
+:root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"]) body {
+  background: transparent;
+}
+
+:root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
+  body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -2;
+  pointer-events: none;
+  transform: translateZ(0);
+  contain: strict;
+}
+
+:root[data-preset="liquid-glass"] body::before {
+  background:
+    radial-gradient(
+      62vw 52vh at 12% 8%,
+      rgba(56, 189, 248, 0.22),
+      transparent 68%
+    ),
+    radial-gradient(
+      54vw 48vh at 86% 14%,
+      rgba(59, 130, 246, 0.16),
+      transparent 66%
+    ),
+    radial-gradient(
+      58vw 54vh at 74% 84%,
+      rgba(14, 165, 233, 0.14),
+      transparent 68%
+    ),
+    radial-gradient(
+      48vw 46vh at 18% 82%,
+      rgba(167, 243, 208, 0.18),
+      transparent 66%
+    );
+}
+
+:root[data-preset="liquid-dark"] body::before {
+  background:
+    radial-gradient(
+      62vw 52vh at 14% 10%,
+      rgba(56, 189, 248, 0.2),
+      transparent 66%
+    ),
+    radial-gradient(
+      52vw 48vh at 85% 18%,
+      rgba(37, 99, 235, 0.22),
+      transparent 68%
+    ),
+    radial-gradient(
+      58vw 56vh at 76% 86%,
+      rgba(14, 165, 233, 0.15),
+      transparent 68%
+    ),
+    radial-gradient(
+      46vw 44vh at 16% 84%,
+      rgba(99, 102, 241, 0.16),
+      transparent 66%
+    );
+}
+
+:root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
+  .ambient-backdrop {
+  filter: blur(64px) saturate(150%);
+  transform: translate3d(0, 0, 0) scale(1.1);
+  will-change: opacity;
+  contain: strict;
+}
+
+:root[data-preset="liquid-glass"] .ambient-backdrop {
+  opacity: 0.26;
+}
+
+:root[data-preset="liquid-dark"] .ambient-backdrop {
+  opacity: 0.28;
+}
+
+/* 绝不在 .app、main 或包含 fixed 浮层的宿主容器设置 backdrop-filter / transform */
+:root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
+  :is(
+    .app,
+    .workspace,
+    main.workspace,
+    .search-view .result-column.single-deck,
+    .full-player.np-stage
+  ) {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+  backdrop-filter: none;
+}
+
+/* ==================== 2. Tier 1 悬浮棱镜镀层（Chrome / Dock / Popover / Modal） ==================== */
+:root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
+  :is(
+    .sidebar,
+    .global-mini-player,
+    .global-mini-player.player-dock,
+    #theme-picker.theme-picker,
+    .theme-picker,
+    .navigation-order,
+    .song-action-menu,
+    .selection-bar,
+    .settings-sticky-bar,
+    .settings-form > .settings-save.settings-sticky-bar,
+    .studio-drawer,
+    .np-sleep-dropdown,
+    .np-lyrics-popover,
+    .np-lyrics-style-popover,
+    .np-stage .studio-deck,
+    .modal-dialog,
+    .modal-dialog.confirm-dialog,
+    .modal-dialog.quick-source-modal,
+    .modal-dialog.library-edit-modal,
+    .login-dialog,
+    .plugin-modal,
+    #toast,
+    .now-panel
+  ) {
+  background: var(--lg-sheen), var(--lg-surface-strong);
+  backdrop-filter: blur(18px) saturate(175%);
+  border: 1px solid var(--lg-rim-border);
+  box-shadow: var(--lg-shadow-chrome);
+}
+
+@media (max-width: 768px), (hover: none) and (pointer: coarse) {
+  :root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
+    :is(
+      .sidebar,
+      .global-mini-player,
+      .global-mini-player.player-dock,
+      #theme-picker.theme-picker,
+      .theme-picker,
+      .navigation-order,
+      .song-action-menu,
+      .selection-bar,
+      .settings-sticky-bar,
+      .settings-form > .settings-save.settings-sticky-bar,
+      .studio-drawer,
+      .np-sleep-dropdown,
+      .np-lyrics-popover,
+      .np-lyrics-style-popover,
+      .np-stage .studio-deck,
+      .modal-dialog,
+      .modal-dialog.confirm-dialog,
+      .modal-dialog.quick-source-modal,
+      .modal-dialog.library-edit-modal,
+      .login-dialog,
+      .plugin-modal,
+      #toast,
+      .now-panel
+    ) {
+    backdrop-filter: blur(12px) saturate(160%);
+  }
+}
+
+/* 顶栏贴边扩展，保留底边折光与顶缘高光 */
+:root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"]) .sidebar {
+  border-top: 0;
+  border-left: 0;
+  border-right: 0;
+  border-bottom: 1px solid var(--lg-rim-border);
+}
+
+:root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
+  :is(.sidebar nav, .sidebar .navigation-group nav) {
+  background: var(--lg-surface-subtle);
+  border: 1px solid var(--lg-rim-border);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24);
+}
+
+:root[data-preset="liquid-glass"] .sidebar .nav-item.active {
+  background: rgba(255, 255, 255, 0.88);
+  color: var(--ink);
+  border: 1px solid var(--lg-rim-border);
+  box-shadow:
+    inset 0 1px 0 var(--lg-rim-top),
+    0 4px 14px -4px rgba(0, 113, 227, 0.24);
+}
+
+:root[data-preset="liquid-dark"] .sidebar .nav-item.active {
+  background: color-mix(in srgb, var(--accent) 22%, rgba(255, 255, 255, 0.1));
+  color: var(--ink);
+  border: 1px solid color-mix(in srgb, var(--accent) 42%, var(--lg-rim-border));
+  box-shadow:
+    inset 0 1px 0 var(--lg-rim-top),
+    0 4px 16px -4px rgba(56, 189, 248, 0.28);
+}
+
+:root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
+  .sidebar
+  .nav-item.active
+  svg {
+  color: var(--accent);
+}
+
+/* 位于 .player-dock 内部的二级浮窗不再嵌套 blur，采用高透明度晶面防止背景采样断裂 */
+:root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
+  :is(.global-mini-volume-popover, .playback-rate-popover) {
+  background: var(--lg-sheen), var(--lg-surface-strong);
+  backdrop-filter: none;
+  border: 1px solid var(--lg-rim-border);
+  box-shadow: var(--lg-shadow-chrome);
+}
+
+:root[data-preset="liquid-glass"]
+  :is(.global-mini-volume-popover, .playback-rate-popover) {
+  background: var(--lg-sheen), rgba(248, 252, 255, 0.92);
+}
+
+:root[data-preset="liquid-dark"]
+  :is(.global-mini-volume-popover, .playback-rate-popover) {
+  background: var(--lg-sheen), rgba(13, 26, 48, 0.92);
+}
+
+/* 模态背景与 dialog ::backdrop：使用纯半透明色调遮罩，避免全屏二次模糊卡顿 */
+:root[data-preset="liquid-glass"] :is(.modal-backdrop, .login-dialog-backdrop) {
+  background: rgba(15, 29, 52, 0.38);
+  backdrop-filter: none;
+}
+
+:root[data-preset="liquid-dark"] :is(.modal-backdrop, .login-dialog-backdrop) {
+  background: rgba(4, 10, 22, 0.64);
+  backdrop-filter: none;
+}
+
+:root[data-preset="liquid-glass"] .navigation-order::backdrop {
+  background: rgba(15, 29, 52, 0.34);
+  backdrop-filter: none;
+}
+
+:root[data-preset="liquid-dark"] .navigation-order::backdrop {
+  background: rgba(4, 10, 22, 0.6);
+  backdrop-filter: none;
+}
+
+/* 全屏播放舞台：背景透出流光，队列大滚动列表不启用 backdrop-filter 降负载 */
+:root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
+  .np-stage
+  .album-queue {
+  background: var(--lg-sheen), var(--lg-surface);
+  backdrop-filter: none;
+  border: 1px solid var(--lg-rim-border);
+  box-shadow: var(--lg-shadow-card);
+}
+
+:root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
+  .np-artwork-frame {
+  border: 1px solid var(--lg-rim-border);
+  box-shadow:
+    0 24px 56px -16px rgba(11, 22, 40, 0.28),
+    inset 0 1px 0 var(--lg-rim-top);
+}
+
+:root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
+  .np-tool-btn.np-ghost-tool {
+  background: var(--lg-surface-subtle);
+  border: 1px solid var(--lg-rim-border);
+  box-shadow: inset 0 1px 0 var(--lg-rim-top);
+  backdrop-filter: none;
+}
+
+:root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
+  :is(
+    .np-tool-btn.np-ghost-tool:hover:not(:disabled),
+    .np-tool-btn.np-ghost-tool.is-open
+  ) {
+  background: var(--lg-surface-strong);
+  border-color: color-mix(in srgb, var(--accent) 36%, var(--lg-rim-border));
+}
+
+:root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
+  :is(
+    .np-tool-btn.np-ghost-tool.active,
+    .np-tool-btn.np-ghost-tool.has-offset
+  ) {
+  background: color-mix(in srgb, var(--accent) 16%, var(--lg-surface-strong));
+  border-color: color-mix(in srgb, var(--accent) 46%, var(--lg-rim-border));
+}
+
+/* ==================== 3. Tier 2 晶透内容面（轻量半透 + 高光折边，移除大面积 backdrop-filter 确保滚动流畅） ==================== */
+:root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
+  :is(
+    .searchbox,
+    .search-welcome,
+    .search-view .results,
+    .result-column:not(.single-deck),
+    .collection-shelf,
+    .continue-listening-bar,
+    .search-plugin-hint,
+    .update-banner,
+    .daily-hero,
+    .daily-error-banner,
+    .daily-filter-bar,
+    .daily-skeleton-card,
+    .daily-table-card,
+    .daily-empty,
+    .library-tabs,
+    .collection-tabs,
+    .music-library,
+    .navidrome-library,
+    .library-jobs,
+    .playlist-library,
+    .playlist-heading,
+    .playlist-issues,
+    .library-empty,
+    .runtime-logs,
+    .ai-rail,
+    .ai-main,
+    .settings-nav-rail,
+    .settings-section,
+    .form-panel
+  ) {
+  background: var(--lg-sheen), var(--lg-surface);
+  backdrop-filter: none;
+  border: 1px solid var(--lg-rim-border);
+  box-shadow: var(--lg-shadow-card);
+}
+
+:root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"]) .searchbox {
+  background: var(--lg-sheen), var(--lg-surface-strong);
+  backdrop-filter: none;
+}
+
+:root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
+  .searchbox:focus-within {
+  border-color: color-mix(in srgb, var(--accent) 56%, var(--lg-rim-border));
+  box-shadow:
+    0 0 0 3px color-mix(in srgb, var(--accent) 20%, transparent),
+    var(--lg-shadow-card);
+}
+
+/* 独立的 LibraryWorkbench（在播放列表或非任务视图外渲染时）采用 Tier 2 晶面；卡片内保持次级层次 */
+:root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
+  .library-workbench {
+  background: var(--lg-sheen), var(--lg-surface);
+  backdrop-filter: none;
+  border: 1px solid var(--lg-rim-border);
+  box-shadow: var(--lg-shadow-card);
+}
+
+:root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
+  :is(.library-jobs, .music-library, .navidrome-library, .playlist-library)
+  .library-workbench {
+  background: var(--lg-surface-subtle);
+  backdrop-filter: none;
+  box-shadow: inset 0 1px 0 var(--lg-rim-top);
+}
+
+/* 设置左栏内的纵向选项卡由 .settings-nav-rail 承载晶面，自身保持透明 */
+:root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
+  :is(.settings-nav-rail .library-tabs, .library-tabs.library-tabs-vertical) {
+  background: transparent;
+  backdrop-filter: none;
+  border-color: transparent;
+  box-shadow: none;
+}
+
+:root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
+  .library-tabs
+  button[aria-selected="true"] {
+  background: color-mix(in srgb, var(--accent) 16%, var(--lg-surface-strong));
+  color: var(--ink);
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--lg-rim-border));
+  box-shadow: inset 0 1px 0 var(--lg-rim-top);
+}
+
+:root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
+  :is(.settings-nav-count, .settings-nav-badge) {
+  background: var(--lg-surface-strong);
+  border: 1px solid var(--lg-rim-border);
+}
+
+/* 搜索页独立的音源筛选栏使用轻量琉璃面，无实时 blur */
+:root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
+  .source-filter-toolbar {
+  background: var(--lg-surface);
+  backdrop-filter: none;
+  border: 1px solid var(--lg-rim-border);
+  box-shadow: var(--lg-shadow-card);
+}
+
+/* 大型滚动容器启用布局与样式隔离（不启用 paint，以免裁剪阴影或内部浮窗） */
+:root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
+  :is(
+    .search-view .results,
+    .daily-table-card,
+    .music-library,
+    .navidrome-library,
+    .playlist-library,
+    .settings-section,
+    .ai-main,
+    .runtime-logs
+  ) {
+  contain: layout style;
+}
+
+:root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
+  :is(
+    .modal-dialog,
+    .results,
+    .music-library,
+    .navidrome-library,
+    .settings-section,
+    .ai-main
+  )
+  .source-filter-toolbar {
+  background: var(--lg-surface-subtle);
+  backdrop-filter: none;
+  box-shadow: inset 0 1px 0 var(--lg-rim-top);
+}
+
+/* 卡片内部表头与徽标禁绝二次 backdrop-filter 嵌套 */
+:root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
+  :is(.music-table thead th, .cover-playing-eq) {
+  backdrop-filter: none;
+}
+
+:root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
+  .music-table
+  thead
+  th {
+  background: var(--lg-surface-strong);
+  border-bottom-color: var(--lg-rim-border);
+}
+
+:root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
+  :is(.track-table, .music-table)
+  tbody
+  tr:hover {
+  background: color-mix(in srgb, var(--accent) 8%, var(--lg-surface-subtle));
+}
+
+:root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
+  :is(.track-table, .music-table)
+  tbody
+  tr.current {
+  background: color-mix(in srgb, var(--accent) 13%, var(--lg-surface-subtle));
+}
+
+/* 卡片内二级子卡片、列表面板与结构容器（透明折射底 + 镶边 + 顶缘高光，无嵌套 blur） */
+:root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
+  :is(
+    .continue-listening-card,
+    .daily-calendar,
+    .daily-tag-chip,
+    .daily-mode-badge,
+    .daily-batch-badge,
+    .daily-progress,
+    .source-note,
+    .source-errors,
+    .download-row,
+    .library-folders,
+    .library-browser-bar,
+    .library-folder-batch-bar,
+    .library-search,
+    .music-table-wrap,
+    .workbench-rule-summary,
+    .metadata-source,
+    .template-help,
+    .nav-artist,
+    .nav-song-card,
+    .nav-multi-toolbar,
+    .processing-action-strip,
+    .processing-progress-card,
+    .processing-item,
+    .processing-list-row,
+    .log-lines,
+    .ai-setup,
+    .ai-context-dock,
+    .ai-decision-bar,
+    .ai-plan-bar,
+    .ai-jobs-bar,
+    .ai-events-toolbar,
+    .ai-event-row,
+    .ai-import,
+    .ai-turn-filter-banner,
+    .ai-recovery,
+    .ai-candidates,
+    .ai-result-list li,
+    .ai-settings fieldset,
+    .appearance-mode-card,
+    .appearance-theme-card,
+    .appearance-detail-box,
+    .preload-mode-card,
+    .preload-budget-panel,
+    .plugin-card,
+    .plugin-dropzone,
+    .plugin-selected-file,
+    .plugin-archive-panel,
+    .plugin-archive-item,
+    .plugin-inspect-block,
+    .plugin-inspect-warnings,
+    .plugin-test-output,
+    .source-setting,
+    .settings-section label.ready-filter,
+    .bot-settings .ready-filter,
+    .engine-switches .check-label,
+    .update-sock-callout,
+    .quick-source-item,
+    .navigation-order li,
+    .np-queue-search
+  ) {
+  background: var(--lg-surface-subtle);
+  border-color: var(--lg-rim-border);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24);
+}
+
+:root[data-preset="liquid-glass"]
+  :is(
+    .continue-listening-card,
+    .daily-calendar,
+    .metadata-source,
+    .nav-artist,
+    .nav-song-card,
+    .processing-item,
+    .ai-bubble-assistant,
+    .ai-composer,
+    .appearance-mode-card,
+    .appearance-theme-card,
+    .appearance-detail-box,
+    .preload-mode-card,
+    .plugin-card,
+    .source-setting,
+    .quick-source-item
+  ) {
+  box-shadow:
+    inset 0 1px 0 var(--lg-rim-top),
+    0 4px 12px -6px rgba(11, 22, 40, 0.08);
+}
+
+:root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
+  :is(
+    .ai-bubble-assistant,
+    .ai-composer,
+    .ai-session-item.active,
+    .appearance-mode-card.active,
+    .appearance-theme-card.active,
+    .preload-mode-card.active,
+    .quick-source-item.is-selected
+  ) {
+  background: var(--lg-surface-strong);
+  border-color: color-mix(in srgb, var(--accent) 44%, var(--lg-rim-border));
+}
+
+:root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
+  .ai-bubble-user {
+  background: linear-gradient(
+    145deg,
+    color-mix(in srgb, var(--accent) 88%, #ffffff),
+    var(--accent)
+  );
+  color: var(--on-accent);
+  border: 1px solid
+    color-mix(in srgb, var(--accent) 70%, rgba(255, 255, 255, 0.5));
+  box-shadow:
+    0 10px 24px -8px color-mix(in srgb, var(--accent) 48%, transparent),
+    inset 0 1px 0 rgba(255, 255, 255, 0.45);
+}
+
+:root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
+  .ai-bubble-user
+  :is(p, span, strong, small, code) {
+  color: inherit;
+}
+
+:root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
+  .ai-main-header {
+  border-bottom-color: var(--lg-rim-border);
+}
+
+:root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
+  .daily-calendar-head {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+:root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
+  .settings-nav-item[aria-current="page"],
+:root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
+  .collection-tabs
+  button[aria-current="page"] {
+  background: color-mix(in srgb, var(--accent) 16%, var(--lg-surface-strong));
+  color: var(--ink);
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--lg-rim-border));
+  box-shadow: inset 0 1px 0 var(--lg-rim-top);
+}
+
+:root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
+  .collection-tabs
+  button[aria-current="page"]
+  svg,
+:root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
+  .settings-nav-item[aria-current="page"]
+  svg {
+  color: var(--accent);
+}
+
+/* ==================== 4. Tier 3 控件、表单与原生下拉菜单可读性 ==================== */
+:root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
+  :is(.primary, button.primary, .login-submit, .np-stage .studio-deck .pause) {
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--accent) 82%, #ffffff) 0%,
+    var(--accent) 56%,
+    color-mix(in srgb, var(--accent) 88%, #000000) 100%
+  );
+  color: var(--on-accent);
+  border: 1px solid
+    color-mix(in srgb, var(--accent) 72%, rgba(255, 255, 255, 0.52));
+  box-shadow:
+    0 8px 20px -6px color-mix(in srgb, var(--accent) 52%, transparent),
+    inset 0 1px 0 rgba(255, 255, 255, 0.56);
+}
+
+:root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
+  :is(
+    .primary,
+    button.primary,
+    .login-submit,
+    .np-stage .studio-deck .pause
+  ):hover:not(:disabled) {
+  filter: brightness(1.06);
+  box-shadow:
+    0 12px 26px -6px color-mix(in srgb, var(--accent) 58%, transparent),
+    inset 0 1px 0 rgba(255, 255, 255, 0.68);
+}
+
+:root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
+  :is(
+    .secondary,
+    button.secondary,
+    .playback-list-toolbar button,
+    .library-shortcuts button,
+    .ai-shortcut-btn,
+    .ai-example-chip,
+    .ai-settings-trigger,
+    .np-tool-btn:not(.np-ghost-tool),
+    .theme-picker button.theme-toggle-pill,
+    .theme-picker button.theme-picker-more,
+    .appearance-preset-follow-btn,
+    .preload-preset-chip,
+    .plugin-archive-chip,
+    .continue-listening-dismiss
+  ) {
+  background: var(--lg-surface-subtle);
+  color: var(--ink);
+  border: 1px solid var(--lg-rim-border);
+  box-shadow:
+    inset 0 1px 0 var(--lg-rim-top),
+    0 2px 6px -2px rgba(11, 22, 40, 0.08);
+}
+
+:root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
+  :is(
+    .secondary,
+    button.secondary,
+    .playback-list-toolbar button,
+    .library-shortcuts button,
+    .ai-shortcut-btn,
+    .ai-example-chip,
+    .ai-settings-trigger,
+    .np-tool-btn:not(.np-ghost-tool),
+    .theme-picker button.theme-toggle-pill,
+    .theme-picker button.theme-picker-more,
+    .appearance-preset-follow-btn,
+    .preload-preset-chip,
+    .plugin-archive-chip
+  ):hover:not(:disabled) {
+  background: var(--lg-surface-strong);
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--lg-rim-border));
+}
+
+:root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
+  :is(
+    .theme-picker button.theme-toggle-pill[aria-pressed="true"],
+    .appearance-preset-follow-btn.active,
+    .preload-preset-chip.active,
+    .plugin-archive-chip.is-active
+  ) {
+  background: color-mix(in srgb, var(--accent) 18%, var(--lg-surface-strong));
+  color: var(--ink);
+  border-color: color-mix(in srgb, var(--accent) 48%, var(--lg-rim-border));
+}
+
+/* 开关与分段选择器（覆盖 redesign.css 中更高特异性的 dark 规则） */
+:root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
+  :is(
+    .theme-picker .theme-mode-group[role="group"],
+    .theme-density-switch,
+    .theme-picker .theme-density-switch[role="group"],
+    .theme-density-switch.large,
+    .theme-switch-track,
+    .appearance-switch-slider,
+    .continue-listening-progress-track
+  ) {
+  background: var(--lg-surface-subtle);
+  border-color: var(--lg-rim-border);
+}
+
+:root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
+  :is(
+    .theme-picker .theme-mode-group button[aria-pressed="true"],
+    .theme-picker .theme-mode-group button[aria-pressed="true"]:hover,
+    .theme-density-switch button[aria-pressed="true"],
+    .theme-density-switch button[aria-pressed="true"]:hover,
+    .theme-picker .theme-density-switch button[aria-pressed="true"],
+    .theme-picker .theme-density-switch button[aria-pressed="true"]:hover
+  ) {
+  background: var(--lg-surface-strong);
+  color: var(--ink);
+  border: 1px solid var(--lg-rim-border);
+  box-shadow:
+    inset 0 1px 0 var(--lg-rim-top),
+    var(--shadow-pill);
+}
+
+:root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
+  :is(
+    .appearance-switch
+      input[type="checkbox"]:checked
+      + .appearance-switch-slider,
+    .theme-picker
+      button.theme-toggle-pill[aria-pressed="true"]
+      .theme-switch-track
+  ) {
+  background: var(--accent);
+  border-color: transparent;
+}
+
+/* 表单输入框、文本域、下拉选择框 */
+:root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
+  :is(
+    .form-panel
+      input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not(
+        [type="color"]
+      ):not([type="file"]),
+    .form-panel select,
+    .form-panel textarea,
+    .settings-section
+      input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not(
+        [type="color"]
+      ):not([type="file"]),
+    .settings-section select,
+    .settings-section textarea,
+    .form-label input:not([type="checkbox"]),
+    .login-input,
+    .workbench-options select,
+    .workbench-options input:not([type="checkbox"]),
+    .plugin-modal-form input:not([type="checkbox"]),
+    .plugin-modal-form select,
+    .plugin-modal-form textarea,
+    .ai-settings select,
+    .ai-import select,
+    .queue-status-filter select,
+    .continue-listening-threshold select,
+    .navidrome-library .library-toolbar > select
+  ) {
+  background: var(--lg-surface-subtle);
+  color: var(--ink);
+  border-color: var(--lg-rim-border);
+}
+
+:root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
+  :is(
+    .form-panel select,
+    .settings-section select,
+    .workbench-options select,
+    .plugin-modal-form select,
+    .ai-settings select,
+    .ai-import select,
+    .queue-status-filter select,
+    .continue-listening-threshold select,
+    .navidrome-library .library-toolbar > select,
+    select
+  ) {
+  color: var(--ink);
+}
+
+/* 嵌入玻璃搜索条内的裸输入保持透明，避免双重框线 */
+:root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
+  :is(
+    .searchbox input,
+    .library-search input,
+    .np-queue-search input,
+    .ai-events-search input,
+    .settings-section .plugin-search-field input,
+    .source-filter-toolbar .plugin-search-field input,
+    .settings-section .source-filter-toolbar .plugin-search-field input
+  ) {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+
+/* 关键可读性：Windows / 原生 <select> option 必须提供明确不透明前景色与背景色 */
+:root[data-preset="liquid-glass"] select {
+  color-scheme: light;
+}
+
+:root[data-preset="liquid-glass"] select option,
+:root[data-preset="liquid-glass"] select optgroup {
+  background-color: #f7fbff;
+  color: #0b1628;
+}
+
+:root[data-preset="liquid-glass"] select option:checked {
+  background-color: #dbeafe;
+  color: #0b1628;
+}
+
+:root[data-preset="liquid-dark"] select {
+  color-scheme: dark;
+}
+
+:root[data-preset="liquid-dark"] select option,
+:root[data-preset="liquid-dark"] select optgroup {
+  background-color: #10203a;
+  color: #f4f8ff;
+}
+
+:root[data-preset="liquid-dark"] select option:checked {
+  background-color: #1d355a;
+  color: #f4f8ff;
+}
+
+/* ==================== 5. 降级与无障碍支持 ==================== */
+@supports not (
+  (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))
+) {
+  :root[data-preset="liquid-glass"] {
+    --glass-bg: #f7fbff;
+    --glass-heavy: #f7fbff;
+    --header-bg: #eff6fe;
+    --player-surface: #f7fbff;
+    --lg-surface: #f7fbff;
+    --lg-surface-strong: #f7fbff;
+    --lg-surface-subtle: #e9f2fb;
+    --lg-rim-border: #c7d9ee;
+  }
+
+  :root[data-preset="liquid-dark"] {
+    --glass-bg: #10203a;
+    --glass-heavy: #0d1a30;
+    --header-bg: #0d1a30;
+    --player-surface: #10203a;
+    --lg-surface: #10203a;
+    --lg-surface-strong: #0d1a30;
+    --lg-surface-subtle: #162b4c;
+    --lg-rim-border: #243c61;
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  :root[data-preset="liquid-glass"] {
+    --glass-bg: #f7fbff;
+    --glass-heavy: #f7fbff;
+    --header-bg: #eff6fe;
+    --player-surface: #f7fbff;
+    --lg-surface: #f7fbff;
+    --lg-surface-strong: #f7fbff;
+    --lg-surface-subtle: #e9f2fb;
+    --lg-rim-border: #c7d9ee;
+    --lg-sheen: none;
+  }
+
+  :root[data-preset="liquid-dark"] {
+    --glass-bg: #10203a;
+    --glass-heavy: #0d1a30;
+    --header-bg: #0d1a30;
+    --player-surface: #10203a;
+    --lg-surface: #10203a;
+    --lg-surface-strong: #0d1a30;
+    --lg-surface-subtle: #162b4c;
+    --lg-rim-border: #243c61;
+    --lg-sheen: none;
+  }
+
+  :root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
+    body::before {
+    opacity: 0.25;
+  }
+
+  :root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"]) * {
+    backdrop-filter: none !important;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"]) *,
+  .theme-swatch-preview[data-material="liquid-glass"],
+  .appearance-card-canvas[data-material="liquid-glass"] {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+  }
+}

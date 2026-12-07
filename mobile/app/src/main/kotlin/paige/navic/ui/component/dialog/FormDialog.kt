@@ -88,6 +88,8 @@ import paige.navic.ui.icons.outlined.Error
 import paige.navic.ui.icons.outlined.KeyboardArrowDown
 import paige.navic.ui.navigation.PredictiveBackState
 import paige.navic.ui.navigation.rememberPredictiveBackState
+import paige.navic.ui.theme.LocalMeloLiquidGlass
+import paige.navic.ui.theme.meloGlassSurface
 import paige.navic.ui.theme.positive
 import kotlin.time.Duration.Companion.seconds
 
@@ -228,7 +230,11 @@ internal fun MeloDialogBottomSheet(
 	ModalBottomSheet(
 		onDismissRequest = { if (dismissEnabled) onDismissRequest() },
 		dragHandle = { MeloSheetDragHandle() },
-		containerColor = MaterialTheme.colorScheme.background,
+		containerColor = if (LocalMeloLiquidGlass.current) {
+			MaterialTheme.colorScheme.meloGlassSurface
+		} else {
+			MaterialTheme.colorScheme.background
+		},
 		sheetGesturesEnabled = dismissEnabled,
 		sheetState = rememberBottomSheetState(
 			initialValue = SheetValue.Hidden,

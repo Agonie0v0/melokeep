@@ -229,14 +229,13 @@ internal fun IosStudioBatchControlPill(
 			.clip(CircleShape)
 			.clickable(enabled = enabled, onClick = onClick),
 		shape = CircleShape,
-		color = if (enabled) {
-			MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f)
-		} else {
-			MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.50f)
+		color = when {
+			enabled && LocalIosLiquidGlass.current -> MaterialTheme.colorScheme.meloCardSurface
+			enabled -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f)
+			else -> MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.50f)
 		},
-		border = BorderStroke(
-			width = IosHairlineWidth,
-			color = MaterialTheme.colorScheme.outline.copy(alpha = 0.30f),
+		border = iosSurfaceBorder(
+			fallbackColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.30f),
 		),
 	) {
 		Row(
