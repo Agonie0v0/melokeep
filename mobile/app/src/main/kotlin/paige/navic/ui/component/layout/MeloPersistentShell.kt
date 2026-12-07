@@ -61,17 +61,21 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.hideFromAccessibility
@@ -118,12 +122,14 @@ import paige.navic.ui.icons.outlined.Download
 import paige.navic.ui.icons.outlined.LibraryMusic
 import paige.navic.ui.navigation.Screen
 import paige.navic.ui.theme.LocalMeloLiquidGlass
+import paige.navic.ui.theme.MeloLiquidTabSpring
 import paige.navic.ui.theme.meloCardSurface
 import paige.navic.ui.theme.meloGlassSurface
 import paige.navic.ui.theme.meloGoldText
 import paige.navic.ui.theme.meloLiquidBorderBrush
 import paige.navic.ui.theme.meloLiquidCardBorder
 import paige.navic.ui.theme.meloLiquidChromeBorder
+import paige.navic.ui.theme.meloLiquidPress
 import paige.navic.ui.theme.meloLiquidSheenBrush
 import paige.navic.ui.theme.meloScreenCanvasColor
 import paige.navic.ui.theme.meloSubtleBorder
@@ -484,10 +490,12 @@ fun MeloPlayerDeck(
 			}
 		}
 
+		val deckInteractionSource = remember { MutableInteractionSource() }
 		Surface(
 			modifier = Modifier
 				.fillMaxWidth()
 				.offset { IntOffset(offsetX.value.roundToInt(), 0) }
+				.meloLiquidPress(deckInteractionSource, pressedScale = 1.018f)
 				.draggable(
 					enabled = song != null && preferenceManager.swipeToSkip,
 					orientation = Orientation.Horizontal,
@@ -536,6 +544,7 @@ fun MeloPlayerDeck(
 				BorderStroke(0.5.dp, MaterialTheme.colorScheme.meloSubtleBorder)
 			},
 			shadowElevation = if (isLiquidGlass) 0.dp else 4.dp,
+			interactionSource = deckInteractionSource,
 			onClick = openNowPlaying
 		) {
 			Box(
@@ -637,6 +646,7 @@ fun MeloPlayerDeck(
 						} else {
 							MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)
 						}
+						val ingestInteractionSource = remember { MutableInteractionSource() }
 						Surface(
 							onClick = {
 								if (!isEnqueued && !enqueuingThisSong) {
@@ -663,6 +673,8 @@ fun MeloPlayerDeck(
 									}
 								}
 							},
+							modifier = Modifier.meloLiquidPress(ingestInteractionSource, pressedScale = 1.04f),
+							interactionSource = ingestInteractionSource,
 							shape = CircleShape,
 							color = containerColor,
 							border = BorderStroke(0.5.dp, borderColor)
@@ -697,6 +709,7 @@ fun MeloPlayerDeck(
 					}
 
 					// 播放/暂停圆钮
+					val playInteractionSource = remember { MutableInteractionSource() }
 					Surface(
 						onClick = {
 							if (song != null) {
@@ -705,6 +718,7 @@ fun MeloPlayerDeck(
 							}
 						},
 						enabled = song != null,
+						interactionSource = playInteractionSource,
 						shape = CircleShape,
 						color = if (song != null) {
 							MaterialTheme.colorScheme.primary
@@ -716,7 +730,9 @@ fun MeloPlayerDeck(
 						} else {
 							MaterialTheme.colorScheme.onSurfaceVariant
 						},
-						modifier = Modifier.size(38.dp)
+						modifier = Modifier
+							.size(38.dp)
+							.meloLiquidPress(playInteractionSource, pressedScale = 1.06f)
 					) {
 						Box(contentAlignment = Alignment.Center) {
 							Icon(
@@ -819,6 +835,36 @@ fun MeloNavDock(
 	val haptics = LocalHapticFeedback.current
 	val isLiquidGlass = LocalMeloLiquidGlass.current
 	val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+	val selectedIndex = MeloRootTab.entries.indexOf(activeTab).coerceAtLeast(0)
+	val tabCount = MeloRootTab.entries.size
+	val animatedIndex by animateFloatAsState(
+		targetValue = selectedIndex.toFloat(),
+		animationSpec = MeloLiquidTabSpring,
+		label = "MeloNavDockCapsuleIndex"
+	)
+	val density = LocalDensity.current
+	val accentColor = MaterialTheme.colorScheme.primary
+	val capsuleFillBrush = remember(isDark, accentColor) {
+		if (isDark) {
+			Brush.verticalGradient(
+				listOf(
+					accentColor.copy(alpha = 0.28f),
+					Color(0xFF152946).copy(alpha = 0.78f)
+				)
+			)
+		} else {
+			Brush.verticalGradient(
+				listOf(
+					Color.White.copy(alpha = 0.90f),
+					Color(0xFFF3F9FF).copy(alpha = 0.74f)
+				)
+			)
+		}
+	}
+	val capsuleStrokePx = with(density) { 0.8.dp.toPx() }
+	val capsuleStroke = remember(capsuleStrokePx) { Stroke(width = capsuleStrokePx) }
+	val capsuleGapPx = with(density) { 4.dp.toPx() }
+	val capsuleCornerPx = with(density) { 20.dp.toPx() }
 
 	Surface(
 		modifier = modifier.fillMaxWidth(),
@@ -841,17 +887,63 @@ fun MeloNavDock(
 						Modifier
 					}
 				)
-				.padding(horizontal = 6.dp, vertical = 5.dp),
+				.padding(horizontal = 6.dp, vertical = 5.dp)
+				.then(
+					if (isLiquidGlass) {
+						val sheenBrush = meloLiquidSheenBrush(isDark)
+						val borderBrush = meloLiquidBorderBrush(isDark)
+						Modifier.drawBehind {
+							if (size.width <= 0f || size.height <= 0f || tabCount <= 0) {
+								return@drawBehind
+							}
+							val slotWidth = (size.width - capsuleGapPx * (tabCount - 1)) / tabCount
+							val slotStep = slotWidth + capsuleGapPx
+							val stretch = 1f + abs(animatedIndex - selectedIndex).coerceAtMost(1f) * 0.14f
+							val capsuleWidth = (slotWidth * stretch).coerceAtMost(size.width)
+							val centerX = animatedIndex * slotStep + slotWidth * 0.5f
+							val maxLeft = (size.width - capsuleWidth).coerceAtLeast(0f)
+							val left = (centerX - capsuleWidth * 0.5f).coerceIn(0f, maxLeft)
+							val topLeft = Offset(left, 0f)
+							val capsuleSize = Size(capsuleWidth, size.height)
+							val corner = CornerRadius(capsuleCornerPx, capsuleCornerPx)
+							drawRoundRect(
+								brush = capsuleFillBrush,
+								topLeft = topLeft,
+								size = capsuleSize,
+								cornerRadius = corner
+							)
+							drawRoundRect(
+								brush = sheenBrush,
+								topLeft = topLeft,
+								size = capsuleSize,
+								cornerRadius = corner
+							)
+							val strokeHalf = capsuleStrokePx * 0.5f
+							drawRoundRect(
+								brush = borderBrush,
+								topLeft = Offset(left + strokeHalf, strokeHalf),
+								size = Size(
+									(capsuleWidth - capsuleStrokePx).coerceAtLeast(0f),
+									(size.height - capsuleStrokePx).coerceAtLeast(0f)
+								),
+								cornerRadius = corner,
+								style = capsuleStroke
+							)
+						}
+					} else {
+						Modifier
+					}
+				),
 			horizontalArrangement = Arrangement.spacedBy(4.dp),
 			verticalAlignment = Alignment.CenterVertically
 		) {
 			MeloRootTab.entries.forEach { tab ->
 				val selected = activeTab == tab
+				val tabInteractionSource = remember(tab) { MutableInteractionSource() }
 				val pillColor by animateColorAsState(
 					targetValue = when {
+						isLiquidGlass -> Color.Transparent
 						!selected -> Color.Transparent
-						isLiquidGlass && !isDark -> Color.White.copy(alpha = 0.78f)
-						isLiquidGlass && isDark -> MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
 						else -> MaterialTheme.colorScheme.primary.copy(alpha = 0.11f)
 					},
 					animationSpec = tween(150),
@@ -870,23 +962,17 @@ fun MeloNavDock(
 				Box(
 					modifier = Modifier
 						.weight(1f)
+						.meloLiquidPress(tabInteractionSource, pressedScale = 1.04f)
 						.clip(MeloNavTabShape)
-						.background(pillColor)
 						.then(
-							if (isLiquidGlass && selected) {
-								Modifier
-									.background(meloLiquidSheenBrush(isDark))
-									.border(
-										width = 0.75.dp,
-										brush = meloLiquidBorderBrush(isDark),
-										shape = MeloNavTabShape
-									)
+							if (!isLiquidGlass) {
+								Modifier.background(pillColor)
 							} else {
 								Modifier
 							}
 						)
 						.clickable(
-							interactionSource = remember { MutableInteractionSource() },
+							interactionSource = tabInteractionSource,
 							indication = null
 						) {
 							haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -1007,12 +1093,14 @@ fun MeloPersistentSideRail(
 		},
 		header = {
 			Spacer(Modifier.height(12.dp))
+			val railCoverInteractionSource = remember { MutableInteractionSource() }
 			Surface(
 				onClick = dropUnlessResumed {
 					if (snapshot.song != null && Screen.NowPlaying !in backStack) {
 						backStack.add(Screen.NowPlaying)
 					}
 				},
+				interactionSource = railCoverInteractionSource,
 				shape = RoundedCornerShape(14.dp),
 				color = if (isLiquidGlass) {
 					MaterialTheme.colorScheme.meloCardSurface
@@ -1024,7 +1112,9 @@ fun MeloPersistentSideRail(
 				} else {
 					null
 				},
-				modifier = Modifier.size(48.dp)
+				modifier = Modifier
+					.size(48.dp)
+					.meloLiquidPress(railCoverInteractionSource, pressedScale = 1.04f)
 			) {
 				Box(contentAlignment = Alignment.Center) {
 					CoverArt(

@@ -14,6 +14,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -2100,6 +2101,7 @@ internal fun IosSettingsThemeAppearanceSheet(
 									IosThemeMode.LIGHT to "浅色",
 								).forEach { (mode, label) ->
 									val isCurrent = isDynamicPreset && prefs.themeMode == mode
+									val modeInteraction = remember { MutableInteractionSource() }
 									Surface(
 										onClick = {
 											if (!isDynamicPreset) {
@@ -2107,13 +2109,18 @@ internal fun IosSettingsThemeAppearanceSheet(
 											}
 											subsonicManager.updatePrefs { it.copy(themeMode = mode) }
 										},
+										interactionSource = modeInteraction,
 										shape = RoundedCornerShape(10.dp),
 										color = if (isCurrent) {
 											MaterialTheme.colorScheme.primary
+										} else if (LocalIosLiquidGlass.current) {
+											MaterialTheme.colorScheme.iosLiquidWithinSurface
 										} else {
 											MaterialTheme.colorScheme.surfaceContainerHigh
 										},
-										modifier = Modifier.weight(1f),
+										modifier = Modifier
+											.weight(1f)
+											.iosLiquidPress(modeInteraction, pressedScale = 1.028f),
 									) {
 										Box(
 											modifier = Modifier.padding(vertical = 8.dp),
@@ -2308,12 +2315,20 @@ private fun IosThemePresetGrid(
 						isLiquidSwatch -> IosLiquidSwatchLightSheen
 						else -> null
 					}
+					val swatchInteraction = remember { MutableInteractionSource() }
 					Surface(
 						onClick = { onSelect(preset.id) },
+						interactionSource = swatchInteraction,
 						shape = IosLiquidSwatchShape,
-						color = MaterialTheme.colorScheme.meloCardSurface,
+						color = if (isLiquidActive) {
+							MaterialTheme.colorScheme.iosLiquidWithinSurface
+						} else {
+							MaterialTheme.colorScheme.meloCardSurface
+						},
 						border = cardBorder,
-						modifier = Modifier.weight(1f),
+						modifier = Modifier
+							.weight(1f)
+							.iosLiquidPress(swatchInteraction, pressedScale = 1.024f),
 					) {
 						Column(
 							modifier = Modifier
@@ -2701,15 +2716,19 @@ internal fun IosSettingsChoicePill(
 	onClick: () -> Unit,
 	modifier: Modifier = Modifier,
 ) {
+	val pillInteraction = remember { MutableInteractionSource() }
 	Surface(
 		onClick = onClick,
+		interactionSource = pillInteraction,
 		shape = RoundedCornerShape(10.dp),
 		color = if (selected) {
 			MaterialTheme.colorScheme.primary
+		} else if (LocalIosLiquidGlass.current) {
+			MaterialTheme.colorScheme.iosLiquidWithinSurface
 		} else {
 			MaterialTheme.colorScheme.surfaceContainerHigh
 		},
-		modifier = modifier,
+		modifier = modifier.iosLiquidPress(pillInteraction, pressedScale = 1.028f),
 	) {
 		Box(
 			modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
@@ -2739,11 +2758,15 @@ internal fun IosSettingsStepPill(
 	modifier: Modifier = Modifier,
 	highlighted: Boolean = false,
 ) {
+	val stepInteraction = remember { MutableInteractionSource() }
 	Surface(
 		onClick = onClick,
+		interactionSource = stepInteraction,
 		shape = RoundedCornerShape(8.dp),
 		color = if (highlighted) {
 			MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+		} else if (LocalIosLiquidGlass.current) {
+			MaterialTheme.colorScheme.iosLiquidWithinSurface
 		} else {
 			MaterialTheme.colorScheme.surfaceContainerHigh
 		},
@@ -2755,7 +2778,7 @@ internal fun IosSettingsStepPill(
 				MaterialTheme.colorScheme.outline.copy(alpha = 0.30f)
 			},
 		),
-		modifier = modifier,
+		modifier = modifier.iosLiquidPress(stepInteraction, pressedScale = 1.032f),
 	) {
 		Box(
 			modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp),

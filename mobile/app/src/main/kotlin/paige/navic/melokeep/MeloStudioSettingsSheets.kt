@@ -12,6 +12,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -114,7 +115,9 @@ import paige.navic.ui.theme.MeloStudioPresets
 import paige.navic.ui.theme.meloCardSurface
 import paige.navic.ui.theme.meloGlassSurface
 import paige.navic.ui.theme.meloLiquidCardBorder
+import paige.navic.ui.theme.meloLiquidPress
 import paige.navic.ui.theme.meloLiquidSheenBrush
+import paige.navic.ui.theme.meloLiquidWithinSurface
 import paige.navic.ui.theme.meloScreenCanvasColor
 import paige.navic.ui.theme.meloSubtleBorder
 import paige.navic.ui.theme.tabularNums
@@ -1707,12 +1710,14 @@ internal fun SettingsChoicePill(
 	modifier: Modifier = Modifier
 ) {
 	val isLiquidGlass = LocalMeloLiquidGlass.current
+	val pillInteractionSource = remember { MutableInteractionSource() }
 	Surface(
 		onClick = onClick,
+		interactionSource = pillInteractionSource,
 		shape = RoundedCornerShape(10.dp),
 		color = when {
 			selected -> MaterialTheme.colorScheme.primary
-			isLiquidGlass -> MaterialTheme.colorScheme.meloCardSurface
+			isLiquidGlass -> MaterialTheme.colorScheme.meloLiquidWithinSurface
 			else -> MaterialTheme.colorScheme.surfaceContainerHigh
 		},
 		border = if (!selected && isLiquidGlass) {
@@ -1720,7 +1725,7 @@ internal fun SettingsChoicePill(
 		} else {
 			null
 		},
-		modifier = modifier
+		modifier = modifier.meloLiquidPress(pillInteractionSource, pressedScale = 1.032f)
 	) {
 		Box(
 			modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
@@ -1751,12 +1756,14 @@ internal fun SettingsStepPill(
 	highlighted: Boolean = false
 ) {
 	val isLiquidGlass = LocalMeloLiquidGlass.current
+	val stepInteractionSource = remember { MutableInteractionSource() }
 	Surface(
 		onClick = onClick,
+		interactionSource = stepInteractionSource,
 		shape = RoundedCornerShape(8.dp),
 		color = when {
 			highlighted -> MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
-			isLiquidGlass -> MaterialTheme.colorScheme.meloCardSurface
+			isLiquidGlass -> MaterialTheme.colorScheme.meloLiquidWithinSurface
 			else -> MaterialTheme.colorScheme.surfaceContainerHigh
 		},
 		border = BorderStroke(
@@ -1767,7 +1774,7 @@ internal fun SettingsStepPill(
 				else -> MaterialTheme.colorScheme.outline.copy(alpha = 0.30f)
 			}
 		),
-		modifier = modifier
+		modifier = modifier.meloLiquidPress(stepInteractionSource, pressedScale = 1.035f)
 	) {
 		Box(
 			modifier = Modifier.padding(horizontal = 2.dp, vertical = 6.dp),

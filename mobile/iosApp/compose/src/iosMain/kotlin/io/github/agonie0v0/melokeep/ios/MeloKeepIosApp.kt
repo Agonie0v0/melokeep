@@ -25,6 +25,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -132,6 +133,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
@@ -141,6 +143,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
@@ -816,12 +819,17 @@ private fun DetachedMiniPlayer(
 
 	val isLiquid = LocalIosLiquidGlass.current
 	val isDark = MaterialTheme.colorScheme.isMeloDark
-	val shape = RoundedCornerShape(20.dp)
+	val miniInteractionSource = remember { MutableInteractionSource() }
 	Surface(
 		modifier = Modifier
 			.fillMaxWidth()
-			.clip(shape)
-			.clickable(onClick = onClick)
+			.iosLiquidPress(miniInteractionSource, pressedScale = 1.018f)
+			.clip(IosMiniPlayerShape)
+			.clickable(
+				interactionSource = miniInteractionSource,
+				indication = LocalIndication.current,
+				onClick = onClick,
+			)
 			.pointerInput(track.id) {
 				detectHorizontalDragGestures(
 					onDragEnd = {
@@ -833,7 +841,7 @@ private fun DetachedMiniPlayer(
 					onHorizontalDrag = { _, dragAmount -> totalDragX += dragAmount },
 				)
 			},
-		shape = shape,
+		shape = IosMiniPlayerShape,
 		color = MaterialTheme.colorScheme.meloGlassSurface,
 		border = if (isLiquid) {
 			iosLiquidChromeBorder(isDark)
@@ -918,7 +926,12 @@ private fun DetachedMiniPlayer(
 					}
 				}
 
-				IconButton(onClick = onTogglePlayPause) {
+				val miniPlayInteraction = remember { MutableInteractionSource() }
+				IconButton(
+					onClick = onTogglePlayPause,
+					interactionSource = miniPlayInteraction,
+					modifier = Modifier.iosLiquidPress(miniPlayInteraction, pressedScale = 1.06f),
+				) {
 					if (isLoading) {
 						CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
 					} else {
@@ -928,7 +941,12 @@ private fun DetachedMiniPlayer(
 						)
 					}
 				}
-				IconButton(onClick = onNext) {
+				val miniNextInteraction = remember { MutableInteractionSource() }
+				IconButton(
+					onClick = onNext,
+					interactionSource = miniNextInteraction,
+					modifier = Modifier.iosLiquidPress(miniNextInteraction, pressedScale = 1.06f),
+				) {
 					Icon(Icons.Rounded.SkipNext, contentDescription = "下一首")
 				}
 			}
@@ -983,6 +1001,39 @@ private fun IosMiniPlayerProgressBar(
 	)
 }
 
+private val IosMiniPlayerShape = RoundedCornerShape(20.dp)
+private val IosNavDockShape = RoundedCornerShape(24.dp)
+private val IosNavDockTabShape = RoundedCornerShape(18.dp)
+
+private val IosNavPillDarkBase = Color(0xFF38BDF8).copy(alpha = 0.20f)
+private val IosNavPillLightBase = Color.White.copy(alpha = 0.80f)
+
+private val IosNavPillDarkGloss: Brush = Brush.verticalGradient(
+	0.0f to Color.White.copy(alpha = 0.20f),
+	0.38f to Color(0xFF7DD3FC).copy(alpha = 0.06f),
+	0.72f to Color.Transparent,
+	1.0f to Color(0xFF7DD3FC).copy(alpha = 0.08f),
+)
+
+private val IosNavPillLightGloss: Brush = Brush.verticalGradient(
+	0.0f to Color.White.copy(alpha = 0.94f),
+	0.42f to Color.White.copy(alpha = 0.22f),
+	0.78f to Color.Transparent,
+	1.0f to Color.White.copy(alpha = 0.42f),
+)
+
+private val IosNavPillDarkStroke: Brush = Brush.verticalGradient(
+	0.0f to Color.White.copy(alpha = 0.34f),
+	0.50f to Color(0xFF7DD3FC).copy(alpha = 0.16f),
+	1.0f to Color.White.copy(alpha = 0.18f),
+)
+
+private val IosNavPillLightStroke: Brush = Brush.verticalGradient(
+	0.0f to Color.White.copy(alpha = 0.98f),
+	0.50f to Color(0xFF0071E3).copy(alpha = 0.10f),
+	1.0f to Color.White.copy(alpha = 0.86f),
+)
+
 @Composable
 private fun MeloIosNavDock(
 	currentTab: IosRootTab,
@@ -995,13 +1046,23 @@ private fun MeloIosNavDock(
 	val isDark = MaterialTheme.colorScheme.isMeloDark
 	val offlineState by offlineStateFlow.collectAsState()
 	val totalStudioBadge = serverActiveTasks + offlineState.activeDownloads.size
-	val dockShape = RoundedCornerShape(24.dp)
+	val tabs = IosRootTab.entries
+	val selectedIndex = tabs.indexOf(currentTab).coerceAtLeast(0)
+	val animatedIndex = if (isLiquid) {
+		animateFloatAsState(
+			targetValue = selectedIndex.toFloat(),
+			animationSpec = IosLiquidTabSpring,
+			label = "IosLiquidNavPillIndex",
+		).value
+	} else {
+		selectedIndex.toFloat()
+	}
 
 	Surface(
 		modifier = modifier
 			.fillMaxWidth()
 			.height(62.dp),
-		shape = dockShape,
+		shape = IosNavDockShape,
 		color = MaterialTheme.colorScheme.meloGlassSurface,
 		border = if (isLiquid) {
 			iosLiquidChromeBorder(isDark)
@@ -1014,24 +1075,63 @@ private fun MeloIosNavDock(
 			modifier = Modifier
 				.fillMaxSize()
 				.iosLiquidSurfaceSheen()
-				.padding(horizontal = 6.dp, vertical = 5.dp),
+				.padding(horizontal = 6.dp, vertical = 5.dp)
+				.drawBehind {
+					if (!isLiquid || tabs.isEmpty()) return@drawBehind
+					val tabCount = tabs.size.toFloat()
+					val slotWidth = size.width / tabCount
+					val delta = abs(animatedIndex - selectedIndex.toFloat()).coerceAtMost(1f)
+					val stretch = 1f + delta * 0.14f
+					val pillWidth = (slotWidth * stretch).coerceAtMost(size.width)
+					val centerX = (animatedIndex + 0.5f) * slotWidth
+					val pillLeft = (centerX - pillWidth * 0.5f)
+						.coerceIn(0f, (size.width - pillWidth).coerceAtLeast(0f))
+					val radiusPx = 18.dp.toPx().coerceAtMost(size.height * 0.5f)
+					val cornerRadius = CornerRadius(radiusPx, radiusPx)
+					val pillTopLeft = Offset(pillLeft, 0f)
+					val pillSize = Size(pillWidth, size.height)
+
+					drawRoundRect(
+						color = if (isDark) IosNavPillDarkBase else IosNavPillLightBase,
+						topLeft = pillTopLeft,
+						size = pillSize,
+						cornerRadius = cornerRadius,
+					)
+					drawRoundRect(
+						brush = if (isDark) IosNavPillDarkGloss else IosNavPillLightGloss,
+						topLeft = pillTopLeft,
+						size = pillSize,
+						cornerRadius = cornerRadius,
+					)
+					val strokePx = 0.8.dp.toPx()
+					val halfStroke = strokePx * 0.5f
+					val innerRadiusPx = (radiusPx - halfStroke).coerceAtLeast(0f)
+					drawRoundRect(
+						brush = if (isDark) IosNavPillDarkStroke else IosNavPillLightStroke,
+						topLeft = Offset(pillLeft + halfStroke, halfStroke),
+						size = Size(
+							width = (pillWidth - strokePx).coerceAtLeast(0f),
+							height = (size.height - strokePx).coerceAtLeast(0f),
+						),
+						cornerRadius = CornerRadius(innerRadiusPx, innerRadiusPx),
+						style = Stroke(width = strokePx),
+					)
+				},
 			horizontalArrangement = Arrangement.SpaceEvenly,
 			verticalAlignment = Alignment.CenterVertically,
 		) {
-			IosRootTab.entries.forEach { tab ->
+			tabs.forEach { tab ->
 				val selected = tab == currentTab
 				val interactionSource = remember { MutableInteractionSource() }
-				val pillTarget = when {
-					selected && isLiquid && isDark -> MaterialTheme.colorScheme.primary.copy(alpha = 0.20f)
-					selected && isLiquid -> Color.White.copy(alpha = 0.78f)
-					selected -> MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
-					else -> Color.Transparent
+				val tabBg = if (isLiquid) {
+					Color.Transparent
+				} else {
+					animateColorAsState(
+						targetValue = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f) else Color.Transparent,
+						animationSpec = tween(150),
+						label = "IosDockTabBg_${tab.name}",
+					).value
 				}
-				val pillBg by animateColorAsState(
-					targetValue = pillTarget,
-					animationSpec = tween(150),
-					label = "IosDockTabBg_${tab.name}",
-				)
 				val fg by animateColorAsState(
 					targetValue = if (selected) {
 						MaterialTheme.colorScheme.primary
@@ -1046,23 +1146,9 @@ private fun MeloIosNavDock(
 					modifier = Modifier
 						.weight(1f)
 						.fillMaxHeight()
-						.clip(RoundedCornerShape(18.dp))
-						.background(pillBg)
-						.then(
-							if (selected && isLiquid) {
-								Modifier.border(
-									width = 0.75.dp,
-									color = if (isDark) {
-										Color.White.copy(alpha = 0.24f)
-									} else {
-										Color.White.copy(alpha = 0.96f)
-									},
-									shape = RoundedCornerShape(18.dp),
-								)
-							} else {
-								Modifier
-							},
-						)
+						.iosLiquidPress(interactionSource, pressedScale = 1.035f)
+						.clip(IosNavDockTabShape)
+						.then(if (!isLiquid) Modifier.background(tabBg) else Modifier)
 						.clickable(
 							interactionSource = interactionSource,
 							indication = null,
@@ -1206,7 +1292,12 @@ private fun NowPlayingFullScreenSheet(
 					horizontalArrangement = Arrangement.SpaceBetween,
 					verticalAlignment = Alignment.CenterVertically,
 				) {
-					IconButton(onClick = onDismiss, modifier = circleChromeModifier) {
+					val dismissInteraction = remember { MutableInteractionSource() }
+					IconButton(
+						onClick = onDismiss,
+						interactionSource = dismissInteraction,
+						modifier = circleChromeModifier.iosLiquidPress(dismissInteraction, pressedScale = 1.06f),
+					) {
 						Icon(
 							Icons.Rounded.KeyboardArrowDown,
 							contentDescription = "收起播放页",
@@ -1228,11 +1319,17 @@ private fun NowPlayingFullScreenSheet(
 						) {
 							listOf(false to "封面", true to "歌词").forEach { (isLyrics, label) ->
 								val selected = showLyricsMode == isLyrics
+								val modeInteraction = remember { MutableInteractionSource() }
 								Box(
 									modifier = Modifier
+										.iosLiquidPress(modeInteraction, pressedScale = 1.04f)
 										.clip(CircleShape)
 										.background(if (selected) MaterialTheme.colorScheme.primary else Color.Transparent)
-										.clickable { showLyricsMode = isLyrics }
+										.clickable(
+											interactionSource = modeInteraction,
+											indication = LocalIndication.current,
+											onClick = { showLyricsMode = isLyrics },
+										)
 										.padding(horizontal = 14.dp, vertical = 5.dp),
 								) {
 									Text(
@@ -1541,20 +1638,33 @@ private fun NowPlayingFullScreenSheet(
 						horizontalArrangement = Arrangement.SpaceEvenly,
 						verticalAlignment = Alignment.CenterVertically,
 					) {
-						IconButton(onClick = { audioPlayer.toggleShuffle() }) {
+						val shuffleInteraction = remember { MutableInteractionSource() }
+						IconButton(
+							onClick = { audioPlayer.toggleShuffle() },
+							interactionSource = shuffleInteraction,
+							modifier = Modifier.iosLiquidPress(shuffleInteraction, pressedScale = 1.06f),
+						) {
 							Icon(
 								Icons.Rounded.Shuffle,
 								contentDescription = "随机播放",
 								tint = if (playerState.shuffleEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
 							)
 						}
-						IconButton(onClick = { audioPlayer.previous() }, modifier = Modifier.size(48.dp)) {
+						val prevInteraction = remember { MutableInteractionSource() }
+						IconButton(
+							onClick = { audioPlayer.previous() },
+							interactionSource = prevInteraction,
+							modifier = Modifier.size(48.dp).iosLiquidPress(prevInteraction, pressedScale = 1.06f),
+						) {
 							Icon(Icons.Rounded.SkipPrevious, contentDescription = "上一首", tint = MaterialTheme.colorScheme.onBackground, modifier = Modifier.size(34.dp))
 						}
+						val playInteraction = remember { MutableInteractionSource() }
 						FilledIconButton(
 							onClick = { audioPlayer.togglePlayPause() },
+							interactionSource = playInteraction,
 							modifier = Modifier
 								.size(66.dp)
+								.iosLiquidPress(playInteraction, pressedScale = 1.055f)
 								.then(
 									if (isLiquid) {
 										Modifier.border(0.9.dp, iosLiquidBorderBrush(isDark), CircleShape)
@@ -1578,10 +1688,20 @@ private fun NowPlayingFullScreenSheet(
 								)
 							}
 						}
-						IconButton(onClick = { audioPlayer.next() }, modifier = Modifier.size(48.dp)) {
+						val nextInteraction = remember { MutableInteractionSource() }
+						IconButton(
+							onClick = { audioPlayer.next() },
+							interactionSource = nextInteraction,
+							modifier = Modifier.size(48.dp).iosLiquidPress(nextInteraction, pressedScale = 1.06f),
+						) {
 							Icon(Icons.Rounded.SkipNext, contentDescription = "下一首", tint = MaterialTheme.colorScheme.onBackground, modifier = Modifier.size(34.dp))
 						}
-						IconButton(onClick = { audioPlayer.cycleRepeatMode() }) {
+						val repeatInteraction = remember { MutableInteractionSource() }
+						IconButton(
+							onClick = { audioPlayer.cycleRepeatMode() },
+							interactionSource = repeatInteraction,
+							modifier = Modifier.iosLiquidPress(repeatInteraction, pressedScale = 1.06f),
+						) {
 							val repeatIcon = if (playerState.repeatMode == IosRepeatMode.ONE) {
 								Icons.Rounded.RepeatOne
 							} else {
@@ -1615,9 +1735,11 @@ private fun NowPlayingFullScreenSheet(
 						horizontalArrangement = Arrangement.SpaceEvenly,
 						verticalAlignment = Alignment.CenterVertically,
 					) {
+						val speedInteraction = remember { MutableInteractionSource() }
 						TextButton(
 							onClick = { showSpeedSheet = true },
-							modifier = auxPillModifier,
+							interactionSource = speedInteraction,
+							modifier = Modifier.iosLiquidPress(speedInteraction, pressedScale = 1.04f).then(auxPillModifier),
 							contentPadding = auxPadding,
 						) {
 							val speedActive = abs(playerState.playbackSpeed - 1.0f) > 0.005f
@@ -1630,9 +1752,11 @@ private fun NowPlayingFullScreenSheet(
 							Spacer(Modifier.width(4.dp))
 							Text("${playerState.playbackSpeed}x", color = speedTint, style = MaterialTheme.typography.labelLarge.tabularNums())
 						}
+						val sleepInteraction = remember { MutableInteractionSource() }
 						TextButton(
 							onClick = { showSleepSheet = true },
-							modifier = auxPillModifier,
+							interactionSource = sleepInteraction,
+							modifier = Modifier.iosLiquidPress(sleepInteraction, pressedScale = 1.04f).then(auxPillModifier),
 							contentPadding = auxPadding,
 						) {
 							val timerActive = playerState.sleepTimer.active
@@ -1654,9 +1778,11 @@ private fun NowPlayingFullScreenSheet(
 								style = MaterialTheme.typography.labelLarge.tabularNums(),
 							)
 						}
+						val queueInteraction = remember { MutableInteractionSource() }
 						TextButton(
 							onClick = { showQueueSheet = true },
-							modifier = auxPillModifier,
+							interactionSource = queueInteraction,
+							modifier = Modifier.iosLiquidPress(queueInteraction, pressedScale = 1.04f).then(auxPillModifier),
 							contentPadding = auxPadding,
 						) {
 							Icon(Icons.Rounded.QueueMusic, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))

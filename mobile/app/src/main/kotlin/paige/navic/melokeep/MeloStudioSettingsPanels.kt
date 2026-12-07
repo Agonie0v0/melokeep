@@ -23,6 +23,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -174,7 +175,9 @@ import paige.navic.ui.theme.MeloStudioPresets
 import paige.navic.ui.theme.meloCardSurface
 import paige.navic.ui.theme.meloLiquidBorderBrush
 import paige.navic.ui.theme.meloLiquidCardBorder
+import paige.navic.ui.theme.meloLiquidPress
 import paige.navic.ui.theme.meloLiquidSheenBrush
+import paige.navic.ui.theme.meloLiquidWithinSurface
 import paige.navic.ui.theme.meloScreenCanvasColor
 import paige.navic.ui.theme.meloSubtleBorder
 import paige.navic.ui.theme.tabularNums
@@ -3383,6 +3386,9 @@ internal fun CompactSettingsSlider(
 	)
 }
 
+private val ThemeSwatchDefaultCardShape = RoundedCornerShape(14.dp)
+private val ThemeSwatchLiquidCardShape = RoundedCornerShape(18.dp)
+
 @Composable
 private fun CompactSegmentedPillGroup(
 	labels: List<String>,
@@ -3392,16 +3398,15 @@ private fun CompactSegmentedPillGroup(
 	textStyle: TextStyle = MaterialTheme.typography.labelSmall
 ) {
 	val isLiquidGlass = LocalMeloLiquidGlass.current
-	val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
 	Surface(
 		shape = RoundedCornerShape(10.dp),
 		color = if (isLiquidGlass) {
-			MaterialTheme.colorScheme.meloCardSurface
+			MaterialTheme.colorScheme.meloLiquidWithinSurface
 		} else {
 			MaterialTheme.colorScheme.surfaceContainerHigh
 		},
 		border = if (isLiquidGlass) {
-			BorderStroke(0.7.dp, MaterialTheme.colorScheme.meloSubtleBorder)
+			BorderStroke(0.6.dp, MaterialTheme.colorScheme.meloSubtleBorder)
 		} else {
 			null
 		},
@@ -3415,15 +3420,20 @@ private fun CompactSegmentedPillGroup(
 		) {
 			labels.forEachIndexed { index, itemLabel ->
 				val selected = index == selectedIndex
+				val segInteractionSource = remember(index) { MutableInteractionSource() }
 				Box(
 					modifier = Modifier
 						.weight(1f)
+						.meloLiquidPress(segInteractionSource, pressedScale = 1.03f)
 						.height(30.dp)
 						.clip(RoundedCornerShape(8.dp))
 						.background(
 							if (selected) MaterialTheme.colorScheme.primary else Color.Transparent
 						)
-						.clickable { onSelect(index) }
+						.clickable(
+							interactionSource = segInteractionSource,
+							indication = null
+						) { onSelect(index) }
 						.padding(horizontal = 4.dp),
 					contentAlignment = Alignment.Center
 				) {
@@ -3504,24 +3514,25 @@ private fun CompactStepButton(
 	highlighted: Boolean = false,
 	enabled: Boolean = true
 ) {
+	val isLiquidGlass = LocalMeloLiquidGlass.current
 	val shape = RoundedCornerShape(7.dp)
 	Box(
 		modifier = modifier
 			.height(26.dp)
 			.clip(shape)
 			.background(
-				if (highlighted) {
-					MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
-				} else {
-					MaterialTheme.colorScheme.surfaceContainerHigh
+				when {
+					highlighted -> MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+					isLiquidGlass -> MaterialTheme.colorScheme.meloLiquidWithinSurface
+					else -> MaterialTheme.colorScheme.surfaceContainerHigh
 				}
 			)
 			.border(
 				width = MeloHairlineWidth,
-				color = if (highlighted) {
-					MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
-				} else {
-					MaterialTheme.colorScheme.outline.copy(alpha = 0.30f)
+				color = when {
+					highlighted -> MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+					isLiquidGlass -> MaterialTheme.colorScheme.meloSubtleBorder
+					else -> MaterialTheme.colorScheme.outline.copy(alpha = 0.30f)
 				},
 				shape = shape
 			)
@@ -4128,9 +4139,11 @@ private fun ThemePresetSwatchCard(
 		}
 	}
 
+	val cardInteractionSource = remember(descriptor.id) { MutableInteractionSource() }
 	Surface(
 		onClick = onClick,
-		shape = RoundedCornerShape(14.dp),
+		interactionSource = cardInteractionSource,
+		shape = if (isLiquidGlassTheme) ThemeSwatchLiquidCardShape else ThemeSwatchDefaultCardShape,
 		color = MaterialTheme.colorScheme.meloCardSurface,
 		border = when {
 			selected -> BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
@@ -4140,7 +4153,7 @@ private fun ThemePresetSwatchCard(
 				color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
 			)
 		},
-		modifier = modifier
+		modifier = modifier.meloLiquidPress(cardInteractionSource, pressedScale = 1.022f)
 	) {
 		Column(
 			modifier = Modifier

@@ -8,8 +8,8 @@
 
 package io.github.agonie0v0.melokeep.ios
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -88,16 +88,17 @@ internal fun IosGroupedCard(
 	modifier: Modifier = Modifier,
 	content: @Composable ColumnScope.() -> Unit,
 ) {
+	val cardShape = if (LocalIosLiquidGlass.current) IosLiquidCardShape else IosGroupedCardShape
 	Surface(
 		modifier = modifier.fillMaxWidth(),
-		shape = IosGroupedCardShape,
+		shape = cardShape,
 		color = MaterialTheme.colorScheme.meloCardSurface,
 		border = iosSurfaceBorder(),
 	) {
 		Column(
 			modifier = Modifier
 				.fillMaxWidth()
-				.clip(IosGroupedCardShape)
+				.clip(cardShape)
 				.iosLiquidSurfaceSheen(),
 			content = content,
 		)
@@ -156,14 +157,22 @@ internal fun IosQuietEmptyState(
 			modifier = Modifier.widthIn(max = 320.dp),
 		)
 		if (!actionLabel.isNullOrBlank() && onAction != null) {
+			val isLiquid = LocalIosLiquidGlass.current
+			val actionInteractionSource = remember { MutableInteractionSource() }
 			Spacer(modifier = Modifier.height(2.dp))
 			Surface(
 				onClick = onAction,
+				interactionSource = actionInteractionSource,
 				shape = CircleShape,
-				color = MaterialTheme.colorScheme.meloCardSurface,
+				color = if (isLiquid) {
+					MaterialTheme.colorScheme.iosLiquidWithinSurface
+				} else {
+					MaterialTheme.colorScheme.meloCardSurface
+				},
 				border = iosSurfaceBorder(
 					fallbackColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f),
 				),
+				modifier = Modifier.iosLiquidPress(actionInteractionSource, pressedScale = 1.032f),
 			) {
 				Text(
 					text = actionLabel,
@@ -225,12 +234,16 @@ internal fun IosCleanTopBar(
 				horizontalArrangement = Arrangement.spacedBy(12.dp),
 			) {
 				if (onBack != null) {
+					val backInteractionSource = remember { MutableInteractionSource() }
 					Surface(
 						onClick = onBack,
+						interactionSource = backInteractionSource,
 						shape = CircleShape,
 						color = MaterialTheme.colorScheme.meloCardSurface,
 						border = iosSurfaceBorder(),
-						modifier = Modifier.size(36.dp),
+						modifier = Modifier
+							.size(36.dp)
+							.iosLiquidPress(backInteractionSource, pressedScale = 1.06f),
 					) {
 						Box(
 							modifier = Modifier
