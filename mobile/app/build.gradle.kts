@@ -244,6 +244,8 @@ dependencies {
 	implementation(libs.androidx.sqlite.bundled)
 	implementation(libs.androidx.room3.runtime)
 	implementation(libs.androidx.navigation3.ui)
+	implementation(libs.androidx.navigationevent)
+	implementation(libs.androidx.navigationevent.compose)
 	implementation(libs.androidx.media3.exoplayer)
 	implementation(libs.androidx.media3.session)
 	implementation(libs.androidx.media3.datasource.okhttp)
