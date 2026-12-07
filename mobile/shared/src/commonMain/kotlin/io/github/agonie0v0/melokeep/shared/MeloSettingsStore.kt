@@ -8,6 +8,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlin.math.round
 import kotlin.time.Clock
 
 class MeloSecretStorageException(
@@ -66,6 +67,9 @@ class MeloSettingsStore(
 
 	private val _studioThemePreset = MutableStateFlow(readStudioThemePreset())
 	val studioThemePreset: StateFlow<String> = _studioThemePreset.asStateFlow()
+
+	private val _liquidGlassOpacity = MutableStateFlow(readLiquidGlassOpacity())
+	val liquidGlassOpacity: StateFlow<Float> = _liquidGlassOpacity.asStateFlow()
 
 	private val _onboardingDismissed = MutableStateFlow(readOnboardingDismissed())
 	val onboardingDismissed: StateFlow<Boolean> = _onboardingDismissed.asStateFlow()
@@ -339,6 +343,15 @@ class MeloSettingsStore(
 		val normalized = preset.trim().takeIf { it in SUPPORTED_THEME_PRESETS } ?: DEFAULT_STUDIO_THEME_PRESET
 		settings.putString(KEY_STUDIO_THEME_PRESET, normalized)
 		_studioThemePreset.value = normalized
+	}
+
+	fun setLiquidGlassOpacity(value: Float) {
+		val sanitized = sanitizeLiquidGlassOpacity(value)
+		if (_liquidGlassOpacity.value == sanitized && settings.hasKey(KEY_LIQUID_GLASS_OPACITY)) {
+			return
+		}
+		settings.putFloat(KEY_LIQUID_GLASS_OPACITY, sanitized)
+		_liquidGlassOpacity.value = sanitized
 	}
 
 	fun setOnboardingDismissed(dismissed: Boolean) {
@@ -767,6 +780,11 @@ class MeloSettingsStore(
 		return raw.trim().takeIf { it in SUPPORTED_THEME_PRESETS } ?: DEFAULT_STUDIO_THEME_PRESET
 	}
 
+	private fun readLiquidGlassOpacity(): Float {
+		val raw = settings.getFloat(KEY_LIQUID_GLASS_OPACITY, DEFAULT_LIQUID_GLASS_OPACITY)
+		return sanitizeLiquidGlassOpacity(raw)
+	}
+
 	private fun readOnboardingDismissed(): Boolean {
 		return settings.getBoolean(KEY_ONBOARDING_DISMISSED, false)
 	}
@@ -804,6 +822,10 @@ class MeloSettingsStore(
 		private const val KEY_SEARCH_HISTORY = "melokeep.search_history"
 		private const val KEY_LIBRARY_SEARCH_HISTORY = "melo_library_search_history"
 		private const val KEY_STUDIO_THEME_PRESET = "melo_studio_theme_preset"
+		const val DEFAULT_LIQUID_GLASS_OPACITY = 0.70f
+		const val MIN_LIQUID_GLASS_OPACITY = 0.35f
+		const val MAX_LIQUID_GLASS_OPACITY = 0.95f
+		const val KEY_LIQUID_GLASS_OPACITY = "melo_liquid_glass_opacity"
 		private const val KEY_ONBOARDING_DISMISSED = "melo_onboarding_dismissed"
 		private const val KEY_RESUME_MIN_DURATION_SEC = "melo_resume_min_duration_sec"
 		private const val DEFAULT_STUDIO_THEME_PRESET = "obsidian"
@@ -820,6 +842,12 @@ class MeloSettingsStore(
 			"liquid-glass",
 			"dynamic",
 		)
+
+		fun sanitizeLiquidGlassOpacity(value: Float): Float {
+			if (!value.isFinite()) return DEFAULT_LIQUID_GLASS_OPACITY
+			val clamped = value.coerceIn(MIN_LIQUID_GLASS_OPACITY, MAX_LIQUID_GLASS_OPACITY)
+			return round(clamped * 100f) / 100f
+		}
 
 		fun normalizeBaseUrl(raw: String): String {
 			var cleaned = buildString(raw.length) {

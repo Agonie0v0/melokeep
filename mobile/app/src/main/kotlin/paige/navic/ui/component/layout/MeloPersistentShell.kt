@@ -122,6 +122,7 @@ import paige.navic.ui.icons.outlined.Download
 import paige.navic.ui.icons.outlined.LibraryMusic
 import paige.navic.ui.navigation.Screen
 import paige.navic.ui.theme.LocalMeloLiquidGlass
+import paige.navic.ui.theme.LocalMeloLiquidOpacity
 import paige.navic.ui.theme.MeloLiquidTabSpring
 import paige.navic.ui.theme.meloCardSurface
 import paige.navic.ui.theme.meloGlassSurface
@@ -316,19 +317,25 @@ fun MeloPersistentBottomOverlay(
 		label = "MeloBottomOverlayVisibility"
 	) {
 		val isLiquidGlass = LocalMeloLiquidGlass.current
-		val bottomOverlayScrim = if (isLiquidGlass) {
-			Brush.verticalGradient(
-				0.0f to Color.Transparent,
-				0.55f to MaterialTheme.colorScheme.background.copy(alpha = 0.20f),
-				1.0f to MaterialTheme.colorScheme.background.copy(alpha = 0.45f)
-			)
-		} else {
-			Brush.verticalGradient(
-				0.0f to Color.Transparent,
-				0.25f to MaterialTheme.colorScheme.background.copy(alpha = 0.96f),
-				0.50f to MaterialTheme.colorScheme.background,
-				1.0f to MaterialTheme.colorScheme.background
-			)
+		val liquidOpacity = LocalMeloLiquidOpacity.current
+		val bottomBg = MaterialTheme.colorScheme.background
+		val bottomOverlayScrim = remember(isLiquidGlass, liquidOpacity, bottomBg) {
+			if (isLiquidGlass) {
+				val midAlpha = ((liquidOpacity - 0.35f) * 0.45f + 0.10f).coerceIn(0.08f, 0.42f)
+				val endAlpha = (liquidOpacity * 0.65f).coerceIn(0.20f, 0.68f)
+				Brush.verticalGradient(
+					0.0f to Color.Transparent,
+					0.55f to bottomBg.copy(alpha = midAlpha),
+					1.0f to bottomBg.copy(alpha = endAlpha)
+				)
+			} else {
+				Brush.verticalGradient(
+					0.0f to Color.Transparent,
+					0.25f to bottomBg.copy(alpha = 0.96f),
+					0.50f to bottomBg,
+					1.0f to bottomBg
+				)
+			}
 		}
 		Box(
 			modifier = Modifier
@@ -550,6 +557,7 @@ fun MeloPlayerDeck(
 			Box(
 				modifier = Modifier
 					.fillMaxWidth()
+					.clip(shape)
 					.then(
 						if (isLiquidGlass) {
 							Modifier.background(meloLiquidSheenBrush(isDark))
@@ -834,6 +842,7 @@ fun MeloNavDock(
 	val totalStudioBadge = activeTaskCount + phoneDownloadingCount
 	val haptics = LocalHapticFeedback.current
 	val isLiquidGlass = LocalMeloLiquidGlass.current
+	val liquidOpacity = LocalMeloLiquidOpacity.current
 	val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
 	val selectedIndex = MeloRootTab.entries.indexOf(activeTab).coerceAtLeast(0)
 	val tabCount = MeloRootTab.entries.size
@@ -844,19 +853,19 @@ fun MeloNavDock(
 	)
 	val density = LocalDensity.current
 	val accentColor = MaterialTheme.colorScheme.primary
-	val capsuleFillBrush = remember(isDark, accentColor) {
+	val capsuleFillBrush = remember(isDark, accentColor, liquidOpacity) {
 		if (isDark) {
 			Brush.verticalGradient(
 				listOf(
-					accentColor.copy(alpha = 0.28f),
-					Color(0xFF152946).copy(alpha = 0.78f)
+					accentColor.copy(alpha = (liquidOpacity * 0.40f).coerceIn(0.18f, 0.44f)),
+					Color(0xFF152946).copy(alpha = (liquidOpacity + 0.08f).coerceIn(0.45f, 0.94f))
 				)
 			)
 		} else {
 			Brush.verticalGradient(
 				listOf(
-					Color.White.copy(alpha = 0.90f),
-					Color(0xFFF3F9FF).copy(alpha = 0.74f)
+					Color.White.copy(alpha = (liquidOpacity + 0.20f).coerceIn(0.58f, 0.96f)),
+					Color(0xFFF3F9FF).copy(alpha = (liquidOpacity + 0.04f).coerceIn(0.42f, 0.92f))
 				)
 			)
 		}
@@ -880,6 +889,7 @@ fun MeloNavDock(
 		Row(
 			modifier = Modifier
 				.fillMaxWidth()
+				.clip(MeloNavDockShape)
 				.then(
 					if (isLiquidGlass) {
 						Modifier.background(meloLiquidSheenBrush(isDark))

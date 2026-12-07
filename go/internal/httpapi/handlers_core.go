@@ -1173,6 +1173,18 @@ func sanitizeUIPreferencesPatch(dst *model.UIPreferencesDTO, req model.UIPrefere
 		case "modern", "compact":
 			dst.Appearance.Density = req.Appearance.Density
 		}
+		if req.Appearance.GlassOpacity != nil {
+			v := *req.Appearance.GlassOpacity
+			if !math.IsNaN(v) && !math.IsInf(v, 0) {
+				if v < 0.35 {
+					v = 0.35
+				} else if v > 0.95 {
+					v = 0.95
+				}
+				v = math.Round(v*100) / 100
+				dst.Appearance.GlassOpacity = &v
+			}
+		}
 	}
 
 	if req.NavigationOrder != nil {

@@ -23,6 +23,7 @@ const INTERACTIVE_SELECTOR = [
   ".daily-filter-btn",
   ".theme-toggle-pill",
   ".theme-picker-more",
+  ".theme-glass-preset-btn",
 ].join(", ");
 
 const WIDE_CARD_SELECTOR =

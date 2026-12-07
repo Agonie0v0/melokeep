@@ -1789,6 +1789,9 @@ try {
     stage.width >= container.width - 80,
     "player should use the available width",
   );
+  await expect(page.locator(".album-queue")).toHaveCount(0);
+  await page.getByRole("button", { name: "展开待播栏", exact: true }).click();
+  await expect(page.locator(".album-queue")).toBeVisible();
   const album = await page.locator(".album-column").boundingBox();
   const lyrics = await page.locator(".lyrics-column").boundingBox();
   const queue = await page.locator(".album-queue").boundingBox();
@@ -3895,6 +3898,8 @@ try {
     .getByRole("button", { name: "播放 测试曲目", exact: true })
     .click();
   await page.getByRole("button", { name: "正在播放", exact: true }).click();
+  await expect(page.locator(".album-queue")).toHaveCount(0);
+  await page.getByRole("button", { name: "展开待播栏", exact: true }).click();
   const queuePanel = page.locator(".album-queue");
   await queuePanel
     .getByRole("button", { name: "批量管理", exact: true })

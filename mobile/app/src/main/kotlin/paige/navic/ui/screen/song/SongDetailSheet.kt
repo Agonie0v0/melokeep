@@ -110,7 +110,9 @@ import paige.navic.ui.theme.meloGoldBorder
 import paige.navic.ui.theme.meloGoldContainer
 import paige.navic.ui.theme.meloGoldText
 import paige.navic.ui.theme.meloLiquidBorderBrush
+import paige.navic.ui.theme.meloLiquidCardBorder
 import paige.navic.ui.theme.meloLiquidSheenBrush
+import paige.navic.ui.theme.meloLiquidWithinSurface
 import paige.navic.ui.theme.meloScreenCanvasColor
 import paige.navic.ui.theme.meloSubtleBorder
 import paige.navic.ui.theme.positive
@@ -546,15 +548,7 @@ private fun SongOverviewStudioCard(
 	val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
 	val overviewShape = RoundedCornerShape(22.dp)
 	Surface(
-		modifier = Modifier
-			.fillMaxWidth()
-			.then(
-				if (isLiquidGlass) {
-					Modifier.background(meloLiquidSheenBrush(isDarkTheme), overviewShape)
-				} else {
-					Modifier
-				}
-			),
+		modifier = Modifier.fillMaxWidth(),
 		shape = overviewShape,
 		color = if (isLiquidGlass) {
 			MaterialTheme.colorScheme.meloCardSurface
@@ -562,13 +556,23 @@ private fun SongOverviewStudioCard(
 			MaterialTheme.colorScheme.surfaceContainerHigh
 		},
 		border = if (isLiquidGlass) {
-			BorderStroke(1.dp, meloLiquidBorderBrush(isDarkTheme))
+			meloLiquidCardBorder(isDarkTheme)
 		} else {
 			BorderStroke(1.dp, MaterialTheme.colorScheme.meloSubtleBorder)
 		}
 	) {
 		Column(
-			modifier = Modifier.padding(14.dp),
+			modifier = Modifier
+				.fillMaxWidth()
+				.clip(overviewShape)
+				.then(
+					if (isLiquidGlass) {
+						Modifier.background(meloLiquidSheenBrush(isDarkTheme))
+					} else {
+						Modifier
+					}
+				)
+				.padding(14.dp),
 			verticalArrangement = Arrangement.spacedBy(12.dp)
 		) {
 			Row(
@@ -793,24 +797,27 @@ private fun SongDetailGroupSection(
 		val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
 		val groupShape = RoundedCornerShape(18.dp)
 		Surface(
-			modifier = Modifier
-				.fillMaxWidth()
-				.then(
-					if (isLiquidGlass) {
-						Modifier.background(meloLiquidSheenBrush(isDarkTheme), groupShape)
-					} else {
-						Modifier
-					}
-				),
+			modifier = Modifier.fillMaxWidth(),
 			shape = groupShape,
 			color = MaterialTheme.colorScheme.meloCardSurface,
 			border = if (isLiquidGlass) {
-				BorderStroke(1.dp, meloLiquidBorderBrush(isDarkTheme))
+				meloLiquidCardBorder(isDarkTheme)
 			} else {
 				BorderStroke(1.dp, MaterialTheme.colorScheme.meloSubtleBorder)
 			}
 		) {
-			Column(modifier = Modifier.fillMaxWidth()) {
+			Column(
+				modifier = Modifier
+					.fillMaxWidth()
+					.clip(groupShape)
+					.then(
+						if (isLiquidGlass) {
+							Modifier.background(meloLiquidSheenBrush(isDarkTheme))
+						} else {
+							Modifier
+						}
+					)
+			) {
 				rows.forEachIndexed { index, row ->
 					val cleanValue = row.rawValue
 					val displayValue = cleanValue ?: "暂无"
@@ -830,7 +837,13 @@ private fun SongDetailGroupSection(
 							modifier = Modifier
 								.size(32.dp)
 								.clip(RoundedCornerShape(9.dp))
-								.background(MaterialTheme.colorScheme.surfaceContainerHigh),
+								.background(
+									if (isLiquidGlass) {
+										MaterialTheme.colorScheme.meloLiquidWithinSurface
+									} else {
+										MaterialTheme.colorScheme.surfaceContainerHigh
+									}
+								),
 							contentAlignment = Alignment.Center
 						) {
 							Icon(

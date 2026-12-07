@@ -7,6 +7,7 @@
 package paige.navic.ui.screen.nowPlaying
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -14,6 +15,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -21,6 +23,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -43,24 +46,32 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.layout.layout
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -119,14 +130,17 @@ import paige.navic.ui.screen.lyrics.viewmodel.LyricsScreenViewModel
 import paige.navic.ui.screen.nowPlaying.component.controls.NowPlayingArtworkPager
 import paige.navic.ui.screen.nowPlaying.component.rows.NowPlayingControlsRow
 import paige.navic.ui.screen.nowPlaying.viewmodel.NowPlayingViewModel
-import androidx.compose.ui.graphics.luminance
 import paige.navic.ui.theme.LocalMeloLiquidGlass
+import paige.navic.ui.theme.LocalMeloLiquidOpacity
 import paige.navic.ui.theme.MeloLiquidBackdrop
+import paige.navic.ui.theme.MeloLiquidTabSpring
 import paige.navic.ui.theme.meloGlassSurface
 import paige.navic.ui.theme.meloGoldBorder
 import paige.navic.ui.theme.meloGoldContainer
 import paige.navic.ui.theme.meloGoldText
 import paige.navic.ui.theme.meloLiquidBorderBrush
+import paige.navic.ui.theme.meloLiquidChromeBorder
+import paige.navic.ui.theme.meloLiquidPress
 import paige.navic.ui.theme.meloLiquidSheenBrush
 import paige.navic.ui.theme.meloScreenCanvasColor
 import paige.navic.ui.theme.meloSubtleBorder
@@ -163,7 +177,8 @@ fun NowPlayingScreen() {
 	val isPlayerCurrent = currentScreen is Screen.NowPlaying ||
 		currentScreen is Screen.Queue ||
 		currentScreen is Screen.PlaybackSpeed ||
-		currentScreen is Screen.SongDetailSheet
+		currentScreen is Screen.SongDetailSheet ||
+		currentScreen is Screen.Lyrics
 
 	val playerSlice by remember(player) {
 		player.uiState
@@ -197,12 +212,13 @@ fun NowPlayingScreen() {
 	val viewModel = koinViewModel<NowPlayingViewModel> { parametersOf(player) }
 	val songIsStarred by viewModel.songIsStarred.collectAsStateWithLifecycle()
 	val songRating by viewModel.songRating.collectAsStateWithLifecycle()
+	val lyricsViewModel = koinViewModel<LyricsScreenViewModel>(
+		key = song?.id,
+		parameters = { parametersOf(song?.id) },
+		viewModelStoreOwner = koinInject<PersistentViewModelStoreOwner>()
+	)
 
 	var stageMode by rememberSaveable { mutableStateOf(NowPlayingStageMode.COVER) }
-	var lyricsMounted by rememberSaveable { mutableStateOf(false) }
-	if (stageMode == NowPlayingStageMode.LYRICS && !lyricsMounted) {
-		lyricsMounted = true
-	}
 	var lyricsStyleSheetOpen by rememberSaveable { mutableStateOf(false) }
 	val lyricsOffsetMs = preferenceManager.playerLyricsOffsetMs
 
@@ -218,11 +234,7 @@ fun NowPlayingScreen() {
 		}
 	}
 
-	val toolbarPosition = if (stageMode == NowPlayingStageMode.LYRICS) {
-		ToolbarPosition.Top
-	} else {
-		preferenceManager.nowPlayingToolbarPosition
-	}
+	val toolbarPosition = preferenceManager.nowPlayingToolbarPosition
 
 	SheetScaffold(
 		toolbarPosition = toolbarPosition,
@@ -250,7 +262,6 @@ fun NowPlayingScreen() {
 		}
 	) { contentPadding ->
 		val isLiquidGlass = LocalMeloLiquidGlass.current
-		val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
 		Box(
 			Modifier
 				.fillMaxSize()
@@ -267,41 +278,45 @@ fun NowPlayingScreen() {
 			if (!isPlayerCurrent) return@Box
 
 			val showLyrics = stageMode == NowPlayingStageMode.LYRICS
-			val showLyricsState = rememberUpdatedState(showLyrics)
-			val lyricsAlphaState = animateFloatAsState(
+			val stageProgressState = animateFloatAsState(
 				targetValue = if (showLyrics) 1f else 0f,
-				animationSpec = tween(durationMillis = 140),
-				label = "NowPlayingStageAlpha"
+				animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
+				label = "NowPlayingStageTransition"
 			)
-			val coverPlaced = remember {
-				derivedStateOf { !showLyricsState.value || lyricsAlphaState.value < 0.999f }
-			}
-			val lyricsPlaced = remember {
-				derivedStateOf { showLyricsState.value || lyricsAlphaState.value > 0.001f }
-			}
 
 			Box(modifier = Modifier.fillMaxSize()) {
 				Box(
 					modifier = Modifier
 						.fillMaxSize()
 						.zIndex(if (!showLyrics) 1f else 0f)
-						.layout { measurable, constraints ->
-							if (!coverPlaced.value) {
-								layout(0, 0) {}
+						.then(
+							if (showLyrics) {
+								Modifier
+									.clearAndSetSemantics { }
+									.pointerInput(Unit) {
+										awaitPointerEventScope {
+											while (true) {
+												val event = awaitPointerEvent(PointerEventPass.Initial)
+												event.changes.forEach { it.consume() }
+											}
+										}
+									}
 							} else {
-								val placeable = measurable.measure(constraints)
-								layout(placeable.width, placeable.height) {
-									placeable.place(0, 0)
-								}
+								Modifier
 							}
-						}
+						)
 						.graphicsLayer {
-							alpha = 1f - lyricsAlphaState.value
+							val t = stageProgressState.value
+							alpha = (1f - t * t).coerceIn(0f, 1f)
+							val scale = 1f - 0.035f * t
+							scaleX = scale
+							scaleY = scale
+							translationY = -18.dp.toPx() * t
 						}
 				) {
 					NowPlayingCoverStage(
 						contentPadding = contentPadding,
-						toolbarPosition = preferenceManager.nowPlayingToolbarPosition,
+						toolbarPosition = toolbarPosition,
 						song = song,
 						isPaused = playerSlice.isPaused,
 						playbackMimeType = playerSlice.playbackMimeType,
@@ -315,37 +330,48 @@ fun NowPlayingScreen() {
 					)
 				}
 
-				if (lyricsMounted) {
-					Box(
-						modifier = Modifier
-							.fillMaxSize()
-							.zIndex(if (showLyrics) 1f else 0f)
-							.layout { measurable, constraints ->
-								if (!lyricsPlaced.value) {
-									layout(0, 0) {}
-								} else {
-									val placeable = measurable.measure(constraints)
-									layout(placeable.width, placeable.height) {
-										placeable.place(0, 0)
+				Box(
+					modifier = Modifier
+						.fillMaxSize()
+						.zIndex(if (showLyrics) 1f else 0f)
+						.then(
+							if (!showLyrics) {
+								Modifier
+									.clearAndSetSemantics { }
+									.pointerInput(Unit) {
+										awaitPointerEventScope {
+											while (true) {
+												val event = awaitPointerEvent(PointerEventPass.Initial)
+												event.changes.forEach { it.consume() }
+											}
+										}
 									}
-								}
+							} else {
+								Modifier
 							}
-							.graphicsLayer {
-								alpha = lyricsAlphaState.value
-							}
-					) {
-						NowPlayingInlineLyricsStage(
-							player = player,
-							song = song,
-							isActive = showLyrics,
-							isPaused = playerSlice.isPaused,
-							lyricsOffsetMs = lyricsOffsetMs,
-							contentPadding = contentPadding,
-							onTogglePlay = player::togglePlay,
-							onPrevious = player::previous,
-							onNext = player::next
 						)
-					}
+						.graphicsLayer {
+							val t = stageProgressState.value
+							val inv = 1f - t
+							alpha = (1f - inv * inv).coerceIn(0f, 1f)
+							val scale = 0.965f + 0.035f * t
+							scaleX = scale
+							scaleY = scale
+							translationY = 22.dp.toPx() * inv
+						}
+				) {
+					NowPlayingInlineLyricsStage(
+						viewModel = lyricsViewModel,
+						player = player,
+						song = song,
+						isActive = showLyrics,
+						isPaused = playerSlice.isPaused,
+						lyricsOffsetMs = lyricsOffsetMs,
+						contentPadding = contentPadding,
+						onTogglePlay = player::togglePlay,
+						onPrevious = player::previous,
+						onNext = player::next
+					)
 				}
 			}
 		}
@@ -397,23 +423,103 @@ private fun NowPlayingStageToolbar(
 			}
 		)
 
-		// 顶部轻量「封面 | 歌词」切换胶囊
-		Surface(
-			modifier = if (isLiquidGlass) {
-				Modifier.background(meloLiquidSheenBrush(isDarkTheme), CircleShape)
+		// 顶部轻量「封面 | 歌词」切换胶囊（Glisse 弹簧滑翔液态胶囊）
+		val liquidOpacity = LocalMeloLiquidOpacity.current
+		val selectedStageIndex = if (stageMode == NowPlayingStageMode.LYRICS) 1 else 0
+		val animatedStageIndex by animateFloatAsState(
+			targetValue = selectedStageIndex.toFloat(),
+			animationSpec = MeloLiquidTabSpring,
+			label = "NowPlayingStagePillGlide"
+		)
+		val density = LocalDensity.current
+		val accentColor = MaterialTheme.colorScheme.primary
+		val stageCapsuleFillBrush = remember(isDarkTheme, accentColor, liquidOpacity) {
+			if (isDarkTheme) {
+				Brush.verticalGradient(
+					listOf(
+						accentColor.copy(alpha = (liquidOpacity * 0.42f).coerceIn(0.18f, 0.46f)),
+						Color(0xFF152946).copy(alpha = (liquidOpacity + 0.08f).coerceIn(0.45f, 0.94f))
+					)
+				)
 			} else {
-				Modifier
-			},
+				Brush.verticalGradient(
+					listOf(
+						Color.White.copy(alpha = (liquidOpacity + 0.22f).coerceIn(0.60f, 0.96f)),
+						Color(0xFFF3F9FF).copy(alpha = (liquidOpacity + 0.05f).coerceIn(0.42f, 0.92f))
+					)
+				)
+			}
+		}
+		val stageStrokePx = with(density) { 0.8.dp.toPx() }
+		val stageStroke = remember(stageStrokePx) { Stroke(width = stageStrokePx) }
+		val stageGapPx = with(density) { 2.dp.toPx() }
+
+		Surface(
 			shape = CircleShape,
 			color = MaterialTheme.colorScheme.meloGlassSurface,
 			border = if (isLiquidGlass) {
-				BorderStroke(1.dp, meloLiquidBorderBrush(isDarkTheme))
+				meloLiquidChromeBorder(isDarkTheme)
 			} else {
 				BorderStroke(0.8.dp, MaterialTheme.colorScheme.meloSubtleBorder)
-			}
+			},
+			modifier = Modifier.height(38.dp)
 		) {
 			Row(
-				modifier = Modifier.padding(3.dp),
+				modifier = Modifier
+					.fillMaxHeight()
+					.clip(CircleShape)
+					.then(
+						if (isLiquidGlass) {
+							Modifier.background(meloLiquidSheenBrush(isDarkTheme))
+						} else {
+							Modifier
+						}
+					)
+					.padding(3.dp)
+					.then(
+						if (isLiquidGlass) {
+							val sheenBrush = meloLiquidSheenBrush(isDarkTheme)
+							val borderBrush = meloLiquidBorderBrush(isDarkTheme)
+							Modifier.drawBehind {
+								if (size.width <= 0f || size.height <= 0f) return@drawBehind
+								val slotWidth = (size.width - stageGapPx) / 2f
+								val slotStep = slotWidth + stageGapPx
+								val stretch = 1f + abs(animatedStageIndex - selectedStageIndex).coerceAtMost(1f) * 0.14f
+								val capsuleWidth = (slotWidth * stretch).coerceAtMost(size.width)
+								val centerX = animatedStageIndex * slotStep + slotWidth * 0.5f
+								val maxLeft = (size.width - capsuleWidth).coerceAtLeast(0f)
+								val left = (centerX - capsuleWidth * 0.5f).coerceIn(0f, maxLeft)
+								val topLeft = Offset(left, 0f)
+								val capsuleSize = Size(capsuleWidth, size.height)
+								val corner = CornerRadius(size.height * 0.5f, size.height * 0.5f)
+								drawRoundRect(
+									brush = stageCapsuleFillBrush,
+									topLeft = topLeft,
+									size = capsuleSize,
+									cornerRadius = corner
+								)
+								drawRoundRect(
+									brush = sheenBrush,
+									topLeft = topLeft,
+									size = capsuleSize,
+									cornerRadius = corner
+								)
+								val strokeHalf = stageStrokePx * 0.5f
+								drawRoundRect(
+									brush = borderBrush,
+									topLeft = Offset(left + strokeHalf, strokeHalf),
+									size = Size(
+										(capsuleWidth - stageStrokePx).coerceAtLeast(0f),
+										(size.height - stageStrokePx).coerceAtLeast(0f)
+									),
+									cornerRadius = corner,
+									style = stageStroke
+								)
+							}
+						} else {
+							Modifier
+						}
+					),
 				horizontalArrangement = Arrangement.spacedBy(2.dp),
 				verticalAlignment = Alignment.CenterVertically
 			) {
@@ -422,24 +528,39 @@ private fun NowPlayingStageToolbar(
 					NowPlayingStageMode.LYRICS to "歌词"
 				).forEach { (tab, label) ->
 					val selected = stageMode == tab
+					val tabInteractionSource = remember(tab) { MutableInteractionSource() }
 					Box(
 						modifier = Modifier
+							.defaultMinSize(minWidth = 54.dp)
+							.fillMaxHeight()
+							.meloLiquidPress(tabInteractionSource, pressedScale = 1.04f)
 							.clip(CircleShape)
-							.background(
-								if (selected) MaterialTheme.colorScheme.primary else Color.Transparent
+							.then(
+								if (!isLiquidGlass && selected) {
+									Modifier.background(MaterialTheme.colorScheme.primary)
+								} else {
+									Modifier
+								}
 							)
-							.clickable { onSelectStage(tab) }
-							.padding(horizontal = 14.dp, vertical = 6.dp)
+							.clickable(
+								interactionSource = tabInteractionSource,
+								indication = null
+							) { onSelectStage(tab) }
+							.padding(horizontal = 14.dp),
+						contentAlignment = Alignment.Center
 					) {
 						Text(
 							text = label,
 							style = MaterialTheme.typography.labelMedium,
 							fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-							color = if (selected) {
-								MaterialTheme.colorScheme.onPrimary
-							} else {
-								MaterialTheme.colorScheme.onSurfaceVariant
-							}
+							color = when {
+								selected && isLiquidGlass -> MaterialTheme.colorScheme.primary
+								selected -> MaterialTheme.colorScheme.onPrimary
+								else -> MaterialTheme.colorScheme.onSurfaceVariant
+							},
+							maxLines = 1,
+							softWrap = false,
+							textAlign = TextAlign.Center
 						)
 					}
 				}
@@ -452,32 +573,37 @@ private fun NowPlayingStageToolbar(
 			verticalAlignment = Alignment.CenterVertically
 		) {
 			val speedActive = abs(playbackSpeed - 1.0f) > 0.005f
+			val speedInteractionSource = remember { MutableInteractionSource() }
 			Surface(
 				onClick = onOpenPlaybackSpeed,
-				modifier = if (isLiquidGlass && !speedActive) {
-					Modifier.background(meloLiquidSheenBrush(isDarkTheme), CircleShape)
-				} else {
-					Modifier
-				},
+				interactionSource = speedInteractionSource,
+				modifier = Modifier
+					.height(38.dp)
+					.meloLiquidPress(speedInteractionSource, pressedScale = 1.04f),
 				shape = CircleShape,
 				color = if (speedActive) {
 					MaterialTheme.colorScheme.meloGoldContainer
 				} else {
 					MaterialTheme.colorScheme.meloGlassSurface
 				},
-				border = BorderStroke(
-					if (isLiquidGlass && !speedActive) 1.dp else 0.8.dp,
-					if (speedActive) {
-						BorderStroke(0.8.dp, MaterialTheme.colorScheme.meloGoldBorder).brush
-					} else if (isLiquidGlass) {
-						meloLiquidBorderBrush(isDarkTheme)
-					} else {
-						BorderStroke(0.8.dp, MaterialTheme.colorScheme.meloSubtleBorder).brush
-					}
-				)
+				border = when {
+					speedActive -> BorderStroke(0.8.dp, MaterialTheme.colorScheme.meloGoldBorder)
+					isLiquidGlass -> meloLiquidChromeBorder(isDarkTheme)
+					else -> BorderStroke(0.8.dp, MaterialTheme.colorScheme.meloSubtleBorder)
+				}
 			) {
 				Row(
-					modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+					modifier = Modifier
+						.fillMaxHeight()
+						.clip(CircleShape)
+						.then(
+							if (isLiquidGlass && !speedActive) {
+								Modifier.background(meloLiquidSheenBrush(isDarkTheme))
+							} else {
+								Modifier
+							}
+						)
+						.padding(horizontal = 11.dp),
 					verticalAlignment = Alignment.CenterVertically,
 					horizontalArrangement = Arrangement.spacedBy(4.dp)
 				) {
@@ -926,6 +1052,7 @@ private fun AcousticSpecAndIngestStrip(
 
 @Composable
 private fun NowPlayingInlineLyricsStage(
+	viewModel: LyricsScreenViewModel,
 	player: MediaPlayer,
 	song: DomainSong?,
 	isActive: Boolean,
@@ -936,11 +1063,6 @@ private fun NowPlayingInlineLyricsStage(
 	onPrevious: () -> Unit,
 	onNext: () -> Unit
 ) {
-	val viewModel = koinViewModel<LyricsScreenViewModel>(
-		key = song?.id,
-		parameters = { parametersOf(song?.id) },
-		viewModelStoreOwner = koinInject<PersistentViewModelStoreOwner>()
-	)
 	val lyricsState by viewModel.lyricsState.collectAsStateWithLifecycle()
 
 	Column(
@@ -993,22 +1115,17 @@ private fun NowPlayingInlineLyricsStage(
 		// 歌词舞台底部精简控播栏
 		val isLiquidGlass = LocalMeloLiquidGlass.current
 		val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
+		val lyricsControlShape = RoundedCornerShape(24.dp)
+		val playInteractionSource = remember { MutableInteractionSource() }
 		Surface(
 			modifier = Modifier
 				.fillMaxWidth()
 				.padding(horizontal = 20.dp)
-				.padding(bottom = contentPadding.calculateBottomPadding() + 18.dp)
-				.then(
-					if (isLiquidGlass) {
-						Modifier.background(meloLiquidSheenBrush(isDarkTheme), RoundedCornerShape(24.dp))
-					} else {
-						Modifier
-					}
-				),
-			shape = RoundedCornerShape(24.dp),
+				.padding(bottom = contentPadding.calculateBottomPadding() + 18.dp),
+			shape = lyricsControlShape,
 			color = MaterialTheme.colorScheme.meloGlassSurface,
 			border = if (isLiquidGlass) {
-				BorderStroke(1.dp, meloLiquidBorderBrush(isDarkTheme))
+				meloLiquidChromeBorder(isDarkTheme)
 			} else {
 				BorderStroke(1.dp, MaterialTheme.colorScheme.meloSubtleBorder)
 			}
@@ -1016,6 +1133,14 @@ private fun NowPlayingInlineLyricsStage(
 			Row(
 				modifier = Modifier
 					.fillMaxWidth()
+					.clip(lyricsControlShape)
+					.then(
+						if (isLiquidGlass) {
+							Modifier.background(meloLiquidSheenBrush(isDarkTheme))
+						} else {
+							Modifier
+						}
+					)
 					.padding(horizontal = 14.dp, vertical = 10.dp),
 				verticalAlignment = Alignment.CenterVertically,
 				horizontalArrangement = Arrangement.SpaceBetween
@@ -1053,10 +1178,13 @@ private fun NowPlayingInlineLyricsStage(
 					Surface(
 						onClick = onTogglePlay,
 						enabled = song != null,
+						interactionSource = playInteractionSource,
 						shape = CircleShape,
 						color = MaterialTheme.colorScheme.primary,
 						contentColor = MaterialTheme.colorScheme.onPrimary,
-						modifier = Modifier.size(40.dp)
+						modifier = Modifier
+							.size(40.dp)
+							.meloLiquidPress(playInteractionSource, pressedScale = 1.06f)
 					) {
 						Box(contentAlignment = Alignment.Center) {
 							Icon(

@@ -200,11 +200,12 @@ internal fun IosCleanTopBar(
 	val isLiquid = LocalIosLiquidGlass.current
 	val isDark = MaterialTheme.colorScheme.isMeloDark
 	val topGlassSurface = MaterialTheme.colorScheme.meloGlassSurface
+	val baseAlpha = topGlassSurface.alpha
 	val topGlassBrush = remember(isDark, topGlassSurface) {
 		Brush.verticalGradient(
 			colors = listOf(
-				topGlassSurface.copy(alpha = if (isDark) 0.54f else 0.62f),
-				topGlassSurface.copy(alpha = if (isDark) 0.42f else 0.48f),
+				topGlassSurface.copy(alpha = (baseAlpha * (if (isDark) 0.84f else 0.92f)).coerceIn(0.32f, 0.96f)),
+				topGlassSurface.copy(alpha = (baseAlpha * (if (isDark) 0.68f else 0.76f)).coerceIn(0.24f, 0.90f)),
 			),
 		)
 	}

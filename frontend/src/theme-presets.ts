@@ -166,6 +166,41 @@ export const ACCENT_SWATCHES = [
   { label: "紫罗兰", color: "#8b5cf6" },
 ] as const;
 
+export const GLASS_OPACITY_MIN = 0.35;
+export const GLASS_OPACITY_MAX = 0.95;
+export const DEFAULT_GLASS_OPACITY = 0.7;
+export const GLASS_OPACITY_PRESETS = [
+  { label: "轻透", value: 0.5 },
+  { label: "标准", value: 0.7 },
+  { label: "凝实", value: 0.86 },
+] as const;
+
+function clampNumber(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value));
+}
+
+export function sanitizeGlassOpacity(
+  value: unknown,
+  fallback = DEFAULT_GLASS_OPACITY,
+): number {
+  const raw =
+    typeof value === "number"
+      ? value
+      : typeof value === "string" && value.trim() !== ""
+        ? Number(value)
+        : Number.NaN;
+  const target = Number.isFinite(raw)
+    ? raw
+    : Number.isFinite(fallback)
+      ? fallback
+      : DEFAULT_GLASS_OPACITY;
+  return (
+    Math.round(
+      clampNumber(target, GLASS_OPACITY_MIN, GLASS_OPACITY_MAX) * 100,
+    ) / 100
+  );
+}
+
 export interface AppearanceState {
   mode: ThemeMode;
   lightPreset: ThemePresetId;
@@ -173,6 +208,7 @@ export interface AppearanceState {
   customAccent: string;
   ambientGlow: boolean;
   density: UIDensity;
+  glassOpacity: number;
 }
 
 export const DEFAULT_APPEARANCE: AppearanceState = {
@@ -182,6 +218,7 @@ export const DEFAULT_APPEARANCE: AppearanceState = {
   customAccent: "",
   ambientGlow: true,
   density: "modern",
+  glassOpacity: DEFAULT_GLASS_OPACITY,
 };
 
 const VALID_LIGHT = new Set<ThemePresetId>(
@@ -225,6 +262,10 @@ export function loadInitialAppearance(): AppearanceState {
           : DEFAULT_APPEARANCE.ambientGlow;
       const density: UIDensity =
         raw.density === "compact" ? "compact" : "modern";
+      const glassOpacity = sanitizeGlassOpacity(
+        raw.glassOpacity,
+        DEFAULT_APPEARANCE.glassOpacity,
+      );
       return {
         mode,
         lightPreset,
@@ -232,6 +273,7 @@ export function loadInitialAppearance(): AppearanceState {
         customAccent,
         ambientGlow,
         density,
+        glassOpacity,
       };
     }
   } catch {
@@ -298,5 +340,33 @@ export function applyAppearanceToDOM(
     root.style.removeProperty("--on-accent");
     root.style.removeProperty("--soft");
     root.style.removeProperty("--ambient-glow");
+  }
+
+  if (isLiquidGlassPreset(activePreset)) {
+    const formatAlpha = (n: number) => String(Math.round(n * 1000) / 1000);
+    const op = sanitizeGlassOpacity(state.glassOpacity, DEFAULT_GLASS_OPACITY);
+    root.style.setProperty("--lg-opacity", formatAlpha(op));
+    root.style.setProperty(
+      "--lg-opacity-strong",
+      formatAlpha(clampNumber(op + 0.16, 0.56, 0.96)),
+    );
+    root.style.setProperty(
+      "--lg-opacity-subtle",
+      formatAlpha(clampNumber(op - 0.14, 0.24, 0.82)),
+    );
+    root.style.setProperty(
+      "--lg-opacity-header",
+      formatAlpha(clampNumber(op + 0.06, 0.44, 0.94)),
+    );
+    root.style.setProperty(
+      "--lg-opacity-player",
+      formatAlpha(clampNumber(op + 0.1, 0.48, 0.95)),
+    );
+  } else {
+    root.style.removeProperty("--lg-opacity");
+    root.style.removeProperty("--lg-opacity-strong");
+    root.style.removeProperty("--lg-opacity-subtle");
+    root.style.removeProperty("--lg-opacity-header");
+    root.style.removeProperty("--lg-opacity-player");
   }
 }

@@ -8,12 +8,17 @@ import {
 import {
   ACCENT_SWATCHES,
   DEFAULT_APPEARANCE,
+  DEFAULT_GLASS_OPACITY,
+  GLASS_OPACITY_MAX,
+  GLASS_OPACITY_MIN,
+  GLASS_OPACITY_PRESETS,
   HEX_ACCENT_COLOR,
   THEME_PRESETS,
   applyAppearanceToDOM,
   isLiquidGlassPreset,
   loadInitialAppearance,
   resolveAppearanceTokens,
+  sanitizeGlassOpacity,
   type AppearanceState,
   type ThemeMode,
   type ThemePresetId,
@@ -24,11 +29,16 @@ import {
 export {
   ACCENT_SWATCHES,
   DEFAULT_APPEARANCE,
+  DEFAULT_GLASS_OPACITY,
+  GLASS_OPACITY_MAX,
+  GLASS_OPACITY_MIN,
+  GLASS_OPACITY_PRESETS,
   THEME_PRESETS,
   applyAppearanceToDOM,
   isLiquidGlassPreset,
   loadInitialAppearance,
   resolveAppearanceTokens,
+  sanitizeGlassOpacity,
 };
 export type {
   AppearanceState,
@@ -73,6 +83,7 @@ export function useAppearance() {
           customAccent: appearance.customAccent,
           ambientGlow: appearance.ambientGlow,
           density: appearance.density,
+          glassOpacity: appearance.glassOpacity,
         }),
       );
     } catch {
@@ -160,6 +171,23 @@ export function useAppearance() {
     [commitAppearance],
   );
 
+  const setGlassOpacity = useCallback(
+    (value: number, options?: { immediate?: boolean }) => {
+      const glassOpacity = sanitizeGlassOpacity(value, DEFAULT_GLASS_OPACITY);
+      setAppearance((prev) => {
+        const next = { ...prev, glassOpacity };
+        scheduleSavePreferences(
+          {
+            appearance: toAppearancePreferences(next),
+          },
+          { debounceMs: options?.immediate ? 0 : 180 },
+        );
+        return next;
+      });
+    },
+    [],
+  );
+
   const resetAppearance = useCallback(() => {
     commitAppearance(() => ({ ...DEFAULT_APPEARANCE }));
   }, [commitAppearance]);
@@ -175,6 +203,7 @@ export function useAppearance() {
     setCustomAccent,
     setAmbientGlow,
     setDensity,
+    setGlassOpacity,
     resetAppearance,
   };
 }

@@ -7,12 +7,14 @@
 package paige.navic.ui.component.toolbar
 
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -29,12 +31,19 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import paige.navic.di.LocalSizeClass
+import paige.navic.ui.theme.LocalMeloLiquidGlass
 import paige.navic.ui.theme.defaultFont
+import paige.navic.ui.theme.meloGlassSurface
+import paige.navic.ui.theme.meloLiquidChromeBorder
+import paige.navic.ui.theme.meloLiquidPress
+import paige.navic.ui.theme.meloLiquidSheenBrush
 
 @Composable
 fun SheetToolbar(
@@ -93,25 +102,47 @@ fun SheetActionButton(
 	isEndRounded: Boolean = false,
 	onClick: () -> Unit,
 ) {
+	val isLiquidGlass = LocalMeloLiquidGlass.current
+	val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
 	val interactionSource = remember { MutableInteractionSource() }
 	val isPressed by interactionSource.collectIsPressedAsState()
 	val startRadius by animateDpAsState(if (isStartRounded || isPressed) 12.dp else 4.dp)
 	val endRadius by animateDpAsState(if (isEndRounded || isPressed) 12.dp else 4.dp)
+	val buttonShape = RoundedCornerShape(
+		topStart = startRadius,
+		bottomStart = startRadius,
+		topEnd = endRadius,
+		bottomEnd = endRadius
+	)
 	Surface(
 		onClick = onClick,
-		shape = RoundedCornerShape(
-			topStart = startRadius,
-			bottomStart = startRadius,
-			topEnd = endRadius,
-			bottomEnd = endRadius
-		),
-		color = MaterialTheme.colorScheme.surfaceContainer,
+		shape = buttonShape,
+		color = if (isLiquidGlass) {
+			MaterialTheme.colorScheme.meloGlassSurface
+		} else {
+			MaterialTheme.colorScheme.surfaceContainer
+		},
 		contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-		modifier = Modifier.size(45.dp, 40.dp),
+		border = if (isLiquidGlass) meloLiquidChromeBorder(isDark) else null,
+		modifier = Modifier
+			.size(45.dp, 40.dp)
+			.meloLiquidPress(interactionSource, pressedScale = 1.05f),
 		interactionSource = interactionSource,
-		shadowElevation = 4.dp
+		shadowElevation = if (isLiquidGlass) 0.dp else 4.dp
 	) {
-		Box(contentAlignment = Alignment.Center) {
+		Box(
+			modifier = Modifier
+				.fillMaxSize()
+				.clip(buttonShape)
+				.then(
+					if (isLiquidGlass) {
+						Modifier.background(meloLiquidSheenBrush(isDark))
+					} else {
+						Modifier
+					}
+				),
+			contentAlignment = Alignment.Center
+		) {
 			Icon(
 				imageVector = icon,
 				contentDescription = contentDescription,

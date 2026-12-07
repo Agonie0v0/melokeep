@@ -90,10 +90,12 @@ fun NavicTheme(
 	}
 
 	val isLiquidGlass = MeloStudioPresets.isLiquidGlassPreset(studioPreset)
+	val liquidOpacity by meloSettingsStore.liquidGlassOpacity.collectAsStateWithLifecycle()
 
 	CompositionLocalProvider(
 		LocalMeloStudioPreset provides studioPreset,
-		LocalMeloLiquidGlass provides isLiquidGlass
+		LocalMeloLiquidGlass provides isLiquidGlass,
+		LocalMeloLiquidOpacity provides liquidOpacity
 	) {
 		MaterialExpressiveTheme(
 			colorScheme = effectiveScheme,
