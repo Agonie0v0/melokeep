@@ -43,11 +43,13 @@ import paige.navic.ui.component.layout.NestedTopBar
 import paige.navic.ui.icons.Icons
 import paige.navic.ui.icons.outlined.Check
 import paige.navic.ui.theme.googleSans
+import paige.navic.ui.theme.meloScreenCanvasColor
 
 @Composable
 fun FontsScreen() {
 	val preferenceManager = koinInject<PreferenceManager>()
 	Scaffold(
+		containerColor = MaterialTheme.colorScheme.meloScreenCanvasColor,
 		topBar = { NestedTopBar({ Text(stringResource(R.string.title_choose_font)) }) }
 	) { contentPadding ->
 		CompositionLocalProvider(

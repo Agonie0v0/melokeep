@@ -46,6 +46,7 @@ import paige.navic.ui.core.UiState
 import paige.navic.ui.screen.album.viewmodel.AlbumListViewModel
 import paige.navic.ui.screen.genre.component.GenreDetailScreenContent
 import paige.navic.ui.screen.song.viewmodel.SongListViewModel
+import paige.navic.ui.theme.meloScreenCanvasColor
 
 @Composable
 fun GenreDetailScreen(
@@ -79,6 +80,7 @@ fun GenreDetailScreen(
 	val downloadDeletionHandler = rememberDownloadDeletionHandler()
 
 	Scaffold(
+		containerColor = MaterialTheme.colorScheme.meloScreenCanvasColor,
 		topBar = { NestedTopBar({ Text(genreName) }) },
 		bottomBar = {
 			val sizeClass = LocalSizeClass.current
@@ -93,7 +95,7 @@ fun GenreDetailScreen(
 		PullToRefreshBox(
 			modifier = Modifier
 				.padding(top = innerPadding.calculateTopPadding())
-				.background(MaterialTheme.colorScheme.surface),
+				.background(MaterialTheme.colorScheme.meloScreenCanvasColor),
 			finished = albumsState !is UiState.Loading &&
 				songsState !is UiState.Loading,
 			onRefresh = {

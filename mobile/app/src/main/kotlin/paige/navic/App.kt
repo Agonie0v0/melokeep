@@ -38,6 +38,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.adaptive.ExperimentalMaterial3AdaptiveApi
@@ -163,7 +164,9 @@ import paige.navic.ui.screen.song.SongDetailSheet
 import paige.navic.ui.screen.song.SongListScreen
 import paige.navic.ui.screen.stats.StatisticsScreen
 import paige.navic.ui.theme.MeloBottomChromeClearance
+import paige.navic.ui.theme.MeloLiquidBackdrop
 import paige.navic.ui.theme.NavicTheme
+import paige.navic.ui.theme.meloScreenCanvasColor
 import paige.navic.ui.viewmodel.RootViewModel
 
 @OptIn(ExperimentalSerializationApi::class)
@@ -337,161 +340,165 @@ fun App() {
 			LocalSizeClass provides sizeClass
 		) {
 			NavicTheme {
-				Row(modifier = Modifier.fillMaxSize()) {
-					if (showSideRail) {
-						MeloPersistentSideRail(
-							activeTabState = activeRootTabState,
-							isAtRoot = isAtRootShell,
-							onSelectTab = selectRootTab
-						)
-					}
-					@SuppressLint("UnusedMaterial3ScaffoldPaddingParameter")
-					Scaffold(
-						modifier = Modifier
-							.weight(1f)
-							.nestedScroll(scrollManager.connection),
-						snackbarHost = {
-							val hasActiveSnackbar = snackBarState.currentSnackbarData != null
-							val targetBottomPadding = when {
-								hasActiveSnackbar && hideOnScroll -> 8.dp
-								showNavDock && showPlayerDeck -> MeloBottomChromeClearance
-								showNavDock -> 84.dp
-								showPlayerDeck -> 92.dp
-								topEntry is Screen.MeloOnboarding -> 88.dp
-								else -> 8.dp
-							}
-							val snackbarBottomPadding by animateDpAsState(
-								targetValue = targetBottomPadding,
-								animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
-								label = "SnackbarBottomPadding"
-							)
-							Box(
-								modifier = Modifier
-									.windowInsetsPadding(WindowInsets.navigationBars)
-									.padding(bottom = snackbarBottomPadding)
-							) {
-								SwipeableSnackBarHost(hostState = snackBarState) { snackBarData, offset ->
-									NavicSnackBar(
-										snackBarData = snackBarData,
-										modifier = Modifier.offset(x = offset)
-									)
-								}
-							}
-						}
-					) { _ ->
-						Box(modifier = Modifier.fillMaxSize()) {
-							// 注册在 NavDisplay 之前，确保内层子页面（如曲库多选/本地子详情）BackHandler 自动优先拦截；
-							// 仅当真正处于一级主界面且无内层拦截时，启用 2 秒二次确认防误退
-							BackHandler(enabled = isAtRootShell && backStack.size == 1) {
-								val now = SystemClock.elapsedRealtime()
-								if (lastBackPressMs > 0L && now - lastBackPressMs <= 2000L) {
-									exitConfirmToast?.cancel()
-									exitConfirmToast = null
-									lastBackPressMs = 0L
-									((context as? Activity) ?: activity).finish()
-								} else {
-									lastBackPressMs = now
-									exitConfirmToast?.cancel()
-									exitConfirmToast = Toast.makeText(
-										context,
-										"再滑一次退出 MeloKeep",
-										Toast.LENGTH_SHORT
-									).also { it.show() }
-								}
-							}
-
-							NavDisplay(
-								modifier = Modifier
-									.fillMaxSize()
-									.then(
-										if (showSideRail) {
-											Modifier.consumeWindowInsets(
-												WindowInsets.safeDrawing.only(WindowInsetsSides.Start)
-											)
-										} else {
-											Modifier
-										}
-									),
-								backStack = backStack,
-								sceneStrategies = listOf(
-									remember { NowPlayingSceneStrategy() },
-									remember { BottomSheetSceneStrategy() },
-									rememberListDetailSceneStrategy()
-								),
-								entryDecorators = listOf(
-									rememberSaveableStateHolderNavEntryDecorator(),
-									rememberViewModelStoreNavEntryDecorator()
-								),
-								onBack = {
-									if (backStack.size >= 2) {
-										backStack.removeLastOrNull()
-									}
-								},
-								entryProvider = entryProvider(
-									backStack = backStack,
-									activeRootTabState = activeRootTabState,
-									onSelectRootTab = selectRootTab,
-									rootStateHolder = rootStateHolder,
-									onDismissOnboarding = {
-										meloSettingsStore.setOnboardingDismissed(true)
-										if (backStack.size > 1) {
-											backStack.removeLastOrNull()
-										} else {
-											backStack.clear()
-											backStack.add(Screen.Library())
-										}
-									}
-								),
-								sharedTransitionScope = this@SharedTransitionLayout,
-								transitionSpec = {
-									(slideInHorizontally(
-										animationSpec = tween(durationMillis = 200, easing = EaseOutCubic),
-										initialOffsetX = { fullWidth -> (fullWidth * 0.18f).toInt() }
-									) + fadeIn(
-										animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing)
-									)) togetherWith (slideOutHorizontally(
-										animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
-										targetOffsetX = { fullWidth -> -(fullWidth * 0.08f).toInt() }
-									) + fadeOut(
-										animationSpec = tween(durationMillis = 160, easing = FastOutSlowInEasing)
-									))
-								},
-								popTransitionSpec = {
-									(slideInHorizontally(
-										animationSpec = tween(durationMillis = 200, easing = EaseOutCubic),
-										initialOffsetX = { fullWidth -> -(fullWidth * 0.12f).toInt() }
-									) + fadeIn(
-										animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing)
-									)) togetherWith (slideOutHorizontally(
-										animationSpec = tween(durationMillis = 200, easing = EaseOutCubic),
-										targetOffsetX = { fullWidth -> (fullWidth * 0.2f).toInt() }
-									) + fadeOut(
-										animationSpec = tween(durationMillis = 160, easing = FastOutSlowInEasing)
-									))
-								},
-								predictivePopTransitionSpec = {
-									if (preferenceManager.enablePredictiveBackAnimations) {
-										slideInHorizontally(
-											animationSpec = tween(durationMillis = 200, easing = EaseOutCubic),
-											initialOffsetX = { -it }
-										) togetherWith slideOutHorizontally(
-											animationSpec = tween(durationMillis = 200, easing = EaseOutCubic),
-											targetOffsetX = { it }
-										)
-									} else {
-										ContentTransform(EnterTransition.None, ExitTransition.None)
-									}
-								}
-							)
-
-							MeloPersistentBottomOverlay(
-								modifier = Modifier.align(Alignment.BottomCenter),
-								showNavDock = showNavDock,
-								showPlayerDeck = showPlayerDeck,
-								scrollCollapsed = hideOnScroll,
+				Box(modifier = Modifier.fillMaxSize()) {
+					MeloLiquidBackdrop(modifier = Modifier.fillMaxSize())
+					Row(modifier = Modifier.fillMaxSize()) {
+						if (showSideRail) {
+							MeloPersistentSideRail(
 								activeTabState = activeRootTabState,
+								isAtRoot = isAtRootShell,
 								onSelectTab = selectRootTab
 							)
+						}
+						@SuppressLint("UnusedMaterial3ScaffoldPaddingParameter")
+						Scaffold(
+							modifier = Modifier
+								.weight(1f)
+								.nestedScroll(scrollManager.connection),
+							containerColor = MaterialTheme.colorScheme.meloScreenCanvasColor,
+							snackbarHost = {
+								val hasActiveSnackbar = snackBarState.currentSnackbarData != null
+								val targetBottomPadding = when {
+									hasActiveSnackbar && hideOnScroll -> 8.dp
+									showNavDock && showPlayerDeck -> MeloBottomChromeClearance
+									showNavDock -> 84.dp
+									showPlayerDeck -> 92.dp
+									topEntry is Screen.MeloOnboarding -> 88.dp
+									else -> 8.dp
+								}
+								val snackbarBottomPadding by animateDpAsState(
+									targetValue = targetBottomPadding,
+									animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+									label = "SnackbarBottomPadding"
+								)
+								Box(
+									modifier = Modifier
+										.windowInsetsPadding(WindowInsets.navigationBars)
+										.padding(bottom = snackbarBottomPadding)
+								) {
+									SwipeableSnackBarHost(hostState = snackBarState) { snackBarData, offset ->
+										NavicSnackBar(
+											snackBarData = snackBarData,
+											modifier = Modifier.offset(x = offset)
+										)
+									}
+								}
+							}
+						) { _ ->
+							Box(modifier = Modifier.fillMaxSize()) {
+								// 注册在 NavDisplay 之前，确保内层子页面（如曲库多选/本地子详情）BackHandler 自动优先拦截；
+								// 仅当真正处于一级主界面且无内层拦截时，启用 2 秒二次确认防误退
+								BackHandler(enabled = isAtRootShell && backStack.size == 1) {
+									val now = SystemClock.elapsedRealtime()
+									if (lastBackPressMs > 0L && now - lastBackPressMs <= 2000L) {
+										exitConfirmToast?.cancel()
+										exitConfirmToast = null
+										lastBackPressMs = 0L
+										((context as? Activity) ?: activity).finish()
+									} else {
+										lastBackPressMs = now
+										exitConfirmToast?.cancel()
+										exitConfirmToast = Toast.makeText(
+											context,
+											"再滑一次退出 MeloKeep",
+											Toast.LENGTH_SHORT
+										).also { it.show() }
+									}
+								}
+
+								NavDisplay(
+									modifier = Modifier
+										.fillMaxSize()
+										.then(
+											if (showSideRail) {
+												Modifier.consumeWindowInsets(
+													WindowInsets.safeDrawing.only(WindowInsetsSides.Start)
+												)
+											} else {
+												Modifier
+											}
+										),
+									backStack = backStack,
+									sceneStrategies = listOf(
+										remember { NowPlayingSceneStrategy() },
+										remember { BottomSheetSceneStrategy() },
+										rememberListDetailSceneStrategy()
+									),
+									entryDecorators = listOf(
+										rememberSaveableStateHolderNavEntryDecorator(),
+										rememberViewModelStoreNavEntryDecorator()
+									),
+									onBack = {
+										if (backStack.size >= 2) {
+											backStack.removeLastOrNull()
+										}
+									},
+									entryProvider = entryProvider(
+										backStack = backStack,
+										activeRootTabState = activeRootTabState,
+										onSelectRootTab = selectRootTab,
+										rootStateHolder = rootStateHolder,
+										onDismissOnboarding = {
+											meloSettingsStore.setOnboardingDismissed(true)
+											if (backStack.size > 1) {
+												backStack.removeLastOrNull()
+											} else {
+												backStack.clear()
+												backStack.add(Screen.Library())
+											}
+										}
+									),
+									sharedTransitionScope = this@SharedTransitionLayout,
+									transitionSpec = {
+										(slideInHorizontally(
+											animationSpec = tween(durationMillis = 200, easing = EaseOutCubic),
+											initialOffsetX = { fullWidth -> (fullWidth * 0.18f).toInt() }
+										) + fadeIn(
+											animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing)
+										)) togetherWith (slideOutHorizontally(
+											animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+											targetOffsetX = { fullWidth -> -(fullWidth * 0.08f).toInt() }
+										) + fadeOut(
+											animationSpec = tween(durationMillis = 160, easing = FastOutSlowInEasing)
+										))
+									},
+									popTransitionSpec = {
+										(slideInHorizontally(
+											animationSpec = tween(durationMillis = 200, easing = EaseOutCubic),
+											initialOffsetX = { fullWidth -> -(fullWidth * 0.12f).toInt() }
+										) + fadeIn(
+											animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing)
+										)) togetherWith (slideOutHorizontally(
+											animationSpec = tween(durationMillis = 200, easing = EaseOutCubic),
+											targetOffsetX = { fullWidth -> (fullWidth * 0.2f).toInt() }
+										) + fadeOut(
+											animationSpec = tween(durationMillis = 160, easing = FastOutSlowInEasing)
+										))
+									},
+									predictivePopTransitionSpec = {
+										if (preferenceManager.enablePredictiveBackAnimations) {
+											slideInHorizontally(
+												animationSpec = tween(durationMillis = 200, easing = EaseOutCubic),
+												initialOffsetX = { -it }
+											) togetherWith slideOutHorizontally(
+												animationSpec = tween(durationMillis = 200, easing = EaseOutCubic),
+												targetOffsetX = { it }
+											)
+										} else {
+											ContentTransform(EnterTransition.None, ExitTransition.None)
+										}
+									}
+								)
+
+								MeloPersistentBottomOverlay(
+									modifier = Modifier.align(Alignment.BottomCenter),
+									showNavDock = showNavDock,
+									showPlayerDeck = showPlayerDeck,
+									scrollCollapsed = hideOnScroll,
+									activeTabState = activeRootTabState,
+									onSelectTab = selectRootTab
+								)
+							}
 						}
 					}
 				}

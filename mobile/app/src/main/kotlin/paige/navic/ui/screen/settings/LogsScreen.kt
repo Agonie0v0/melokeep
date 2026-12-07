@@ -54,6 +54,7 @@ import paige.navic.ui.component.layout.TopBarButton
 import paige.navic.ui.icons.Icons
 import paige.navic.ui.icons.outlined.ArrowDown
 import paige.navic.ui.icons.outlined.Delete
+import paige.navic.ui.theme.meloScreenCanvasColor
 
 @Composable
 fun SettingsLogsScreen() {
@@ -81,6 +82,7 @@ fun SettingsLogsScreen() {
 	}
 
 	Scaffold(
+		containerColor = MaterialTheme.colorScheme.meloScreenCanvasColor,
 		topBar = {
 			NestedTopBar(
 				title = { Text(stringResource(R.string.title_logs)) },

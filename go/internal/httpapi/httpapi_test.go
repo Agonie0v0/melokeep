@@ -1510,6 +1510,85 @@ func TestUIPreferencesPersistenceAndMerge(t *testing.T) {
 	}
 }
 
+func TestUIPreferencesLiquidGlassPresets(t *testing.T) {
+	srv, _, _ := newTestServer(t, nil)
+
+	putPrefs := func(payload string) model.UIPreferencesDTO {
+		req := httptest.NewRequest(http.MethodPut, "/api/preferences", strings.NewReader(payload))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set(auth.CSRFHeaderName, auth.CSRFHeaderValue)
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("PUT /api/preferences status = %d %s", rec.Code, rec.Body.String())
+		}
+		var out model.UIPreferencesDTO
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatalf("decode PUT prefs: %v", err)
+		}
+		return out
+	}
+
+	getPrefs := func() model.UIPreferencesDTO {
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/preferences", nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /api/preferences status = %d %s", rec.Code, rec.Body.String())
+		}
+		var out model.UIPreferencesDTO
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatalf("decode GET prefs: %v", err)
+		}
+		return out
+	}
+
+	// Invalid and cross-scheme preset IDs are ignored on initial write.
+	invalidInit := putPrefs(`{
+		"appearance": {
+			"mode": "light",
+			"light_preset": "liquid-dark",
+			"dark_preset": "liquid-glass"
+		}
+	}`)
+	if invalidInit.Appearance == nil || invalidInit.Appearance.LightPreset != "" || invalidInit.Appearance.DarkPreset != "" {
+		t.Fatalf("expected cross-scheme preset IDs ignored, got %+v", invalidInit.Appearance)
+	}
+
+	// Allowlisted Liquid Glass presets persist and read back cleanly.
+	putValid := putPrefs(`{
+		"appearance": {
+			"mode": "light",
+			"light_preset": "liquid-glass",
+			"dark_preset": "liquid-dark"
+		}
+	}`)
+	if putValid.Appearance == nil || putValid.Appearance.LightPreset != "liquid-glass" || putValid.Appearance.DarkPreset != "liquid-dark" {
+		t.Fatalf("expected liquid-glass / liquid-dark in PUT response, got %+v", putValid.Appearance)
+	}
+
+	got := getPrefs()
+	if got.Appearance == nil || got.Appearance.Mode != "light" || got.Appearance.LightPreset != "liquid-glass" || got.Appearance.DarkPreset != "liquid-dark" {
+		t.Fatalf("expected persisted liquid-glass / liquid-dark via GET, got %+v", got.Appearance)
+	}
+
+	// Unknown preset IDs on subsequent update do not overwrite valid persisted presets.
+	putBogus := putPrefs(`{
+		"appearance": {
+			"mode": "dark",
+			"light_preset": "not-a-preset",
+			"dark_preset": "also-invalid"
+		}
+	}`)
+	if putBogus.Appearance == nil || putBogus.Appearance.Mode != "dark" || putBogus.Appearance.LightPreset != "liquid-glass" || putBogus.Appearance.DarkPreset != "liquid-dark" {
+		t.Fatalf("expected invalid preset IDs ignored while keeping liquid-glass / liquid-dark, got %+v", putBogus.Appearance)
+	}
+
+	gotAfter := getPrefs()
+	if gotAfter.Appearance == nil || gotAfter.Appearance.Mode != "dark" || gotAfter.Appearance.LightPreset != "liquid-glass" || gotAfter.Appearance.DarkPreset != "liquid-dark" {
+		t.Fatalf("expected persisted liquid-glass / liquid-dark preserved after invalid update, got %+v", gotAfter.Appearance)
+	}
+}
+
 func TestLibraryJobDeduplicationDeleteAndBatchDeleteHTTP(t *testing.T) {
 	srv, st, root := newTestServer(t, nil)
 	libSvc := library.NewService(st, srv.deps.Files, nil, nil, nil, library.ServiceOptions{})

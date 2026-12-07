@@ -52,10 +52,12 @@ import paige.navic.ui.navigation.Screen
 import paige.navic.ui.screen.settings.component.SettingsGroup
 import paige.navic.ui.screen.settings.component.SettingsGroupDefaults
 import paige.navic.ui.theme.defaultFont
+import paige.navic.ui.theme.meloScreenCanvasColor
 
 @Composable
 fun SettingsScreen() {
 	Scaffold(
+		containerColor = MaterialTheme.colorScheme.meloScreenCanvasColor,
 		topBar = { NestedTopBar({ Text(stringResource(R.string.title_settings)) }) }
 	) { innerPadding ->
 		Column(

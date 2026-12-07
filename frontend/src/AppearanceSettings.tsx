@@ -89,6 +89,7 @@ export function AppearanceSettings({
                 >
                   <div
                     className="appearance-card-canvas"
+                    data-material={preset.material}
                     style={{
                       background: preset.preview.bg,
                       color: preset.preview.ink,
@@ -163,6 +164,7 @@ export function AppearanceSettings({
                 >
                   <div
                     className="appearance-card-canvas"
+                    data-material={preset.material}
                     style={{
                       background: preset.preview.bg,
                       color: preset.preview.ink,

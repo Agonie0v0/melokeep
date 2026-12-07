@@ -11,6 +11,7 @@ import {
   HEX_ACCENT_COLOR,
   THEME_PRESETS,
   applyAppearanceToDOM,
+  isLiquidGlassPreset,
   loadInitialAppearance,
   resolveAppearanceTokens,
   type AppearanceState,
@@ -25,6 +26,7 @@ export {
   DEFAULT_APPEARANCE,
   THEME_PRESETS,
   applyAppearanceToDOM,
+  isLiquidGlassPreset,
   loadInitialAppearance,
   resolveAppearanceTokens,
 };

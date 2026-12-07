@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -56,6 +57,8 @@ import kotlinx.coroutines.launch
 import paige.navic.R
 import paige.navic.ui.icons.Icons
 import paige.navic.ui.icons.outlined.Copy
+import paige.navic.ui.theme.LocalMeloLiquidGlass
+import paige.navic.ui.theme.meloGlassSurface
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -83,9 +86,14 @@ fun ColorPickerSheet(
 
 	ModalBottomSheet(
 		sheetState = sheetState,
-		onDismissRequest = onDismissRequest
+		onDismissRequest = onDismissRequest,
+		containerColor = if (LocalMeloLiquidGlass.current) {
+			MaterialTheme.colorScheme.meloGlassSurface
+		} else {
+			BottomSheetDefaults.ContainerColor
+		}
 	) {
-		Surface {
+		Surface(color = Color.Transparent) {
 			Column(
 				modifier = Modifier.padding(12.dp),
 				verticalArrangement = Arrangement.spacedBy(8.dp)

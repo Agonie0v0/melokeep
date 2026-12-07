@@ -5,10 +5,12 @@ export type ThemePresetId =
   | "warm-vinyl"
   | "nordic-frost"
   | "rose-mist"
+  | "liquid-glass"
   | "obsidian"
   | "vinyl-gold"
   | "midnight-aurora"
-  | "cyber-amethyst";
+  | "cyber-amethyst"
+  | "liquid-dark";
 
 export type UIDensity = "modern" | "compact";
 
@@ -23,6 +25,7 @@ export interface ThemePresetMeta {
     accent: string;
     ink: string;
   };
+  material?: "liquid-glass";
 }
 
 export const THEME_PRESETS: readonly ThemePresetMeta[] = [
@@ -75,6 +78,19 @@ export const THEME_PRESETS: readonly ThemePresetMeta[] = [
     },
   },
   {
+    id: "liquid-glass",
+    name: "液态琉璃",
+    subtitle: "澄澈水光 · 镜面折射",
+    scheme: "light",
+    preview: {
+      bg: "#e9f2fb",
+      surface: "#f7fbff",
+      accent: "#0071e3",
+      ink: "#0b1628",
+    },
+    material: "liquid-glass",
+  },
+  {
     id: "obsidian",
     name: "曜石录音室",
     subtitle: "深空炭黑 · 专业声场",
@@ -122,7 +138,24 @@ export const THEME_PRESETS: readonly ThemePresetMeta[] = [
       ink: "#f5f3ff",
     },
   },
+  {
+    id: "liquid-dark",
+    name: "暗夜琉璃",
+    subtitle: "深海晶透 · 冰银折光",
+    scheme: "dark",
+    preview: {
+      bg: "#07101f",
+      surface: "#10203a",
+      accent: "#38bdf8",
+      ink: "#f4f8ff",
+    },
+    material: "liquid-glass",
+  },
 ];
+
+export function isLiquidGlassPreset(id: string): boolean {
+  return id === "liquid-glass" || id === "liquid-dark";
+}
 
 export const ACCENT_SWATCHES = [
   { label: "钴蓝", color: "#2563eb" },
@@ -218,6 +251,19 @@ export function resolveAppearanceTokens(
   return { resolvedScheme, activePreset };
 }
 
+function pickOnAccentColor(hex: string): "#ffffff" | "#071324" {
+  const rRaw = Number.parseInt(hex.slice(1, 3), 16) / 255;
+  const gRaw = Number.parseInt(hex.slice(3, 5), 16) / 255;
+  const bRaw = Number.parseInt(hex.slice(5, 7), 16) / 255;
+  const toLinear = (c: number) =>
+    c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  const lum =
+    0.2126 * toLinear(rRaw) + 0.7152 * toLinear(gRaw) + 0.0722 * toLinear(bRaw);
+  const whiteContrast = 1.05 / (lum + 0.05);
+  const darkContrast = (lum + 0.05) / (0.00635 + 0.05);
+  return whiteContrast >= darkContrast ? "#ffffff" : "#071324";
+}
+
 export function applyAppearanceToDOM(
   state: AppearanceState,
   systemDark: boolean,
@@ -236,6 +282,10 @@ export function applyAppearanceToDOM(
   if (state.customAccent && HEX_ACCENT_COLOR.test(state.customAccent)) {
     root.style.setProperty("--accent", state.customAccent);
     root.style.setProperty(
+      "--on-accent",
+      pickOnAccentColor(state.customAccent),
+    );
+    root.style.setProperty(
       "--soft",
       `color-mix(in srgb, ${state.customAccent} 14%, transparent)`,
     );
@@ -245,6 +295,7 @@ export function applyAppearanceToDOM(
     );
   } else {
     root.style.removeProperty("--accent");
+    root.style.removeProperty("--on-accent");
     root.style.removeProperty("--soft");
     root.style.removeProperty("--ambient-glow");
   }

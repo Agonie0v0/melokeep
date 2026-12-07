@@ -119,10 +119,16 @@ import paige.navic.ui.screen.lyrics.viewmodel.LyricsScreenViewModel
 import paige.navic.ui.screen.nowPlaying.component.controls.NowPlayingArtworkPager
 import paige.navic.ui.screen.nowPlaying.component.rows.NowPlayingControlsRow
 import paige.navic.ui.screen.nowPlaying.viewmodel.NowPlayingViewModel
+import androidx.compose.ui.graphics.luminance
+import paige.navic.ui.theme.LocalMeloLiquidGlass
+import paige.navic.ui.theme.MeloLiquidBackdrop
 import paige.navic.ui.theme.meloGlassSurface
 import paige.navic.ui.theme.meloGoldBorder
 import paige.navic.ui.theme.meloGoldContainer
 import paige.navic.ui.theme.meloGoldText
+import paige.navic.ui.theme.meloLiquidBorderBrush
+import paige.navic.ui.theme.meloLiquidSheenBrush
+import paige.navic.ui.theme.meloScreenCanvasColor
 import paige.navic.ui.theme.meloSubtleBorder
 import paige.navic.ui.theme.positive
 import paige.navic.ui.theme.tabularNums
@@ -243,16 +249,20 @@ fun NowPlayingScreen() {
 			)
 		}
 	) { contentPadding ->
+		val isLiquidGlass = LocalMeloLiquidGlass.current
+		val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
 		Box(
 			Modifier
 				.fillMaxSize()
-				.background(MaterialTheme.colorScheme.background)
+				.background(MaterialTheme.colorScheme.meloScreenCanvasColor)
 		) {
 			if (preferenceManager.nowPlayingBackgroundStyle == NowPlayingBackgroundStyle.Dynamic) {
 				BlendBackground(
 					coverArtId = song?.coverArtId,
 					isPaused = playerSlice.isPaused || currentScreen is Screen.Queue
 				)
+			} else if (isLiquidGlass) {
+				MeloLiquidBackdrop(modifier = Modifier.fillMaxSize())
 			}
 			if (!isPlayerCurrent) return@Box
 
@@ -363,6 +373,8 @@ private fun NowPlayingStageToolbar(
 	onResetLyricsOffset: () -> Unit,
 	modifier: Modifier = Modifier
 ) {
+	val isLiquidGlass = LocalMeloLiquidGlass.current
+	val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
 	val sizeClass = LocalSizeClass.current
 	val isLandscape = sizeClass.widthSizeClass >= WindowWidthSizeClass.Medium
 	var moreMenuOpen by remember { mutableStateOf(false) }
@@ -387,9 +399,18 @@ private fun NowPlayingStageToolbar(
 
 		// 顶部轻量「封面 | 歌词」切换胶囊
 		Surface(
+			modifier = if (isLiquidGlass) {
+				Modifier.background(meloLiquidSheenBrush(isDarkTheme), CircleShape)
+			} else {
+				Modifier
+			},
 			shape = CircleShape,
 			color = MaterialTheme.colorScheme.meloGlassSurface,
-			border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.meloSubtleBorder)
+			border = if (isLiquidGlass) {
+				BorderStroke(1.dp, meloLiquidBorderBrush(isDarkTheme))
+			} else {
+				BorderStroke(0.8.dp, MaterialTheme.colorScheme.meloSubtleBorder)
+			}
 		) {
 			Row(
 				modifier = Modifier.padding(3.dp),
@@ -433,6 +454,11 @@ private fun NowPlayingStageToolbar(
 			val speedActive = abs(playbackSpeed - 1.0f) > 0.005f
 			Surface(
 				onClick = onOpenPlaybackSpeed,
+				modifier = if (isLiquidGlass && !speedActive) {
+					Modifier.background(meloLiquidSheenBrush(isDarkTheme), CircleShape)
+				} else {
+					Modifier
+				},
 				shape = CircleShape,
 				color = if (speedActive) {
 					MaterialTheme.colorScheme.meloGoldContainer
@@ -440,11 +466,13 @@ private fun NowPlayingStageToolbar(
 					MaterialTheme.colorScheme.meloGlassSurface
 				},
 				border = BorderStroke(
-					0.8.dp,
+					if (isLiquidGlass && !speedActive) 1.dp else 0.8.dp,
 					if (speedActive) {
-						MaterialTheme.colorScheme.meloGoldBorder
+						BorderStroke(0.8.dp, MaterialTheme.colorScheme.meloGoldBorder).brush
+					} else if (isLiquidGlass) {
+						meloLiquidBorderBrush(isDarkTheme)
 					} else {
-						MaterialTheme.colorScheme.meloSubtleBorder
+						BorderStroke(0.8.dp, MaterialTheme.colorScheme.meloSubtleBorder).brush
 					}
 				)
 			) {
@@ -963,14 +991,27 @@ private fun NowPlayingInlineLyricsStage(
 		}
 
 		// 歌词舞台底部精简控播栏
+		val isLiquidGlass = LocalMeloLiquidGlass.current
+		val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
 		Surface(
 			modifier = Modifier
 				.fillMaxWidth()
 				.padding(horizontal = 20.dp)
-				.padding(bottom = contentPadding.calculateBottomPadding() + 18.dp),
+				.padding(bottom = contentPadding.calculateBottomPadding() + 18.dp)
+				.then(
+					if (isLiquidGlass) {
+						Modifier.background(meloLiquidSheenBrush(isDarkTheme), RoundedCornerShape(24.dp))
+					} else {
+						Modifier
+					}
+				),
 			shape = RoundedCornerShape(24.dp),
 			color = MaterialTheme.colorScheme.meloGlassSurface,
-			border = BorderStroke(1.dp, MaterialTheme.colorScheme.meloSubtleBorder)
+			border = if (isLiquidGlass) {
+				BorderStroke(1.dp, meloLiquidBorderBrush(isDarkTheme))
+			} else {
+				BorderStroke(1.dp, MaterialTheme.colorScheme.meloSubtleBorder)
+			}
 		) {
 			Row(
 				modifier = Modifier

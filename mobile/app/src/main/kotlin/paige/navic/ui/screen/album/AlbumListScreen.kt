@@ -64,6 +64,7 @@ import paige.navic.ui.screen.album.component.AlbumListScreenGridItem
 import paige.navic.ui.screen.album.component.AlbumListScreenListItem
 import paige.navic.ui.screen.album.component.AlbumListScreenSortButton
 import paige.navic.ui.screen.album.viewmodel.AlbumListViewModel
+import paige.navic.ui.theme.meloScreenCanvasColor
 import paige.navic.ui.util.withoutTop
 import paige.navic.ui.viewmodel.RootViewModel
 import paige.navic.util.getOrNull
@@ -122,6 +123,7 @@ fun AlbumListScreen(
 	}
 
 	Scaffold(
+		containerColor = MaterialTheme.colorScheme.meloScreenCanvasColor,
 		topBar = {
 			if (!nested) {
 				RootTopBar(
@@ -151,7 +153,7 @@ fun AlbumListScreen(
 		PullToRefreshBox(
 			modifier = Modifier
 				.padding(top = innerPadding.calculateTopPadding())
-				.background(MaterialTheme.colorScheme.surface),
+				.background(MaterialTheme.colorScheme.meloScreenCanvasColor),
 			finished = !isLoading,
 			onRefresh = { viewModel.refreshAlbums(true) },
 			key = state
@@ -193,7 +195,7 @@ fun AlbumListScreen(
 								stickyHeader {
 									Row(
 										modifier = Modifier
-											.background(MaterialTheme.colorScheme.surface)
+											.background(MaterialTheme.colorScheme.meloScreenCanvasColor)
 											.padding(textPadding),
 										verticalAlignment = Alignment.CenterVertically
 									) {

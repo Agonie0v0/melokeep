@@ -38,10 +38,17 @@ import androidx.navigation3.scene.OverlayScene
 import androidx.navigation3.scene.Scene
 import androidx.navigation3.scene.SceneStrategy
 import androidx.navigation3.scene.SceneStrategyScope
+import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.agonie0v0.melokeep.shared.MeloSettingsStore
+import org.koin.compose.koinInject
 import paige.navic.di.LocalNavStack
 import paige.navic.di.LocalSheetState
 import paige.navic.ui.component.sheet.ModalBottomSheet
+import paige.navic.ui.theme.LocalMeloLiquidGlass
+import paige.navic.ui.theme.MeloStudioPresets
 import paige.navic.ui.theme.NavicTheme
+import paige.navic.ui.theme.meloGlassSurface
 import paige.navic.ui.util.rememberColorSchemeForCurrentSong
 import paige.navic.ui.util.rememberColorSchemeFromCoverArt
 
@@ -67,11 +74,14 @@ class BottomSheetScene<T : Any>(
 			enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded)
 		)
 		val lifecycleOwner = rememberLifecycleOwner()
+		val settingsStore: MeloSettingsStore = koinInject()
+		val studioPreset by settingsStore.studioThemePreset.collectAsStateWithLifecycle()
+		val isLiquidGlassPreset = MeloStudioPresets.isLiquidGlassPreset(studioPreset)
 		val backStack = LocalNavStack.current
 		val coverArtId = entry.metadata[CoverArtIdKey]
 		val isPlayerOpen = backStack.any { it is Screen.NowPlaying }
 		val colorScheme = when {
-			coverArtId != null -> rememberColorSchemeFromCoverArt(coverArtId, forceDark = false)
+			!isLiquidGlassPreset && coverArtId != null -> rememberColorSchemeFromCoverArt(coverArtId, forceDark = false)
 			isPlayerOpen -> rememberColorSchemeForCurrentSong(forceDark = false)
 			else -> null
 		}
@@ -82,7 +92,11 @@ class BottomSheetScene<T : Any>(
 				onDismissRequest = onBack,
 				sheetState = sheetState,
 				properties = properties,
-				containerColor = currentColorScheme.surface,
+				containerColor = if (LocalMeloLiquidGlass.current) {
+					currentColorScheme.meloGlassSurface
+				} else {
+					currentColorScheme.surface
+				},
 				contentWindowInsets = { WindowInsets.systemBars.only(WindowInsetsSides.Top) },
 				dragHandle = {
 					Surface(

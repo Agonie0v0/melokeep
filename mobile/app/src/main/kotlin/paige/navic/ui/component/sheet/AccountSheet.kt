@@ -65,6 +65,8 @@ import paige.navic.ui.icons.outlined.Forum
 import paige.navic.ui.icons.outlined.Logout
 import paige.navic.ui.icons.outlined.Share
 import paige.navic.ui.navigation.Screen
+import paige.navic.ui.theme.LocalMeloLiquidGlass
+import paige.navic.ui.theme.meloGlassSurface
 import paige.navic.ui.theme.positive
 import paige.navic.ui.util.label
 
@@ -116,6 +118,11 @@ fun AccountSheet(
 	ModalBottomSheet(
 		onDismissRequest = onDismissRequest,
 		sheetState = sheetState,
+		containerColor = if (LocalMeloLiquidGlass.current) {
+			MaterialTheme.colorScheme.meloGlassSurface
+		} else {
+			BottomSheetDefaults.ContainerColor
+		},
 		contentWindowInsets = {
 			BottomSheetDefaults.modalWindowInsets.add(
 				WindowInsets(

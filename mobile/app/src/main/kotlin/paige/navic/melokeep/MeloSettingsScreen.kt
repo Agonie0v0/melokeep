@@ -79,6 +79,7 @@ import paige.navic.ui.icons.outlined.Close
 import paige.navic.ui.icons.outlined.Delete
 import paige.navic.ui.icons.outlined.Refresh
 import paige.navic.ui.icons.outlined.Search
+import paige.navic.ui.theme.meloScreenCanvasColor
 import paige.navic.ui.theme.tabularNums
 import paige.navic.ui.theme.warning
 
@@ -132,7 +133,7 @@ fun MeloSettingsScreen() {
 	}
 
 	Scaffold(
-		containerColor = MaterialTheme.colorScheme.background,
+		containerColor = MaterialTheme.colorScheme.meloScreenCanvasColor,
 		topBar = {
 			MeloCleanTopBar(
 				title = "音源与代理",

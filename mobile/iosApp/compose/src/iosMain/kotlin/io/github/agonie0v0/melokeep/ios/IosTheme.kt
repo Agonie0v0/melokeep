@@ -43,6 +43,7 @@ import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -54,10 +55,12 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toComposeImageBitmap
@@ -102,18 +105,20 @@ import kotlin.math.roundToInt
 val MeloBottomChromeClearance = 152.dp
 
 /**
- * MeloKeep Studio 高定主题预设标识与元数据（与 Web `themes.css` / Android 同步，共 9 套）。
+ * MeloKeep Studio 高定主题预设标识与元数据（与 Web `themes.css` / Android 同步，共 11 套）。
  */
 object MeloStudioPresets {
 	const val OBSIDIAN = "obsidian"
 	const val VINYL_GOLD = "vinyl-gold"
 	const val MIDNIGHT_AURORA = "midnight-aurora"
 	const val CYBER_AMETHYST = "cyber-amethyst"
+	const val LIQUID_DARK = "liquid-dark"
 
 	const val PURE_LIGHT = "pure-light"
 	const val WARM_VINYL = "warm-vinyl"
 	const val NORDIC_FROST = "nordic-frost"
 	const val ROSE_MIST = "rose-mist"
+	const val LIQUID_GLASS = "liquid-glass"
 
 	const val DYNAMIC = "dynamic"
 
@@ -164,6 +169,15 @@ object MeloStudioPresets {
 			previewAccent = Color(0xFFA78BFA),
 			isDark = true,
 		),
+		Descriptor(
+			id = LIQUID_DARK,
+			title = "暗夜琉璃",
+			subtitle = "深海晶透 · 冰银折光",
+			previewBackground = Color(0xFF07101F),
+			previewContainer = Color(0xFF10203A),
+			previewAccent = Color(0xFF38BDF8),
+			isDark = true,
+		),
 	)
 
 	val lightPresets = listOf(
@@ -203,6 +217,15 @@ object MeloStudioPresets {
 			previewAccent = Color(0xFFDB2777),
 			isDark = false,
 		),
+		Descriptor(
+			id = LIQUID_GLASS,
+			title = "液态琉璃",
+			subtitle = "澄澈水光 · 镜面折射",
+			previewBackground = Color(0xFFE9F2FB),
+			previewContainer = Color(0xFFF7FBFF),
+			previewAccent = Color(0xFF0071E3),
+			isDark = false,
+		),
 	)
 
 	val dynamicPresets = listOf(
@@ -220,7 +243,14 @@ object MeloStudioPresets {
 	val all = darkPresets + lightPresets + dynamicPresets
 
 	fun isLightPreset(id: String): Boolean =
-		id == PURE_LIGHT || id == WARM_VINYL || id == NORDIC_FROST || id == ROSE_MIST
+		id == PURE_LIGHT ||
+			id == WARM_VINYL ||
+			id == NORDIC_FROST ||
+			id == ROSE_MIST ||
+			id == LIQUID_GLASS
+
+	fun isLiquidGlassPreset(preset: String): Boolean =
+		preset == LIQUID_GLASS || preset == LIQUID_DARK
 }
 
 val ObsidianStudioColorScheme: ColorScheme = darkColorScheme(
@@ -519,6 +549,83 @@ val RoseMistStudioColorScheme: ColorScheme = lightColorScheme(
 	inversePrimary = Color(0xFFF9A8D4),
 )
 
+val LiquidGlassStudioColorScheme: ColorScheme = lightColorScheme(
+	primary = Color(0xFF0071E3),
+	onPrimary = Color(0xFFFFFFFF),
+	primaryContainer = Color(0xFFD6EAFF),
+	onPrimaryContainer = Color(0xFF052E5B),
+	secondary = Color(0xFF0284C7),
+	onSecondary = Color(0xFFFFFFFF),
+	secondaryContainer = Color(0xFFE0F2FE),
+	onSecondaryContainer = Color(0xFF08385C),
+	tertiary = Color(0xFF6366F1),
+	onTertiary = Color(0xFFFFFFFF),
+	tertiaryContainer = Color(0xFFE8EAFF),
+	onTertiaryContainer = Color(0xFF1F2368),
+	background = Color(0xFFE9F2FB),
+	onBackground = Color(0xFF0B1628),
+	surface = Color(0xFFE9F2FB),
+	onSurface = Color(0xFF0B1628),
+	surfaceVariant = Color(0xFFE3EEF9),
+	onSurfaceVariant = Color(0xFF3C506B),
+	surfaceDim = Color(0xFFDCE8F5),
+	surfaceBright = Color(0xFFFFFFFF),
+	surfaceContainerLowest = Color(0xFFFFFFFF),
+	surfaceContainerLow = Color(0xFFF2F7FD),
+	surfaceContainer = Color(0xFFF7FBFF),
+	surfaceContainerHigh = Color(0xFFE6F0FA),
+	surfaceContainerHighest = Color(0xFFD9E7F6),
+	outline = Color(0xFF9EB5CF),
+	outlineVariant = Color(0xFFC9DCF0),
+	error = Color(0xFFDC2626),
+	onError = Color(0xFFFFFFFF),
+	errorContainer = Color(0xFFFEE2E2),
+	onErrorContainer = Color(0xFF7F1D1D),
+	inverseSurface = Color(0xFF0B1628),
+	inverseOnSurface = Color(0xFFF7FBFF),
+	inversePrimary = Color(0xFF60A5FA),
+)
+
+val LiquidDarkStudioColorScheme: ColorScheme = darkColorScheme(
+	primary = Color(0xFF38BDF8),
+	onPrimary = Color(0xFF041C2E),
+	primaryContainer = Color(0xFF0E3958),
+	onPrimaryContainer = Color(0xFFD8F3FF),
+	secondary = Color(0xFF7DD3FC),
+	onSecondary = Color(0xFF062134),
+	secondaryContainer = Color(0xFF132A47),
+	onSecondaryContainer = Color(0xFFE0F2FE),
+	tertiary = Color(0xFF818CF8),
+	onTertiary = Color(0xFF101342),
+	tertiaryContainer = Color(0xFF21265E),
+	onTertiaryContainer = Color(0xFFE0E7FF),
+	background = Color(0xFF07101F),
+	onBackground = Color(0xFFF4F8FF),
+	surface = Color(0xFF07101F),
+	onSurface = Color(0xFFF4F8FF),
+	surfaceVariant = Color(0xFF162947),
+	onSurfaceVariant = Color(0xFFA6BDD8),
+	surfaceDim = Color(0xFF040A14),
+	surfaceBright = Color(0xFF1E355B),
+	surfaceContainerLowest = Color(0xFF040A14),
+	surfaceContainerLow = Color(0xFF0B172B),
+	surfaceContainer = Color(0xFF10203A),
+	surfaceContainerHigh = Color(0xFF162947),
+	surfaceContainerHighest = Color(0xFF1F365B),
+	outline = Color(0xFF355175),
+	outlineVariant = Color(0xFF1E3352),
+	error = Color(0xFFFB7185),
+	onError = Color(0xFF3A0712),
+	errorContainer = Color(0xFF4C111E),
+	onErrorContainer = Color(0xFFFFE4E6),
+	inverseSurface = Color(0xFFF4F8FF),
+	inverseOnSurface = Color(0xFF07101F),
+	inversePrimary = Color(0xFF0284C7),
+)
+
+val LocalIosLiquidGlass = staticCompositionLocalOf { false }
+val LocalIosStudioPreset = staticCompositionLocalOf { MeloStudioPresets.OBSIDIAN }
+
 internal fun resolveStaticStudioColorScheme(
 	id: String,
 	amoled: Boolean = false,
@@ -528,10 +635,12 @@ internal fun resolveStaticStudioColorScheme(
 		MeloStudioPresets.VINYL_GOLD -> VinylGoldStudioColorScheme
 		MeloStudioPresets.MIDNIGHT_AURORA -> MidnightAuroraStudioColorScheme
 		MeloStudioPresets.CYBER_AMETHYST -> CyberAmethystStudioColorScheme
+		MeloStudioPresets.LIQUID_DARK -> LiquidDarkStudioColorScheme
 		MeloStudioPresets.PURE_LIGHT -> PureLightStudioColorScheme
 		MeloStudioPresets.WARM_VINYL -> WarmVinylStudioColorScheme
 		MeloStudioPresets.NORDIC_FROST -> NordicFrostStudioColorScheme
 		MeloStudioPresets.ROSE_MIST -> RoseMistStudioColorScheme
+		MeloStudioPresets.LIQUID_GLASS -> LiquidGlassStudioColorScheme
 		else -> null
 	} ?: return null
 
@@ -548,7 +657,7 @@ internal fun resolveStaticStudioColorScheme(
 	}
 }
 
-private val ColorScheme.isMeloDark: Boolean
+internal val ColorScheme.isMeloDark: Boolean
 	get() = background.luminance() < 0.5f
 
 val ColorScheme.meloGoldText: Color
@@ -561,14 +670,56 @@ val ColorScheme.meloGoldBorder: Color
 	get() = if (isMeloDark) Color(0xFFFACC15).copy(alpha = 0.34f) else Color(0xFFD97706).copy(alpha = 0.28f)
 
 val ColorScheme.meloGlassSurface: Color
-	get() = if (isMeloDark) {
+	@Composable
+	get() = if (LocalIosLiquidGlass.current) {
+		if (isMeloDark) {
+			surfaceContainer.copy(alpha = 0.72f)
+		} else {
+			Color(0xFFF7FBFF).copy(alpha = 0.76f)
+		}
+	} else if (isMeloDark) {
 		surfaceContainer.copy(alpha = 0.95f)
 	} else {
 		surfaceContainer.copy(alpha = 0.97f)
 	}
 
+val ColorScheme.meloCardSurface: Color
+	@Composable
+	get() = if (LocalIosLiquidGlass.current) {
+		if (isMeloDark) {
+			surfaceContainer.copy(alpha = 0.62f)
+		} else {
+			Color.White.copy(alpha = 0.68f)
+		}
+	} else {
+		surfaceContainer
+	}
+
+val ColorScheme.meloSheetSurface: Color
+	@Composable
+	get() = if (LocalIosLiquidGlass.current) {
+		if (isMeloDark) {
+			Color(0xFF0C1A30).copy(alpha = 0.90f)
+		} else {
+			Color(0xFFF4F9FF).copy(alpha = 0.92f)
+		}
+	} else {
+		background
+	}
+
+val ColorScheme.meloScreenCanvasColor: Color
+	@Composable
+	get() = if (LocalIosLiquidGlass.current) Color.Transparent else background
+
 val ColorScheme.meloSubtleBorder: Color
-	get() = if (isMeloDark) {
+	@Composable
+	get() = if (LocalIosLiquidGlass.current) {
+		if (isMeloDark) {
+			Color.White.copy(alpha = 0.22f)
+		} else {
+			Color.White.copy(alpha = 0.76f)
+		}
+	} else if (isMeloDark) {
 		Color.White.copy(alpha = 0.09f)
 	} else {
 		Color(0xFF0F172A).copy(alpha = 0.08f)
@@ -576,6 +727,133 @@ val ColorScheme.meloSubtleBorder: Color
 
 val ColorScheme.meloPositive: Color
 	get() = if (isMeloDark) Color(0xFF4ADE80) else Color(0xFF15803D)
+
+private val IosLiquidDarkBorderBrush: Brush = Brush.linearGradient(
+	colors = listOf(
+		Color.White.copy(alpha = 0.34f),
+		Color(0xFF7DD3FC).copy(alpha = 0.16f),
+		Color.White.copy(alpha = 0.08f),
+	),
+)
+
+private val IosLiquidLightBorderBrush: Brush = Brush.linearGradient(
+	colors = listOf(
+		Color.White.copy(alpha = 0.92f),
+		Color(0xFFBFDBFE).copy(alpha = 0.50f),
+		Color.White.copy(alpha = 0.38f),
+	),
+)
+
+private val IosLiquidDarkSheenBrush: Brush = Brush.verticalGradient(
+	0.0f to Color.White.copy(alpha = 0.11f),
+	0.42f to Color(0xFF7DD3FC).copy(alpha = 0.04f),
+	1.0f to Color.Transparent,
+)
+
+private val IosLiquidLightSheenBrush: Brush = Brush.verticalGradient(
+	0.0f to Color.White.copy(alpha = 0.56f),
+	0.45f to Color.White.copy(alpha = 0.14f),
+	1.0f to Color.Transparent,
+)
+
+private val IosLiquidDarkCardBorder = BorderStroke(0.8.dp, IosLiquidDarkBorderBrush)
+private val IosLiquidLightCardBorder = BorderStroke(0.8.dp, IosLiquidLightBorderBrush)
+private val IosLiquidDarkChromeBorder = BorderStroke(0.9.dp, IosLiquidDarkBorderBrush)
+private val IosLiquidLightChromeBorder = BorderStroke(0.9.dp, IosLiquidLightBorderBrush)
+
+fun iosLiquidBorderBrush(isDark: Boolean): Brush =
+	if (isDark) IosLiquidDarkBorderBrush else IosLiquidLightBorderBrush
+
+fun iosLiquidSheenBrush(isDark: Boolean): Brush =
+	if (isDark) IosLiquidDarkSheenBrush else IosLiquidLightSheenBrush
+
+internal fun iosLiquidCardBorder(isDark: Boolean): BorderStroke =
+	if (isDark) IosLiquidDarkCardBorder else IosLiquidLightCardBorder
+
+internal fun iosLiquidChromeBorder(isDark: Boolean): BorderStroke =
+	if (isDark) IosLiquidDarkChromeBorder else IosLiquidLightChromeBorder
+
+@Composable
+internal fun iosSurfaceBorder(
+	fallbackColor: Color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f),
+	width: Dp = IosHairlineWidth,
+): BorderStroke = if (LocalIosLiquidGlass.current) {
+	iosLiquidCardBorder(MaterialTheme.colorScheme.isMeloDark)
+} else {
+	BorderStroke(width, fallbackColor)
+}
+
+@Composable
+internal fun Modifier.iosLiquidSurfaceSheen(): Modifier = if (LocalIosLiquidGlass.current) {
+	this.background(iosLiquidSheenBrush(MaterialTheme.colorScheme.isMeloDark))
+} else {
+	this
+}
+
+@Composable
+internal fun meloModalSheetColor(fallback: Color = MaterialTheme.colorScheme.background): Color =
+	if (LocalIosLiquidGlass.current) MaterialTheme.colorScheme.meloSheetSurface else fallback
+
+/**
+ * 液态琉璃全屏柔和流体网格底图（使用 graphicsLayer 隔离渲染层 + drawWithCache 零逐帧分配）。
+ */
+@Composable
+fun IosLiquidBackdrop(modifier: Modifier = Modifier) {
+	val baseBg = MaterialTheme.colorScheme.background
+	val isDark = MaterialTheme.colorScheme.isMeloDark
+
+	Box(
+		modifier = modifier
+			.fillMaxSize()
+			.graphicsLayer()
+			.drawWithCache {
+				val w = size.width
+				val h = size.height
+				val maxDim = max(w, h).coerceAtLeast(1f)
+				val orb1Center = Offset(w * 0.16f, h * 0.14f)
+				val orb1Radius = maxDim * 0.68f
+				val orb2Center = Offset(w * 0.88f, h * 0.24f)
+				val orb2Radius = maxDim * 0.60f
+				val orb3Center = Offset(w * 0.62f, h * 0.82f)
+				val orb3Radius = maxDim * 0.66f
+
+				val orb1Brush = Brush.radialGradient(
+					colors = listOf(
+						if (isDark) Color(0xFF0EA5E9).copy(alpha = 0.25f)
+						else Color(0xFFBAE6FD).copy(alpha = 0.58f),
+						Color.Transparent,
+					),
+					center = orb1Center,
+					radius = orb1Radius,
+				)
+				val orb2Brush = Brush.radialGradient(
+					colors = listOf(
+						if (isDark) Color(0xFF38BDF8).copy(alpha = 0.18f)
+						else Color(0xFF93C5FD).copy(alpha = 0.44f),
+						Color.Transparent,
+					),
+					center = orb2Center,
+					radius = orb2Radius,
+				)
+				val orb3Brush = Brush.radialGradient(
+					colors = listOf(
+						if (isDark) Color(0xFF4F46E5).copy(alpha = 0.18f)
+						else Color(0xFFC7D2FE).copy(alpha = 0.42f),
+						Color.Transparent,
+					),
+					center = orb3Center,
+					radius = orb3Radius,
+				)
+
+				onDrawBehind {
+					drawRect(color = baseBg)
+					drawCircle(brush = orb1Brush, radius = orb1Radius, center = orb1Center)
+					drawCircle(brush = orb2Brush, radius = orb2Radius, center = orb2Center)
+					drawCircle(brush = orb3Brush, radius = orb3Radius, center = orb3Center)
+				}
+			},
+	)
+}
 
 fun TextStyle.tabularNums(): TextStyle = copy(fontFeatureSettings = "tnum")
 
@@ -794,26 +1072,34 @@ fun MeloKeepIosTheme(
 		IosThemeMode.DARK -> true
 		IosThemeMode.LIGHT -> false
 	}
-	val scheme = remember(studioPreset, seedColor, isDark, amoledBlack, forceDark) {
+	val (effectivePreset, scheme) = remember(studioPreset, seedColor, isDark, amoledBlack, forceDark) {
 		if (studioPreset == MeloStudioPresets.DYNAMIC) {
-			buildMeloColorScheme(seedColor, isDark, amoledBlack)
+			MeloStudioPresets.DYNAMIC to buildMeloColorScheme(seedColor, isDark, amoledBlack)
 		} else {
 			val staticScheme = resolveStaticStudioColorScheme(studioPreset, amoledBlack)
 			when {
-				staticScheme == null -> resolveStaticStudioColorScheme(MeloStudioPresets.OBSIDIAN, amoledBlack)
-					?: ObsidianStudioColorScheme
-				forceDark && !staticScheme.isMeloDark ->
+				staticScheme == null -> MeloStudioPresets.OBSIDIAN to (
 					resolveStaticStudioColorScheme(MeloStudioPresets.OBSIDIAN, amoledBlack)
 						?: ObsidianStudioColorScheme
-				else -> staticScheme
+					)
+				forceDark && !staticScheme.isMeloDark -> MeloStudioPresets.OBSIDIAN to (
+					resolveStaticStudioColorScheme(MeloStudioPresets.OBSIDIAN, amoledBlack)
+						?: ObsidianStudioColorScheme
+					)
+				else -> studioPreset to staticScheme
 			}
 		}
 	}
-	MaterialTheme(
-		colorScheme = scheme,
-		typography = Typography(),
-		content = content,
-	)
+	CompositionLocalProvider(
+		LocalIosStudioPreset provides effectivePreset,
+		LocalIosLiquidGlass provides MeloStudioPresets.isLiquidGlassPreset(effectivePreset),
+	) {
+		MaterialTheme(
+			colorScheme = scheme,
+			typography = Typography(),
+			content = content,
+		)
+	}
 }
 
 /**
@@ -1180,15 +1466,25 @@ fun MeloSegmentedRow(
 	trailing: @Composable (() -> Unit)? = null,
 	modifier: Modifier = Modifier,
 ) {
+	val isLiquid = LocalIosLiquidGlass.current
+	val isDark = MaterialTheme.colorScheme.isMeloDark
 	val container = if (selected) {
-		MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.78f)
+		MaterialTheme.colorScheme.primaryContainer.copy(alpha = if (isLiquid) 0.74f else 0.78f)
 	} else {
-		MaterialTheme.colorScheme.surfaceContainer
+		MaterialTheme.colorScheme.meloCardSurface
 	}
 	val contentColor = if (selected) {
 		MaterialTheme.colorScheme.onPrimaryContainer
 	} else {
 		MaterialTheme.colorScheme.onSurface
+	}
+	val rowBorder = if (selected) {
+		BorderStroke(
+			width = if (isLiquid) 0.75.dp else IosHairlineWidth,
+			color = MaterialTheme.colorScheme.primary.copy(alpha = 0.40f),
+		)
+	} else {
+		iosSurfaceBorder(fallbackColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.30f))
 	}
 	Surface(
 		modifier = modifier
@@ -1201,17 +1497,12 @@ fun MeloSegmentedRow(
 		shape = shape,
 		color = container,
 		contentColor = contentColor,
-		border = BorderStroke(
-			width = IosHairlineWidth,
-			color = if (selected) {
-				MaterialTheme.colorScheme.primary.copy(alpha = 0.40f)
-			} else {
-				MaterialTheme.colorScheme.outline.copy(alpha = 0.30f)
-			},
-		),
+		border = rowBorder,
 	) {
 		Row(
-			modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+			modifier = Modifier
+				.then(if (!selected && isLiquid) Modifier.background(iosLiquidSheenBrush(isDark)) else Modifier)
+				.padding(horizontal = 14.dp, vertical = 10.dp),
 			verticalAlignment = Alignment.CenterVertically,
 		) {
 			if (leading != null) {
@@ -1268,8 +1559,8 @@ fun IosConnectionStatusPill(
 			.clip(CircleShape)
 			.clickable(onClick = onClick),
 		shape = CircleShape,
-		color = MaterialTheme.colorScheme.surfaceContainer,
-		border = BorderStroke(IosHairlineWidth, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
+		color = MaterialTheme.colorScheme.meloCardSurface,
+		border = iosSurfaceBorder(fallbackColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
 	) {
 		Row(
 			modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
@@ -1351,12 +1642,14 @@ fun IosStudioUnconfiguredCard(
 	) {
 		Surface(
 			modifier = Modifier.widthIn(max = 400.dp).fillMaxWidth(),
-			color = MaterialTheme.colorScheme.surfaceContainer,
-			border = BorderStroke(IosHairlineWidth, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
+			color = MaterialTheme.colorScheme.meloCardSurface,
+			border = iosSurfaceBorder(),
 			shape = RoundedCornerShape(14.dp),
 		) {
 			Column(
-				modifier = Modifier.padding(horizontal = 22.dp, vertical = 24.dp),
+				modifier = Modifier
+					.iosLiquidSurfaceSheen()
+					.padding(horizontal = 22.dp, vertical = 24.dp),
 				horizontalAlignment = Alignment.CenterHorizontally,
 				verticalArrangement = Arrangement.spacedBy(10.dp),
 			) {

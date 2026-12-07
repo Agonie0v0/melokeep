@@ -112,7 +112,9 @@ import paige.navic.ui.icons.outlined.Shuffle
 import paige.navic.ui.icons.outlined.Star
 import paige.navic.ui.theme.MeloBottomChromeClearance
 import paige.navic.ui.theme.defaultFont
+import paige.navic.ui.theme.meloCardSurface
 import paige.navic.ui.theme.meloGoldText
+import paige.navic.ui.theme.meloScreenCanvasColor
 import paige.navic.ui.theme.tabularNums
 import paige.navic.util.toFileSize
 
@@ -507,7 +509,7 @@ internal fun LibraryLocalDetailView(
 	Box(
 		modifier = Modifier
 			.fillMaxSize()
-			.background(MaterialTheme.colorScheme.background)
+			.background(MaterialTheme.colorScheme.meloScreenCanvasColor)
 	) {
 		when (route) {
 			LibraryLocalDetailRoute.Favorites -> Column(Modifier.fillMaxSize()) {
@@ -747,7 +749,7 @@ private fun LocalQuickTile(
 		onClick = onClick,
 		modifier = modifier,
 		shape = RoundedCornerShape(14.dp),
-		color = MaterialTheme.colorScheme.surfaceContainer,
+		color = MaterialTheme.colorScheme.meloCardSurface,
 		border = libraryHairlineBorder()
 	) {
 		Row(
@@ -1221,7 +1223,7 @@ private fun LocalArtistsContent(
 				Surface(
 					onClick = { onOpenArtist(artist) },
 					shape = libraryGroupedItemShape(isFirst, isLast),
-					color = MaterialTheme.colorScheme.surfaceContainer,
+					color = MaterialTheme.colorScheme.meloCardSurface,
 					modifier = Modifier.fillMaxWidth()
 				) {
 					Column {
@@ -1364,7 +1366,7 @@ private fun LocalPlaylistsContent(
 				Surface(
 					onClick = { onOpen(playlist) },
 					shape = libraryGroupedItemShape(isFirst, isLast),
-					color = MaterialTheme.colorScheme.surfaceContainer,
+					color = MaterialTheme.colorScheme.meloCardSurface,
 					modifier = Modifier.fillMaxWidth()
 				) {
 					Column {
@@ -1451,10 +1453,11 @@ private fun LocalTrackRowContent(
 		).joinToString(" · ").ifBlank { "未知歌手" }
 	}
 	val isDownloaded = download?.status == DownloadStatus.DOWNLOADED
-	val rowBgColor = when {
+	val baseRowColor = MaterialTheme.colorScheme.meloCardSurface
+	val highlightTint = when {
 		selecting && selected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f)
 		isPlaying -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.22f)
-		else -> MaterialTheme.colorScheme.surfaceContainer
+		else -> Color.Transparent
 	}
 
 	MeloSwipeableSongRow(
@@ -1465,8 +1468,14 @@ private fun LocalTrackRowContent(
 		Row(
 			modifier = Modifier
 				.fillMaxWidth()
-				.background(MaterialTheme.colorScheme.surfaceContainer)
-				.background(rowBgColor)
+				.background(baseRowColor)
+				.then(
+					if (highlightTint != Color.Transparent) {
+						Modifier.background(highlightTint)
+					} else {
+						Modifier
+					}
+				)
 				.combinedClickable(onClick = onClick, onLongClick = onLongClick)
 				.padding(horizontal = 12.dp, vertical = 10.dp),
 			verticalAlignment = Alignment.CenterVertically,
@@ -1678,7 +1687,7 @@ private fun LocalTrackListView(
 						color = when {
 							multi && isSelected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f)
 							currentPlayingSongId == item.song.id -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.22f)
-							else -> MaterialTheme.colorScheme.surfaceContainer
+							else -> MaterialTheme.colorScheme.meloCardSurface
 						}
 					) {
 						Column {
@@ -2093,7 +2102,7 @@ private fun LocalServerFilesSection(
 						color = when {
 							checked -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f)
 							isPlayingThis -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.22f)
-							else -> MaterialTheme.colorScheme.surfaceContainer
+							else -> MaterialTheme.colorScheme.meloCardSurface
 						}
 					) {
 						Column {
@@ -2142,7 +2151,7 @@ private fun BreadcrumbPill(
 		color = if (active) {
 			MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
 		} else {
-			MaterialTheme.colorScheme.surfaceContainer
+			MaterialTheme.colorScheme.meloCardSurface
 		},
 		border = BorderStroke(
 			MeloHairlineWidth,
@@ -2179,7 +2188,7 @@ private fun ServerFolderCard(
 			onLongClick = onLongClick
 		),
 		shape = RoundedCornerShape(14.dp),
-		color = MaterialTheme.colorScheme.surfaceContainer,
+		color = MaterialTheme.colorScheme.meloCardSurface,
 		border = libraryHairlineBorder()
 	) {
 		Row(
@@ -2251,10 +2260,11 @@ private fun ServerAudioFileRowContent(
 		listOfNotNull(artist, album, codec, size, lockHint).joinToString(" · ").ifBlank { file.name }
 	}
 	val isDownloaded = download?.status == DownloadStatus.DOWNLOADED
-	val rowBgColor = when {
+	val baseRowColor = MaterialTheme.colorScheme.meloCardSurface
+	val highlightTint = when {
 		checked -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f)
 		isCurrentTrack -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.22f)
-		else -> MaterialTheme.colorScheme.surfaceContainer
+		else -> Color.Transparent
 	}
 
 	MeloSwipeableSongRow(
@@ -2266,8 +2276,14 @@ private fun ServerAudioFileRowContent(
 		Row(
 			modifier = Modifier
 				.fillMaxWidth()
-				.background(MaterialTheme.colorScheme.surfaceContainer)
-				.background(rowBgColor)
+				.background(baseRowColor)
+				.then(
+					if (highlightTint != Color.Transparent) {
+						Modifier.background(highlightTint)
+					} else {
+						Modifier
+					}
+				)
 				.combinedClickable(
 					onClick = onPlay,
 					onLongClick = onToggleCheck

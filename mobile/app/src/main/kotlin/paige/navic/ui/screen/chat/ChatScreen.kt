@@ -42,6 +42,9 @@ import paige.navic.ui.core.UiState
 import paige.navic.ui.screen.chat.component.ChatInputBar
 import paige.navic.ui.screen.chat.component.ChatMessageItem
 import paige.navic.ui.screen.chat.viewmodel.ChatViewModel
+import paige.navic.ui.theme.LocalMeloLiquidGlass
+import paige.navic.ui.theme.meloGlassSurface
+import paige.navic.ui.theme.meloScreenCanvasColor
 
 @Composable
 fun ChatScreen() {
@@ -75,6 +78,7 @@ fun ChatScreen() {
 	}
 
 	Scaffold(
+		containerColor = MaterialTheme.colorScheme.meloScreenCanvasColor,
 		topBar = {
 			NestedTopBar(
 				title = { Text(stringResource(R.string.title_chat)) },
@@ -90,7 +94,11 @@ fun ChatScreen() {
 		},
 		bottomBar = {
 			BottomAppBar(
-				containerColor = MaterialTheme.colorScheme.surface,
+				containerColor = if (LocalMeloLiquidGlass.current) {
+					MaterialTheme.colorScheme.meloGlassSurface
+				} else {
+					MaterialTheme.colorScheme.surface
+				},
 				contentPadding = PaddingValues(10.dp)
 			) {
 				ChatInputBar(

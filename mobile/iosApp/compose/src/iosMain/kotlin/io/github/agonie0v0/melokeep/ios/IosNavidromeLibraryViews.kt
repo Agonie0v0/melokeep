@@ -681,7 +681,7 @@ private fun NavOverviewContent(
 						val rowColor = if (track.id == currentTrackId) {
 							MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.22f)
 						} else {
-							MaterialTheme.colorScheme.surfaceContainer
+							MaterialTheme.colorScheme.meloCardSurface
 						}
 						IosLibTrackRowContent(
 							track = track,
@@ -738,7 +738,7 @@ private fun NavQuickTile(
 ) {
 	Surface(
 		shape = RoundedCornerShape(14.dp),
-		color = MaterialTheme.colorScheme.surfaceContainer,
+		color = MaterialTheme.colorScheme.meloCardSurface,
 		border = iosLibHairlineBorder(),
 		modifier = modifier
 			.clip(RoundedCornerShape(14.dp))
@@ -794,8 +794,8 @@ private fun NavVinylAlbumCard(
 
 	Surface(
 		shape = RoundedCornerShape(16.dp),
-		color = MaterialTheme.colorScheme.surfaceContainer,
-		border = BorderStroke(IosHairlineWidth, subtleBorder),
+		color = MaterialTheme.colorScheme.meloCardSurface,
+		border = iosLibHairlineBorder(),
 		modifier = Modifier
 			.width(192.dp)
 			.clip(RoundedCornerShape(16.dp))
@@ -893,7 +893,7 @@ private fun NavPlaylistPosterCard(
 ) {
 	Surface(
 		shape = RoundedCornerShape(14.dp),
-		color = MaterialTheme.colorScheme.surfaceContainer,
+		color = MaterialTheme.colorScheme.meloCardSurface,
 		border = iosLibHairlineBorder(),
 		modifier = modifier
 			.clip(RoundedCornerShape(14.dp))
@@ -1086,7 +1086,7 @@ private fun NavAlbumsSubContent(
 				}
 				Surface(
 					shape = iosLibGroupedItemShape(isFirst, isLast),
-					color = MaterialTheme.colorScheme.surfaceContainer,
+					color = MaterialTheme.colorScheme.meloCardSurface,
 					modifier = Modifier
 						.fillMaxWidth()
 						.clip(iosLibGroupedItemShape(isFirst, isLast))
@@ -1282,7 +1282,7 @@ private fun NavArtistsSubContent(
 				val isLast = idx == artists.lastIndex
 				Surface(
 					shape = iosLibGroupedItemShape(isFirst, isLast),
-					color = MaterialTheme.colorScheme.surfaceContainer,
+					color = MaterialTheme.colorScheme.meloCardSurface,
 					modifier = Modifier
 						.fillMaxWidth()
 						.clip(iosLibGroupedItemShape(isFirst, isLast))
@@ -1409,7 +1409,7 @@ private fun NavSongsSubContent(
 							color = if (multiSelecting) {
 								MaterialTheme.colorScheme.primaryContainer
 							} else {
-								MaterialTheme.colorScheme.surfaceContainer
+								MaterialTheme.colorScheme.meloCardSurface
 							},
 							border = iosLibHairlineBorder(),
 							modifier = Modifier
@@ -1534,7 +1534,7 @@ private fun NavSongsSubContent(
 					val rowColor = when {
 						multiSelecting && isSelected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f)
 						currentTrackId == track.id -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.22f)
-						else -> MaterialTheme.colorScheme.surfaceContainer
+						else -> MaterialTheme.colorScheme.meloCardSurface
 					}
 					val rowShape = iosLibGroupedItemShape(isFirst, isLast)
 					Surface(
@@ -1709,7 +1709,7 @@ private fun NavSongCardTile(
 		color = when {
 			isSelecting && isSelected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.30f)
 			isPlaying -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.32f)
-			else -> MaterialTheme.colorScheme.surfaceContainer
+			else -> MaterialTheme.colorScheme.meloCardSurface
 		},
 		border = BorderStroke(
 			IosHairlineWidth,
@@ -1929,7 +1929,7 @@ private fun NavToolbarSortPill(
 ) {
 	Surface(
 		shape = CircleShape,
-		color = MaterialTheme.colorScheme.surfaceContainer,
+		color = MaterialTheme.colorScheme.meloCardSurface,
 		border = iosLibHairlineBorder(),
 		modifier = Modifier
 			.height(32.dp)
@@ -1965,7 +1965,7 @@ private fun NavToolbarViewToggle(
 ) {
 	Surface(
 		shape = CircleShape,
-		color = MaterialTheme.colorScheme.surfaceContainer,
+		color = MaterialTheme.colorScheme.meloCardSurface,
 		border = iosLibHairlineBorder(),
 		modifier = Modifier
 			.size(32.dp)
@@ -2125,7 +2125,7 @@ private fun NavSearchResultsContent(
 						val rowColor = when {
 							multiSelecting && isSelected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f)
 							track.id == currentTrackId -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.22f)
-							else -> MaterialTheme.colorScheme.surfaceContainer
+							else -> MaterialTheme.colorScheme.meloCardSurface
 						}
 						IosLibTrackRowContent(
 							track = track,
@@ -2266,7 +2266,10 @@ internal fun IosLibNavidromeServerSheet(
 	var testing by remember { mutableStateOf(false) }
 	var errorMsg by remember { mutableStateOf<String?>(null) }
 
-	ModalBottomSheet(onDismissRequest = onDismiss) {
+	ModalBottomSheet(
+		onDismissRequest = onDismiss,
+		containerColor = meloModalSheetColor(fallback = MaterialTheme.colorScheme.surfaceContainerLow),
+	) {
 		Column(
 			modifier = Modifier
 				.fillMaxWidth()
@@ -2433,7 +2436,10 @@ internal fun IosLibNavAddToPlaylistSheet(
 	onDismiss: () -> Unit,
 ) {
 	var newName by remember { mutableStateOf("") }
-	ModalBottomSheet(onDismissRequest = onDismiss) {
+	ModalBottomSheet(
+		onDismissRequest = onDismiss,
+		containerColor = meloModalSheetColor(fallback = MaterialTheme.colorScheme.surfaceContainerLow),
+	) {
 		Column(
 			modifier = Modifier
 				.fillMaxWidth()

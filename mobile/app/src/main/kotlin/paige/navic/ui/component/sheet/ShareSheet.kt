@@ -32,6 +32,8 @@ import paige.navic.R
 import paige.navic.ui.icons.Icons
 import paige.navic.ui.icons.outlined.Delete
 import paige.navic.ui.icons.outlined.Share
+import paige.navic.ui.theme.LocalMeloLiquidGlass
+import paige.navic.ui.theme.meloGlassSurface
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -50,7 +52,11 @@ fun ShareSheet(
 	ModalBottomSheet(
 		onDismissRequest = onDismissRequest,
 		dragHandle = null,
-		containerColor = MaterialTheme.colorScheme.surface,
+		containerColor = if (LocalMeloLiquidGlass.current) {
+			MaterialTheme.colorScheme.meloGlassSurface
+		} else {
+			MaterialTheme.colorScheme.surface
+		},
 		sheetState = rememberBottomSheetState(
 			initialValue = SheetValue.Hidden,
 			enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded)

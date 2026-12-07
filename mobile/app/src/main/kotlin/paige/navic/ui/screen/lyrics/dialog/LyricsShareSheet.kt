@@ -87,6 +87,8 @@ import paige.navic.ui.icons.outlined.Picker
 import paige.navic.ui.icons.outlined.Share
 import paige.navic.ui.theme.blue
 import paige.navic.ui.theme.defaultFont
+import paige.navic.ui.theme.LocalMeloLiquidGlass
+import paige.navic.ui.theme.meloGlassSurface
 import paige.navic.ui.theme.pink
 import paige.navic.ui.theme.positive
 import paige.navic.ui.theme.purple
@@ -151,7 +153,11 @@ fun LyricsShareSheet(
 	ModalBottomSheet(
 		onDismissRequest = onDismiss,
 		sheetState = sheetState,
-		containerColor = MaterialTheme.colorScheme.surface,
+		containerColor = if (LocalMeloLiquidGlass.current) {
+			MaterialTheme.colorScheme.meloGlassSurface
+		} else {
+			MaterialTheme.colorScheme.surface
+		},
 		dragHandle = null
 	) {
 		Column(

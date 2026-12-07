@@ -174,7 +174,7 @@ internal fun IosLibAlbumDetailScreen(
 	Box(
 		modifier = Modifier
 			.fillMaxSize()
-			.background(MaterialTheme.colorScheme.background),
+			.background(MaterialTheme.colorScheme.meloScreenCanvasColor),
 	) {
 		Column(modifier = Modifier.fillMaxSize()) {
 			IosCleanTopBar(
@@ -211,11 +211,15 @@ internal fun IosLibAlbumDetailScreen(
 				}
 
 				else -> {
+					val isLiquid = LocalIosLiquidGlass.current
 					val headerTopColor = MaterialTheme.colorScheme.surfaceContainerHigh
-					val headerBgColor = MaterialTheme.colorScheme.background
-					val headerBrush = remember(headerTopColor, headerBgColor) {
+					val headerBgColor = MaterialTheme.colorScheme.meloScreenCanvasColor
+					val headerBrush = remember(headerTopColor, headerBgColor, isLiquid) {
 						Brush.verticalGradient(
-							colors = listOf(headerTopColor.copy(alpha = 0.65f), headerBgColor),
+							colors = listOf(
+								headerTopColor.copy(alpha = if (isLiquid) 0.36f else 0.65f),
+								headerBgColor,
+							),
 						)
 					}
 					val totalDurationMs = remember(tracks) { tracks.sumOf { it.durationMs } }
@@ -337,7 +341,7 @@ internal fun IosLibAlbumDetailScreen(
 								val rowColor = when {
 									multiSelecting && isSelected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f)
 									currentTrackId == track.id -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.22f)
-									else -> MaterialTheme.colorScheme.surfaceContainer
+									else -> MaterialTheme.colorScheme.meloCardSurface
 								}
 								Surface(
 									shape = rowShape,
@@ -554,7 +558,7 @@ internal fun IosLibPlaylistDetailScreen(
 	Box(
 		modifier = Modifier
 			.fillMaxSize()
-			.background(MaterialTheme.colorScheme.background),
+			.background(MaterialTheme.colorScheme.meloScreenCanvasColor),
 	) {
 		Column(modifier = Modifier.fillMaxSize()) {
 			IosCleanTopBar(
@@ -639,11 +643,15 @@ internal fun IosLibPlaylistDetailScreen(
 					CircularProgressIndicator()
 				}
 			} else {
+				val isLiquid = LocalIosLiquidGlass.current
 				val headerTopColor = MaterialTheme.colorScheme.surfaceContainerHigh
-				val headerBgColor = MaterialTheme.colorScheme.background
-				val headerBrush = remember(headerTopColor, headerBgColor) {
+				val headerBgColor = MaterialTheme.colorScheme.meloScreenCanvasColor
+				val headerBrush = remember(headerTopColor, headerBgColor, isLiquid) {
 					Brush.verticalGradient(
-						colors = listOf(headerTopColor.copy(alpha = 0.65f), headerBgColor),
+						colors = listOf(
+							headerTopColor.copy(alpha = if (isLiquid) 0.36f else 0.65f),
+							headerBgColor,
+						),
 					)
 				}
 				val totalDurationMs = remember(tracks) { tracks.sumOf { it.durationMs } }
@@ -739,7 +747,7 @@ internal fun IosLibPlaylistDetailScreen(
 							val rowColor = when {
 								multiSelecting && isSelected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f)
 								currentTrackId == track.id -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.22f)
-								else -> MaterialTheme.colorScheme.surfaceContainer
+								else -> MaterialTheme.colorScheme.meloCardSurface
 							}
 							Surface(
 								shape = rowShape,
@@ -1120,7 +1128,7 @@ internal fun IosLibArtistDetailScreen(
 	Box(
 		modifier = Modifier
 			.fillMaxSize()
-			.background(MaterialTheme.colorScheme.background),
+			.background(MaterialTheme.colorScheme.meloScreenCanvasColor),
 	) {
 		Column(modifier = Modifier.fillMaxSize()) {
 			IosCleanTopBar(
@@ -1143,11 +1151,15 @@ internal fun IosLibArtistDetailScreen(
 					CircularProgressIndicator()
 				}
 			} else {
+				val isLiquid = LocalIosLiquidGlass.current
 				val headerTopColor = MaterialTheme.colorScheme.surfaceContainerHigh
-				val headerBgColor = MaterialTheme.colorScheme.background
-				val headerBrush = remember(headerTopColor, headerBgColor) {
+				val headerBgColor = MaterialTheme.colorScheme.meloScreenCanvasColor
+				val headerBrush = remember(headerTopColor, headerBgColor, isLiquid) {
 					Brush.verticalGradient(
-						colors = listOf(headerTopColor.copy(alpha = 0.65f), headerBgColor),
+						colors = listOf(
+							headerTopColor.copy(alpha = if (isLiquid) 0.36f else 0.65f),
+							headerBgColor,
+						),
 					)
 				}
 
@@ -1270,7 +1282,7 @@ internal fun IosLibArtistDetailScreen(
 							val rowColor = when {
 								multiSelecting && isSelected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f)
 								currentTrackId == track.id -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.22f)
-								else -> MaterialTheme.colorScheme.surfaceContainer
+								else -> MaterialTheme.colorScheme.meloCardSurface
 							}
 							Surface(
 								shape = rowShape,
@@ -1539,7 +1551,7 @@ internal fun IosLibNavFavoritesScreen(
 	Box(
 		modifier = Modifier
 			.fillMaxSize()
-			.background(MaterialTheme.colorScheme.background),
+			.background(MaterialTheme.colorScheme.meloScreenCanvasColor),
 	) {
 		Column(modifier = Modifier.fillMaxSize()) {
 			IosCleanTopBar(
@@ -1550,7 +1562,11 @@ internal fun IosLibNavFavoritesScreen(
 			// 三栏切换胶囊
 			Surface(
 				shape = CircleShape,
-				color = MaterialTheme.colorScheme.surfaceContainerHigh,
+				color = if (LocalIosLiquidGlass.current) {
+					MaterialTheme.colorScheme.meloGlassSurface
+				} else {
+					MaterialTheme.colorScheme.surfaceContainerHigh
+				},
 				border = iosLibHairlineBorder(),
 				modifier = Modifier
 					.fillMaxWidth()
@@ -1668,7 +1684,7 @@ internal fun IosLibNavFavoritesScreen(
 							val rowColor = when {
 								multiSelecting && isSelected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f)
 								currentTrackId == track.id -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.22f)
-								else -> MaterialTheme.colorScheme.surfaceContainer
+								else -> MaterialTheme.colorScheme.meloCardSurface
 							}
 							Surface(
 								shape = rowShape,
@@ -1814,7 +1830,7 @@ internal fun IosLibNavFavoritesScreen(
 							val isLast = idx == artists.lastIndex
 							Surface(
 								shape = iosLibGroupedItemShape(isFirst, isLast),
-								color = MaterialTheme.colorScheme.surfaceContainer,
+								color = MaterialTheme.colorScheme.meloCardSurface,
 								modifier = Modifier
 									.fillMaxWidth()
 									.clip(iosLibGroupedItemShape(isFirst, isLast))
@@ -1953,7 +1969,7 @@ private fun DetailCollectionActionBar(
 
 		Surface(
 			shape = CircleShape,
-			color = MaterialTheme.colorScheme.surfaceContainer,
+			color = MaterialTheme.colorScheme.meloCardSurface,
 			border = iosLibHairlineBorder(),
 			modifier = Modifier
 				.weight(1f)
@@ -1986,7 +2002,7 @@ private fun DetailCollectionActionBar(
 
 		Surface(
 			shape = CircleShape,
-			color = MaterialTheme.colorScheme.surfaceContainer,
+			color = MaterialTheme.colorScheme.meloCardSurface,
 			border = iosLibHairlineBorder(),
 			modifier = Modifier
 				.size(42.dp)
@@ -2000,7 +2016,7 @@ private fun DetailCollectionActionBar(
 
 		Surface(
 			shape = CircleShape,
-			color = if (multiSelecting) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
+			color = if (multiSelecting) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.meloCardSurface,
 			border = iosLibHairlineBorder(),
 			modifier = Modifier
 				.size(42.dp)
@@ -2122,7 +2138,7 @@ fun IosDailyMixSheet(
 	ModalBottomSheet(
 		onDismissRequest = onDismiss,
 		shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-		containerColor = MaterialTheme.colorScheme.surface,
+		containerColor = meloModalSheetColor(fallback = MaterialTheme.colorScheme.surface),
 	) {
 		IosDailyRecommendContent(
 			libState = libState,
@@ -2508,7 +2524,7 @@ internal fun IosDailyRecommendContent(
 						val rowColor = when {
 							multiSelecting && isSelected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f)
 							track.id == playerState.currentTrack?.id -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.22f)
-							else -> MaterialTheme.colorScheme.surfaceContainer
+							else -> MaterialTheme.colorScheme.meloCardSurface
 						}
 
 						Surface(
@@ -3086,7 +3102,7 @@ private fun IosDailyRecommendActionBar(
 			Surface(
 				shape = CircleShape,
 				color = if (canBatchImport) {
-					MaterialTheme.colorScheme.surfaceContainer
+					MaterialTheme.colorScheme.meloCardSurface
 				} else {
 					MaterialTheme.colorScheme.meloPositive.copy(alpha = 0.12f)
 				},
@@ -3123,7 +3139,7 @@ private fun IosDailyRecommendActionBar(
 
 		Surface(
 			shape = CircleShape,
-			color = MaterialTheme.colorScheme.surfaceContainer,
+			color = MaterialTheme.colorScheme.meloCardSurface,
 			border = iosLibHairlineBorder(),
 			modifier = Modifier
 				.height(40.dp)
@@ -3155,7 +3171,7 @@ private fun IosDailyRecommendActionBar(
 			color = if (multiSelecting) {
 				MaterialTheme.colorScheme.primaryContainer
 			} else {
-				MaterialTheme.colorScheme.surfaceContainer
+				MaterialTheme.colorScheme.meloCardSurface
 			},
 			border = iosLibHairlineBorder(),
 			modifier = Modifier

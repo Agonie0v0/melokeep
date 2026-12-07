@@ -50,6 +50,7 @@ import paige.navic.ui.screen.library.component.LibraryScreenContent
 import paige.navic.ui.screen.playlist.dialog.PlaylistCreateDialog
 import paige.navic.ui.screen.playlist.viewmodel.PlaylistListViewModel
 import paige.navic.ui.screen.stats.viewmodel.StatisticsViewModel
+import paige.navic.ui.theme.meloScreenCanvasColor
 import paige.navic.ui.viewmodel.RootViewModel
 
 @Composable
@@ -118,6 +119,7 @@ fun LibraryScreen() {
 	}
 
 	Scaffold(
+		containerColor = MaterialTheme.colorScheme.meloScreenCanvasColor,
 		topBar = { RootTopBar({ Text(stringResource(R.string.title_library)) }, scrollBehavior) },
 		bottomBar = {
 			val scrollManager = LocalBottomBarScrollManager.current
@@ -127,7 +129,7 @@ fun LibraryScreen() {
 		PullToRefreshBox(
 			modifier = Modifier
 				.padding(top = innerPadding.calculateTopPadding())
-				.background(MaterialTheme.colorScheme.surface),
+				.background(MaterialTheme.colorScheme.meloScreenCanvasColor),
 			finished = albumsState !is UiState.Loading &&
 				playlistsState !is UiState.Loading &&
 				artistsState !is UiState.Loading &&

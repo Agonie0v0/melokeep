@@ -79,6 +79,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -107,8 +108,12 @@ import paige.navic.ui.icons.outlined.Delete
 import paige.navic.ui.icons.outlined.Download
 import paige.navic.ui.icons.outlined.MoreVert
 import paige.navic.ui.icons.outlined.Refresh
+import paige.navic.ui.theme.LocalMeloLiquidGlass
 import paige.navic.ui.theme.MeloBottomChromeClearance
 import paige.navic.ui.theme.meloGlassSurface
+import paige.navic.ui.theme.meloLiquidChromeBorder
+import paige.navic.ui.theme.meloLiquidSheenBrush
+import paige.navic.ui.theme.meloScreenCanvasColor
 import paige.navic.ui.theme.tabularNums
 import paige.navic.util.toFileSize
 
@@ -145,7 +150,7 @@ fun MeloPhoneDownloadCenterScreen(
 
 	Scaffold(
 		modifier = Modifier.fillMaxSize(),
-		containerColor = MaterialTheme.colorScheme.background,
+		containerColor = MaterialTheme.colorScheme.meloScreenCanvasColor,
 		topBar = {
 			MeloCleanTopBar(
 				title = "本机离线缓存",
@@ -175,11 +180,16 @@ fun MeloPhoneDownloadCenterSheet(
 	if (!presented) return
 
 	val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+	val isLiquidGlass = LocalMeloLiquidGlass.current
 
 	ModalBottomSheet(
 		onDismissRequest = onDismissRequest,
 		sheetState = sheetState,
-		containerColor = MaterialTheme.colorScheme.background,
+		containerColor = if (isLiquidGlass) {
+			MaterialTheme.colorScheme.meloGlassSurface
+		} else {
+			MaterialTheme.colorScheme.background
+		},
 		contentColor = MaterialTheme.colorScheme.onSurface,
 		dragHandle = null
 	) {
@@ -342,7 +352,7 @@ fun MeloPhoneDownloadCenterContent(
 	val isInternalStorage = preferenceManager.downloadStorage == DownloadStorage.Internal
 
 	Box(
-		modifier = modifier.background(MaterialTheme.colorScheme.background)
+		modifier = modifier.background(MaterialTheme.colorScheme.meloScreenCanvasColor)
 	) {
 		LazyColumn(
 			modifier = if (nestedInSheet) Modifier.fillMaxWidth() else Modifier.fillMaxSize(),
@@ -1620,19 +1630,33 @@ private fun PhoneBatchSelectionDock(
 		checkedDownloaded.mapNotNull { songMap[it.songId] }
 	}
 
+	val isLiquidGlass = LocalMeloLiquidGlass.current
+	val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+
 	Surface(
 		shape = RoundedCornerShape(16.dp),
 		color = MaterialTheme.colorScheme.meloGlassSurface,
-		border = BorderStroke(
-			width = MeloHairlineWidth,
-			color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
-		),
-		shadowElevation = 8.dp,
+		border = if (isLiquidGlass) {
+			meloLiquidChromeBorder(isDark)
+		} else {
+			BorderStroke(
+				width = MeloHairlineWidth,
+				color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
+			)
+		},
+		shadowElevation = if (isLiquidGlass) 0.dp else 8.dp,
 		modifier = Modifier.fillMaxWidth()
 	) {
 		Row(
 			modifier = Modifier
 				.fillMaxWidth()
+				.then(
+					if (isLiquidGlass) {
+						Modifier.background(meloLiquidSheenBrush(isDark))
+					} else {
+						Modifier
+					}
+				)
 				.padding(horizontal = 14.dp, vertical = 10.dp),
 			verticalAlignment = Alignment.CenterVertically,
 			horizontalArrangement = Arrangement.SpaceBetween

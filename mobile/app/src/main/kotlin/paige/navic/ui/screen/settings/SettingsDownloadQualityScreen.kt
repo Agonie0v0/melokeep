@@ -45,12 +45,14 @@ import paige.navic.ui.screen.settings.component.SettingsGroup
 import paige.navic.ui.screen.settings.component.SettingsGroupDefaults
 import paige.navic.ui.screen.settings.component.SettingsRadioItem
 import paige.navic.ui.screen.settings.component.SettingsToggleItem
+import paige.navic.ui.theme.meloScreenCanvasColor
 
 @Composable
 fun SettingsDownloadQualityScreen() {
 	val preferenceManager = koinInject<PreferenceManager>()
 
 	Scaffold(
+		containerColor = MaterialTheme.colorScheme.meloScreenCanvasColor,
 		topBar = { NestedTopBar({ Text(stringResource(R.string.title_download_quality)) }) }
 	) { innerPadding ->
 		CompositionLocalProvider(

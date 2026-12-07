@@ -96,6 +96,7 @@ export function ThemePicker({
                 >
                   <span
                     className="theme-swatch-preview"
+                    data-material={preset.material}
                     style={{
                       background: preset.preview.bg,
                       borderColor: preset.preview.accent,

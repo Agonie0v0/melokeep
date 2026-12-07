@@ -63,6 +63,7 @@ import paige.navic.ui.screen.radio.component.RadioListScreenCardPlaceholder
 import paige.navic.ui.screen.radio.dialog.RadioCreateDialog
 import paige.navic.ui.screen.radio.dialog.RadioUpdateDialog
 import paige.navic.ui.screen.radio.viewmodel.RadioListViewModel
+import paige.navic.ui.theme.meloScreenCanvasColor
 import paige.navic.ui.util.withoutTop
 import paige.navic.ui.viewmodel.RootViewModel
 
@@ -98,6 +99,7 @@ fun RadioListScreen(
 	}
 
 	Scaffold(
+		containerColor = MaterialTheme.colorScheme.meloScreenCanvasColor,
 		topBar = {
 			if (!nested) {
 				RootTopBar(
@@ -143,7 +145,7 @@ fun RadioListScreen(
 		PullToRefreshBox(
 			modifier = Modifier
 				.padding(top = innerPadding.calculateTopPadding())
-				.background(MaterialTheme.colorScheme.surface),
+				.background(MaterialTheme.colorScheme.meloScreenCanvasColor),
 			finished = !isLoading,
 			onRefresh = { viewModel.refreshRadios(true) },
 			key = state

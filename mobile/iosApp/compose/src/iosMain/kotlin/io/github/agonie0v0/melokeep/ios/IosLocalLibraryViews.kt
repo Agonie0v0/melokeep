@@ -468,7 +468,7 @@ internal fun IosLibLocalDetailScreen(
 	Box(
 		modifier = Modifier
 			.fillMaxSize()
-			.background(MaterialTheme.colorScheme.background),
+			.background(MaterialTheme.colorScheme.meloScreenCanvasColor),
 	) {
 		when (route) {
 			IosLibLocalDetailRoute.Favorites -> Column(Modifier.fillMaxSize()) {
@@ -657,7 +657,8 @@ internal fun IosLibLocalDetailScreen(
 					if (group != null) {
 						Surface(
 							shape = RoundedCornerShape(14.dp),
-							color = MaterialTheme.colorScheme.surfaceContainer,
+							color = MaterialTheme.colorScheme.meloCardSurface,
+							border = iosLibHairlineBorder(),
 							modifier = Modifier
 								.fillMaxWidth()
 								.padding(horizontal = 16.dp, vertical = 6.dp),
@@ -785,7 +786,7 @@ private fun LocalQuickTile(
 ) {
 	Surface(
 		shape = RoundedCornerShape(14.dp),
-		color = MaterialTheme.colorScheme.surfaceContainer,
+		color = MaterialTheme.colorScheme.meloCardSurface,
 		border = iosLibHairlineBorder(),
 		modifier = modifier
 			.clip(RoundedCornerShape(14.dp))
@@ -1004,7 +1005,7 @@ private fun LocalOverviewContent(
 						val rowColor = if (currentTrackId == entry.iosTrack.id) {
 							MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.22f)
 						} else {
-							MaterialTheme.colorScheme.surfaceContainer
+							MaterialTheme.colorScheme.meloCardSurface
 						}
 						IosLibTrackRowContent(
 							track = entry.iosTrack,
@@ -1305,7 +1306,7 @@ private fun LocalArtistsContent(
 				val isLast = idx == artists.lastIndex
 				Surface(
 					shape = iosLibGroupedItemShape(isFirst, isLast),
-					color = MaterialTheme.colorScheme.surfaceContainer,
+					color = MaterialTheme.colorScheme.meloCardSurface,
 					modifier = Modifier
 						.fillMaxWidth()
 						.clip(iosLibGroupedItemShape(isFirst, isLast))
@@ -1428,7 +1429,7 @@ private fun LocalPlaylistsContent(
 				}
 				Surface(
 					shape = iosLibGroupedItemShape(isFirst, isLast),
-					color = MaterialTheme.colorScheme.surfaceContainer,
+					color = MaterialTheme.colorScheme.meloCardSurface,
 					modifier = Modifier
 						.fillMaxWidth()
 						.clip(iosLibGroupedItemShape(isFirst, isLast))
@@ -1618,7 +1619,7 @@ private fun LocalTrackListView(
 					val rowColor = when {
 						multi && isSelected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f)
 						currentTrackId == entry.iosTrack.id -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.22f)
-						else -> MaterialTheme.colorScheme.surfaceContainer
+						else -> MaterialTheme.colorScheme.meloCardSurface
 					}
 					Surface(
 						shape = rowShape,
@@ -2018,7 +2019,7 @@ private fun LocalServerFilesSection(
 				val rowColor = when {
 					checked -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f)
 					isPlayingThis -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.22f)
-					else -> MaterialTheme.colorScheme.surfaceContainer
+					else -> MaterialTheme.colorScheme.meloCardSurface
 				}
 				Surface(
 					shape = rowShape,
@@ -2092,7 +2093,7 @@ private fun LocalBreadcrumbPill(
 		color = if (active) {
 			MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
 		} else {
-			MaterialTheme.colorScheme.surfaceContainer
+			MaterialTheme.colorScheme.meloCardSurface
 		},
 		border = BorderStroke(
 			IosHairlineWidth,
@@ -2195,7 +2196,7 @@ private fun LocalAudioFileRowContent(
 	onEditTags: () -> Unit,
 	swipeEnabled: Boolean = false,
 	swipeShape: Shape = RectangleShape,
-	swipeContainerColor: Color = MaterialTheme.colorScheme.surfaceContainer,
+	swipeContainerColor: Color = MaterialTheme.colorScheme.meloCardSurface,
 	onSwipeAppendToQueue: (() -> Unit)? = null,
 	onSwipePlayNext: (() -> Unit)? = null,
 ) {
@@ -2398,16 +2399,18 @@ internal fun IosLibLocalFolderBatchDock(
 	onMove: () -> Unit,
 	onDelete: () -> Unit,
 ) {
+	val isLiquid = LocalIosLiquidGlass.current
 	Surface(
 		shape = RoundedCornerShape(18.dp),
 		color = MaterialTheme.colorScheme.meloGlassSurface,
-		border = iosLibHairlineBorder(),
-		shadowElevation = 8.dp,
+		border = if (isLiquid) iosLiquidChromeBorder(MaterialTheme.colorScheme.isMeloDark) else iosLibHairlineBorder(),
+		shadowElevation = if (isLiquid) 0.dp else 8.dp,
 		modifier = Modifier.fillMaxWidth(),
 	) {
 		Column(
 			modifier = Modifier
 				.fillMaxWidth()
+				.iosLiquidSurfaceSheen()
 				.padding(horizontal = 12.dp, vertical = 10.dp),
 			verticalArrangement = Arrangement.spacedBy(8.dp),
 		) {
@@ -2518,7 +2521,10 @@ internal fun IosLibLocalPlaylistPickerSheet(
 	onCreate: (String) -> Unit,
 ) {
 	var newName by remember { mutableStateOf("") }
-	ModalBottomSheet(onDismissRequest = onDismiss) {
+	ModalBottomSheet(
+		onDismissRequest = onDismiss,
+		containerColor = meloModalSheetColor(fallback = MaterialTheme.colorScheme.surfaceContainerLow),
+	) {
 		Column(
 			modifier = Modifier
 				.fillMaxWidth()
@@ -2753,7 +2759,10 @@ internal fun IosLibFileTagEditorSheet(
 	var showExtended by rememberSaveable(file.path) { mutableStateOf(true) }
 	val isEditable = file.editable != false
 
-	ModalBottomSheet(onDismissRequest = onDismiss) {
+	ModalBottomSheet(
+		onDismissRequest = onDismiss,
+		containerColor = meloModalSheetColor(fallback = MaterialTheme.colorScheme.surfaceContainerLow),
+	) {
 		Column(
 			modifier = Modifier
 				.fillMaxWidth()
@@ -3032,7 +3041,10 @@ internal fun IosLibMoveFilesSheet(
 		}
 	}
 
-	ModalBottomSheet(onDismissRequest = onDismiss) {
+	ModalBottomSheet(
+		onDismissRequest = onDismiss,
+		containerColor = meloModalSheetColor(fallback = MaterialTheme.colorScheme.surfaceContainerLow),
+	) {
 		Column(
 			modifier = Modifier
 				.fillMaxWidth()

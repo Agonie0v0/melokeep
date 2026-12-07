@@ -39,6 +39,9 @@ import paige.navic.ui.component.common.ContentUnavailable
 import paige.navic.ui.component.layout.ArtGrid
 import paige.navic.ui.component.layout.artGridPlaceholder
 import paige.navic.ui.screen.artist.ArtistListScreenGridItem
+import paige.navic.ui.theme.LocalMeloLiquidGlass
+import paige.navic.ui.theme.meloGlassSurface
+import paige.navic.ui.theme.meloScreenCanvasColor
 import paige.navic.ui.util.withoutTop
 import paige.navic.util.getOrNull
 import paige.navic.util.peekOrNull
@@ -101,7 +104,7 @@ fun ArtistListScreenContent(
 				item(span = { GridItemSpan(maxLineSpan) }) {
 					Row(
 						modifier = Modifier
-							.background(MaterialTheme.colorScheme.surface)
+							.background(MaterialTheme.colorScheme.meloScreenCanvasColor)
 							.padding(textPadding.withoutTop()),
 						verticalAlignment = Alignment.CenterVertically
 					) {
@@ -121,7 +124,13 @@ fun ArtistListScreenContent(
 						stickyHeader {
 							Row(
 								modifier = Modifier
-									.background(MaterialTheme.colorScheme.surface)
+									.background(
+										if (LocalMeloLiquidGlass.current) {
+											MaterialTheme.colorScheme.meloGlassSurface
+										} else {
+											MaterialTheme.colorScheme.surface
+										}
+									)
 									.padding(textPadding),
 								verticalAlignment = Alignment.CenterVertically
 							) {

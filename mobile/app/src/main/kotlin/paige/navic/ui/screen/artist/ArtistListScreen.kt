@@ -57,6 +57,7 @@ import paige.navic.ui.screen.artist.component.ArtistListScreenContent
 import paige.navic.ui.screen.artist.component.ArtistListScreenSortButton
 import paige.navic.ui.screen.artist.viewmodel.ArtistListViewModel
 import paige.navic.ui.screen.playlist.dialog.PlaylistUpdateDialog
+import paige.navic.ui.theme.meloScreenCanvasColor
 import paige.navic.ui.viewmodel.RootViewModel
 
 @Composable
@@ -110,6 +111,7 @@ fun ArtistListScreen(
 	}
 
 	Scaffold(
+		containerColor = MaterialTheme.colorScheme.meloScreenCanvasColor,
 		topBar = {
 			if (!nested) {
 				RootTopBar(
@@ -138,7 +140,7 @@ fun ArtistListScreen(
 		PullToRefreshBox(
 			modifier = Modifier
 				.padding(top = innerPadding.calculateTopPadding())
-				.background(MaterialTheme.colorScheme.surface),
+				.background(MaterialTheme.colorScheme.meloScreenCanvasColor),
 			finished = !isLoading,
 			onRefresh = { viewModel.refreshArtists(true) },
 			key = state

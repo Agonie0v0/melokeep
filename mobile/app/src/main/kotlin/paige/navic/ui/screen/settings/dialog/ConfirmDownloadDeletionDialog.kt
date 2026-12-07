@@ -41,6 +41,8 @@ import paige.navic.R
 import paige.navic.domain.manager.runtime.PreferenceManager
 import paige.navic.domain.model.settings.DownloadDeletionType
 import paige.navic.ui.component.sheet.ModalBottomSheet
+import paige.navic.ui.theme.LocalMeloLiquidGlass
+import paige.navic.ui.theme.meloGlassSurface
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -54,6 +56,11 @@ fun ConfirmDownloadDeletionSheet(
 
 	ModalBottomSheet(
 		onDismissRequest = onDismissRequest,
+		containerColor = if (LocalMeloLiquidGlass.current) {
+			MaterialTheme.colorScheme.meloGlassSurface
+		} else {
+			BottomSheetDefaults.ContainerColor
+		},
 		dragHandle = {
 			Surface(
 				modifier = Modifier.padding(vertical = 6.dp),

@@ -9,6 +9,7 @@
 package io.github.agonie0v0.melokeep.ios
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -34,9 +35,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -46,6 +50,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 internal val IosHairlineWidth: Dp = 0.5.dp
+private val IosGroupedCardShape = RoundedCornerShape(14.dp)
 
 @Composable
 internal fun IosSectionLabel(
@@ -83,20 +88,17 @@ internal fun IosGroupedCard(
 	modifier: Modifier = Modifier,
 	content: @Composable ColumnScope.() -> Unit,
 ) {
-	val shape = RoundedCornerShape(14.dp)
 	Surface(
 		modifier = modifier.fillMaxWidth(),
-		shape = shape,
-		color = MaterialTheme.colorScheme.surfaceContainer,
-		border = BorderStroke(
-			width = IosHairlineWidth,
-			color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f),
-		),
+		shape = IosGroupedCardShape,
+		color = MaterialTheme.colorScheme.meloCardSurface,
+		border = iosSurfaceBorder(),
 	) {
 		Column(
 			modifier = Modifier
 				.fillMaxWidth()
-				.clip(shape),
+				.clip(IosGroupedCardShape)
+				.iosLiquidSurfaceSheen(),
 			content = content,
 		)
 	}
@@ -107,10 +109,19 @@ internal fun IosHairlineDivider(
 	modifier: Modifier = Modifier,
 	startIndent: Dp = 0.dp,
 ) {
+	val dividerColor = if (LocalIosLiquidGlass.current) {
+		if (MaterialTheme.colorScheme.isMeloDark) {
+			Color.White.copy(alpha = 0.14f)
+		} else {
+			Color(0xFF0B1628).copy(alpha = 0.10f)
+		}
+	} else {
+		MaterialTheme.colorScheme.outline.copy(alpha = 0.30f)
+	}
 	HorizontalDivider(
 		modifier = modifier.padding(start = startIndent),
 		thickness = IosHairlineWidth,
-		color = MaterialTheme.colorScheme.outline.copy(alpha = 0.30f),
+		color = dividerColor,
 	)
 }
 
@@ -149,10 +160,9 @@ internal fun IosQuietEmptyState(
 			Surface(
 				onClick = onAction,
 				shape = CircleShape,
-				color = MaterialTheme.colorScheme.surfaceContainer,
-				border = BorderStroke(
-					width = IosHairlineWidth,
-					color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f),
+				color = MaterialTheme.colorScheme.meloCardSurface,
+				border = iosSurfaceBorder(
+					fallbackColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f),
 				),
 			) {
 				Text(
@@ -162,7 +172,9 @@ internal fun IosQuietEmptyState(
 					color = MaterialTheme.colorScheme.primary,
 					maxLines = 1,
 					overflow = TextOverflow.Ellipsis,
-					modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+					modifier = Modifier
+						.iosLiquidSurfaceSheen()
+						.padding(horizontal = 16.dp, vertical = 8.dp),
 				)
 			}
 		}
@@ -176,62 +188,96 @@ internal fun IosCleanTopBar(
 	onBack: (() -> Unit)? = null,
 	trailing: (@Composable RowScope.() -> Unit)? = null,
 ) {
+	val isLiquid = LocalIosLiquidGlass.current
+	val isDark = MaterialTheme.colorScheme.isMeloDark
+	val topGlassSurface = MaterialTheme.colorScheme.meloGlassSurface
+	val topGlassBrush = remember(isDark, topGlassSurface) {
+		Brush.verticalGradient(
+			colors = listOf(
+				topGlassSurface.copy(alpha = if (isDark) 0.54f else 0.62f),
+				topGlassSurface.copy(alpha = if (isDark) 0.42f else 0.48f),
+			),
+		)
+	}
 	Surface(
 		modifier = modifier.fillMaxWidth(),
-		color = MaterialTheme.colorScheme.background,
+		color = if (isLiquid) Color.Transparent else MaterialTheme.colorScheme.background,
 		tonalElevation = 0.dp,
 	) {
-		Row(
+		Column(
 			modifier = Modifier
 				.fillMaxWidth()
-				.padding(horizontal = 16.dp, vertical = 10.dp),
-			verticalAlignment = Alignment.CenterVertically,
-			horizontalArrangement = Arrangement.spacedBy(12.dp),
+				.then(
+					if (isLiquid) {
+						Modifier
+							.background(topGlassBrush)
+							.iosLiquidSurfaceSheen()
+					} else {
+						Modifier
+					},
+				),
 		) {
-			if (onBack != null) {
-				Surface(
-					onClick = onBack,
-					shape = CircleShape,
-					color = MaterialTheme.colorScheme.surfaceContainer,
-					border = BorderStroke(
-						width = IosHairlineWidth,
-						color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f),
-					),
-					modifier = Modifier.size(36.dp),
-				) {
-					Box(
-						modifier = Modifier.fillMaxSize(),
-						contentAlignment = Alignment.Center,
+			Row(
+				modifier = Modifier
+					.fillMaxWidth()
+					.padding(horizontal = 16.dp, vertical = 10.dp),
+				verticalAlignment = Alignment.CenterVertically,
+				horizontalArrangement = Arrangement.spacedBy(12.dp),
+			) {
+				if (onBack != null) {
+					Surface(
+						onClick = onBack,
+						shape = CircleShape,
+						color = MaterialTheme.colorScheme.meloCardSurface,
+						border = iosSurfaceBorder(),
+						modifier = Modifier.size(36.dp),
 					) {
-						Icon(
-							imageVector = Icons.Rounded.ArrowBack,
-							contentDescription = "返回",
-							modifier = Modifier.size(18.dp),
-							tint = MaterialTheme.colorScheme.onSurface,
-						)
+						Box(
+							modifier = Modifier
+								.fillMaxSize()
+								.iosLiquidSurfaceSheen(),
+							contentAlignment = Alignment.Center,
+						) {
+							Icon(
+								imageVector = Icons.Rounded.ArrowBack,
+								contentDescription = "返回",
+								modifier = Modifier.size(18.dp),
+								tint = MaterialTheme.colorScheme.onSurface,
+							)
+						}
 					}
 				}
+
+				Text(
+					text = title,
+					style = if (onBack == null) {
+						MaterialTheme.typography.headlineSmall
+					} else {
+						MaterialTheme.typography.titleLarge
+					},
+					fontWeight = FontWeight.Bold,
+					color = MaterialTheme.colorScheme.onSurface,
+					maxLines = 1,
+					overflow = TextOverflow.Ellipsis,
+					modifier = Modifier.weight(1f),
+				)
+
+				if (trailing != null) {
+					Row(
+						verticalAlignment = Alignment.CenterVertically,
+						horizontalArrangement = Arrangement.spacedBy(8.dp),
+						content = trailing,
+					)
+				}
 			}
-
-			Text(
-				text = title,
-				style = if (onBack == null) {
-					MaterialTheme.typography.headlineSmall
-				} else {
-					MaterialTheme.typography.titleLarge
-				},
-				fontWeight = FontWeight.Bold,
-				color = MaterialTheme.colorScheme.onSurface,
-				maxLines = 1,
-				overflow = TextOverflow.Ellipsis,
-				modifier = Modifier.weight(1f),
-			)
-
-			if (trailing != null) {
-				Row(
-					verticalAlignment = Alignment.CenterVertically,
-					horizontalArrangement = Arrangement.spacedBy(8.dp),
-					content = trailing,
+			if (isLiquid) {
+				HorizontalDivider(
+					thickness = IosHairlineWidth,
+					color = if (isDark) {
+						Color.White.copy(alpha = 0.14f)
+					} else {
+						Color.White.copy(alpha = 0.65f)
+					},
 				)
 			}
 		}

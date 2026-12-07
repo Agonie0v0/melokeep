@@ -97,6 +97,8 @@ import paige.navic.ui.screen.playlist.viewmodel.PlaylistOperationError
 import paige.navic.ui.screen.playlist.viewmodel.PlaylistPickerItem
 import paige.navic.ui.screen.playlist.viewmodel.PlaylistTargetBackend
 import paige.navic.ui.screen.playlist.viewmodel.PlaylistUpdateDialogViewModel
+import paige.navic.ui.theme.LocalMeloLiquidGlass
+import paige.navic.ui.theme.meloGlassSurface
 import paige.navic.ui.theme.tabularNums
 
 @Composable
@@ -135,7 +137,11 @@ fun PlaylistUpdateDialog(
 	ModalBottomSheet(
 		onDismissRequest = { if (!state.submitting) onDismissRequest() },
 		dragHandle = { PlaylistSheetDragHandle() },
-		containerColor = MaterialTheme.colorScheme.background,
+		containerColor = if (LocalMeloLiquidGlass.current) {
+			MaterialTheme.colorScheme.meloGlassSurface
+		} else {
+			MaterialTheme.colorScheme.background
+		},
 		sheetState = rememberBottomSheetState(
 			initialValue = SheetValue.Hidden,
 			enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded)

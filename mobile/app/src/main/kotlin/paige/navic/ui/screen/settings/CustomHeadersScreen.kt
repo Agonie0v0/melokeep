@@ -55,6 +55,7 @@ import paige.navic.ui.icons.outlined.Delete
 import paige.navic.ui.icons.outlined.Edit
 import paige.navic.ui.screen.settings.component.SettingsGroup
 import paige.navic.ui.screen.settings.component.SettingsGroupDefaults
+import paige.navic.ui.theme.meloScreenCanvasColor
 
 private data class Header(
 	val key: String,
@@ -86,6 +87,7 @@ fun SettingsCustomHeadersScreen() {
 	}
 
 	Scaffold(
+		containerColor = MaterialTheme.colorScheme.meloScreenCanvasColor,
 		topBar = { NestedTopBar({ Text(stringResource(R.string.option_custom_headers)) }) },
 		floatingActionButton = {
 			FloatingActionButton(

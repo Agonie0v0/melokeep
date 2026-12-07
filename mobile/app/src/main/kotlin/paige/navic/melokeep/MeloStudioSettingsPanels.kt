@@ -169,7 +169,14 @@ import paige.navic.ui.icons.outlined.Refresh
 import paige.navic.ui.screen.lyrics.component.PlayerLyricsHighlightColorSection
 import paige.navic.ui.screen.lyrics.component.parseLyricsHexColor
 import paige.navic.ui.screen.lyrics.component.resetLyricsStylePreferences
+import paige.navic.ui.theme.LocalMeloLiquidGlass
 import paige.navic.ui.theme.MeloStudioPresets
+import paige.navic.ui.theme.meloCardSurface
+import paige.navic.ui.theme.meloLiquidBorderBrush
+import paige.navic.ui.theme.meloLiquidCardBorder
+import paige.navic.ui.theme.meloLiquidSheenBrush
+import paige.navic.ui.theme.meloScreenCanvasColor
+import paige.navic.ui.theme.meloSubtleBorder
 import paige.navic.ui.theme.tabularNums
 import paige.navic.util.network.PROXY_URL_REGEX
 import paige.navic.util.toFileSize
@@ -1002,7 +1009,7 @@ internal fun SettingsMeloKeepConnectionPanel(
 	)
 
 	LazyColumn(
-		modifier = modifier.background(MaterialTheme.colorScheme.background),
+		modifier = modifier.background(MaterialTheme.colorScheme.meloScreenCanvasColor),
 		contentPadding = PaddingValues(
 			start = 16.dp,
 			end = 16.dp,
@@ -1173,7 +1180,7 @@ internal fun SettingsNavidromeConnectionPanel(
 	val proxyHasError = proxyUrlInput.isNotBlank() && !PROXY_URL_REGEX.matches(proxyUrlInput)
 
 	LazyColumn(
-		modifier = modifier.background(MaterialTheme.colorScheme.background),
+		modifier = modifier.background(MaterialTheme.colorScheme.meloScreenCanvasColor),
 		contentPadding = PaddingValues(
 			start = 16.dp,
 			end = 16.dp,
@@ -1709,7 +1716,7 @@ internal fun SettingsLibrarySyncPanel(
 	)
 
 	LazyColumn(
-		modifier = modifier.background(MaterialTheme.colorScheme.background),
+		modifier = modifier.background(MaterialTheme.colorScheme.meloScreenCanvasColor),
 		contentPadding = PaddingValues(
 			start = 16.dp,
 			end = 16.dp,
@@ -1910,7 +1917,7 @@ internal fun SettingsPlaybackAndQualityPanel(
 	val player = koinInject<MediaPlayer>()
 
 	LazyColumn(
-		modifier = modifier.background(MaterialTheme.colorScheme.background),
+		modifier = modifier.background(MaterialTheme.colorScheme.meloScreenCanvasColor),
 		contentPadding = PaddingValues(
 			start = 16.dp,
 			end = 16.dp,
@@ -2025,7 +2032,7 @@ internal fun SettingsSoundAndGainPanel(
 	val audioGainManager = koinInject<AudioGainManager>()
 
 	LazyColumn(
-		modifier = modifier.background(MaterialTheme.colorScheme.background),
+		modifier = modifier.background(MaterialTheme.colorScheme.meloScreenCanvasColor),
 		contentPadding = PaddingValues(
 			start = 16.dp,
 			end = 16.dp,
@@ -2217,7 +2224,7 @@ internal fun SettingsLyricsSettingsPanel(
 
 	CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 0.dp) {
 		LazyColumn(
-			modifier = modifier.background(MaterialTheme.colorScheme.background),
+			modifier = modifier.background(MaterialTheme.colorScheme.meloScreenCanvasColor),
 			contentPadding = PaddingValues(
 				start = 16.dp,
 				end = 16.dp,
@@ -3384,9 +3391,20 @@ private fun CompactSegmentedPillGroup(
 	modifier: Modifier = Modifier,
 	textStyle: TextStyle = MaterialTheme.typography.labelSmall
 ) {
+	val isLiquidGlass = LocalMeloLiquidGlass.current
+	val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
 	Surface(
 		shape = RoundedCornerShape(10.dp),
-		color = MaterialTheme.colorScheme.surfaceContainerHigh,
+		color = if (isLiquidGlass) {
+			MaterialTheme.colorScheme.meloCardSurface
+		} else {
+			MaterialTheme.colorScheme.surfaceContainerHigh
+		},
+		border = if (isLiquidGlass) {
+			BorderStroke(0.7.dp, MaterialTheme.colorScheme.meloSubtleBorder)
+		} else {
+			null
+		},
 		modifier = modifier
 	) {
 		Row(
@@ -3877,7 +3895,7 @@ internal fun SettingsThemeAppearancePanel(
 	val studioPreset by meloSettingsStore.studioThemePreset.collectAsStateWithLifecycle()
 
 	LazyColumn(
-		modifier = modifier.background(MaterialTheme.colorScheme.background),
+		modifier = modifier.background(MaterialTheme.colorScheme.meloScreenCanvasColor),
 		contentPadding = PaddingValues(
 			start = 16.dp,
 			end = 16.dp,
@@ -4081,23 +4099,59 @@ private fun ThemePresetSwatchCard(
 	onClick: () -> Unit,
 	modifier: Modifier = Modifier
 ) {
+	val isLiquidGlassTheme = LocalMeloLiquidGlass.current
+	val isThemeDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+	val isLiquidDescriptor = MeloStudioPresets.isLiquidGlassPreset(descriptor.id)
+	val swatchShape = RoundedCornerShape(8.dp)
+	val swatchBgBrush = remember(descriptor.id, isLiquidDescriptor) {
+		if (isLiquidDescriptor) {
+			Brush.linearGradient(
+				colors = listOf(
+					descriptor.previewBackground,
+					descriptor.previewAccent.copy(alpha = if (descriptor.isDark) 0.28f else 0.20f),
+					descriptor.previewBackground
+				)
+			)
+		} else {
+			null
+		}
+	}
+	val swatchSheenBrush = remember(descriptor.id, isLiquidDescriptor) {
+		if (isLiquidDescriptor) {
+			Brush.linearGradient(
+				0.0f to Color.White.copy(alpha = if (descriptor.isDark) 0.22f else 0.65f),
+				0.52f to Color.Transparent,
+				1.0f to descriptor.previewAccent.copy(alpha = 0.14f)
+			)
+		} else {
+			null
+		}
+	}
+
 	Surface(
 		onClick = onClick,
 		shape = RoundedCornerShape(14.dp),
-		color = MaterialTheme.colorScheme.surfaceContainer,
-		border = BorderStroke(
-			width = if (selected) 1.5.dp else MeloHairlineWidth,
-			color = if (selected) {
-				MaterialTheme.colorScheme.primary
-			} else {
-				MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
-			}
-		),
+		color = MaterialTheme.colorScheme.meloCardSurface,
+		border = when {
+			selected -> BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
+			isLiquidGlassTheme -> meloLiquidCardBorder(isThemeDark)
+			else -> BorderStroke(
+				width = MeloHairlineWidth,
+				color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+			)
+		},
 		modifier = modifier
 	) {
 		Column(
 			modifier = Modifier
 				.fillMaxWidth()
+				.then(
+					if (isLiquidGlassTheme) {
+						Modifier.background(meloLiquidSheenBrush(isThemeDark))
+					} else {
+						Modifier
+					}
+				)
 				.padding(12.dp),
 			verticalArrangement = Arrangement.spacedBy(10.dp)
 		) {
@@ -4106,37 +4160,96 @@ private fun ThemePresetSwatchCard(
 				horizontalArrangement = Arrangement.SpaceBetween,
 				verticalAlignment = Alignment.CenterVertically
 			) {
-				// 双层画布 + 强调色预览条
 				Row(
-					modifier = Modifier
-						.clip(RoundedCornerShape(8.dp))
-						.background(descriptor.previewBackground)
-						.border(
-							width = MeloHairlineWidth,
-							color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f),
-							shape = RoundedCornerShape(8.dp)
-						)
-						.padding(horizontal = 6.dp, vertical = 5.dp),
-					horizontalArrangement = Arrangement.spacedBy(5.dp),
+					horizontalArrangement = Arrangement.spacedBy(6.dp),
 					verticalAlignment = Alignment.CenterVertically
 				) {
+					// 双层画布 + 强调色预览条（液态琉璃增加镜面高光与流光斜扫）
 					Box(
 						modifier = Modifier
-							.size(width = 16.dp, height = 10.dp)
-							.clip(RoundedCornerShape(3.dp))
-							.background(descriptor.previewContainer)
-							.border(
-								width = 0.5.dp,
-								color = (if (descriptor.isDark) Color.White else Color.Black).copy(alpha = 0.14f),
-								shape = RoundedCornerShape(3.dp)
+							.clip(swatchShape)
+							.then(
+								if (swatchBgBrush != null) {
+									Modifier.background(swatchBgBrush)
+								} else {
+									Modifier.background(descriptor.previewBackground)
+								}
 							)
-					)
-					Box(
-						modifier = Modifier
-							.size(10.dp)
-							.clip(CircleShape)
-							.background(descriptor.previewAccent)
-					)
+							.then(
+								if (swatchSheenBrush != null) {
+									Modifier
+										.background(swatchSheenBrush)
+										.border(
+											width = 0.85.dp,
+											brush = meloLiquidBorderBrush(descriptor.isDark),
+											shape = swatchShape
+										)
+								} else {
+									Modifier.border(
+										width = MeloHairlineWidth,
+										color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f),
+										shape = swatchShape
+									)
+								}
+							)
+					) {
+						Row(
+							modifier = Modifier.padding(horizontal = 6.dp, vertical = 5.dp),
+							horizontalArrangement = Arrangement.spacedBy(5.dp),
+							verticalAlignment = Alignment.CenterVertically
+						) {
+							Box(
+								modifier = Modifier
+									.size(width = 16.dp, height = 10.dp)
+									.clip(RoundedCornerShape(3.dp))
+									.background(
+										if (isLiquidDescriptor) {
+											descriptor.previewContainer.copy(alpha = if (descriptor.isDark) 0.78f else 0.84f)
+										} else {
+											descriptor.previewContainer
+										}
+									)
+									.border(
+										width = if (isLiquidDescriptor) 0.7.dp else 0.5.dp,
+										color = if (isLiquidDescriptor) {
+											Color.White.copy(alpha = if (descriptor.isDark) 0.38f else 0.90f)
+										} else {
+											(if (descriptor.isDark) Color.White else Color.Black).copy(alpha = 0.14f)
+										},
+										shape = RoundedCornerShape(3.dp)
+									)
+							)
+							Box(
+								modifier = Modifier
+									.size(10.dp)
+									.clip(CircleShape)
+									.background(descriptor.previewAccent)
+							)
+						}
+					}
+
+					if (isLiquidDescriptor) {
+						Surface(
+							shape = CircleShape,
+							color = descriptor.previewAccent.copy(alpha = if (descriptor.isDark) 0.18f else 0.12f),
+							border = BorderStroke(
+								width = 0.6.dp,
+								color = descriptor.previewAccent.copy(alpha = if (descriptor.isDark) 0.42f else 0.30f)
+							)
+						) {
+							Text(
+								text = "琉璃",
+								style = MaterialTheme.typography.labelSmall.copy(
+									fontSize = 9.sp,
+									fontWeight = FontWeight.SemiBold
+								),
+								color = descriptor.previewAccent,
+								modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+								maxLines = 1,
+								softWrap = false
+							)
+						}
+					}
 				}
 
 				if (selected) {
@@ -4190,7 +4303,7 @@ internal fun SettingsInterfaceGesturesPanel(
 	val preferenceManager = koinInject<PreferenceManager>()
 
 	LazyColumn(
-		modifier = modifier.background(MaterialTheme.colorScheme.background),
+		modifier = modifier.background(MaterialTheme.colorScheme.meloScreenCanvasColor),
 		contentPadding = PaddingValues(
 			start = 16.dp,
 			end = 16.dp,
@@ -4365,7 +4478,7 @@ internal fun SettingsStorageCachePanel(
 	val tempCacheBytes = streamCacheBytes + imageCacheBytes
 
 	LazyColumn(
-		modifier = modifier.background(MaterialTheme.colorScheme.background),
+		modifier = modifier.background(MaterialTheme.colorScheme.meloScreenCanvasColor),
 		contentPadding = PaddingValues(
 			start = 16.dp,
 			end = 16.dp,
@@ -4839,7 +4952,7 @@ internal fun SettingsVersionUpdatePanel(
 	}
 
 	LazyColumn(
-		modifier = modifier.background(MaterialTheme.colorScheme.background),
+		modifier = modifier.background(MaterialTheme.colorScheme.meloScreenCanvasColor),
 		contentPadding = PaddingValues(
 			start = 16.dp,
 			end = 16.dp,
@@ -5429,7 +5542,7 @@ internal fun SettingsEqualizerPanel(
 	nestedInSheet: Boolean = false
 ) {
 	LazyColumn(
-		modifier = modifier.background(MaterialTheme.colorScheme.background),
+		modifier = modifier.background(MaterialTheme.colorScheme.meloScreenCanvasColor),
 		contentPadding = PaddingValues(
 			start = 16.dp,
 			end = 16.dp,

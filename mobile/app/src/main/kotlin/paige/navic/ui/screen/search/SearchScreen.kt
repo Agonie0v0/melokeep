@@ -117,6 +117,7 @@ import paige.navic.ui.screen.search.component.SearchScreenTopBar
 import paige.navic.ui.screen.search.viewmodel.SearchViewModel
 import paige.navic.ui.screen.song.component.SongListScreenItem
 import paige.navic.ui.theme.MeloBottomChromeClearance
+import paige.navic.ui.theme.meloScreenCanvasColor
 import paige.navic.ui.viewmodel.RootViewModel
 
 enum class SearchCategory(@StringRes val res: Int) {
@@ -202,12 +203,12 @@ fun SearchScreen(
 	}
 
 	Scaffold(
-		containerColor = MaterialTheme.colorScheme.background,
+		containerColor = MaterialTheme.colorScheme.meloScreenCanvasColor,
 		topBar = {
 			Column(
 				modifier = Modifier
 					.fillMaxWidth()
-					.background(MaterialTheme.colorScheme.background)
+					.background(MaterialTheme.colorScheme.meloScreenCanvasColor)
 			) {
 				SearchScreenTopBar(
 					query = query,

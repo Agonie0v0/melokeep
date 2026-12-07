@@ -47,6 +47,7 @@ import paige.navic.ui.navigation.PersistentViewModelStoreOwner
 import paige.navic.ui.screen.genre.component.GenreListScreenCard
 import paige.navic.ui.screen.genre.component.GenreListScreenCardPlaceholder
 import paige.navic.ui.screen.genre.viewmodel.GenreListViewModel
+import paige.navic.ui.theme.meloScreenCanvasColor
 import paige.navic.ui.util.withoutTop
 import paige.navic.ui.viewmodel.RootViewModel
 
@@ -76,6 +77,7 @@ fun GenreListScreen(
 	}
 
 	Scaffold(
+		containerColor = MaterialTheme.colorScheme.meloScreenCanvasColor,
 		topBar = {
 			if (!nested) {
 				RootTopBar(
@@ -104,7 +106,7 @@ fun GenreListScreen(
 		PullToRefreshBox(
 			modifier = Modifier
 				.padding(top = innerPadding.calculateTopPadding())
-				.background(MaterialTheme.colorScheme.surface),
+				.background(MaterialTheme.colorScheme.meloScreenCanvasColor),
 			finished = !isLoading,
 			onRefresh = { viewModel.refreshGenres(true) },
 			key = genresState

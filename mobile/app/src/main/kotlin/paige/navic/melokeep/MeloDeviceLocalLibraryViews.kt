@@ -40,6 +40,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
@@ -75,6 +76,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -119,8 +121,11 @@ import paige.navic.ui.icons.outlined.QueuePlayNext
 import paige.navic.ui.icons.outlined.Refresh
 import paige.navic.ui.icons.outlined.Shuffle
 import paige.navic.ui.icons.outlined.Sort
+import paige.navic.ui.theme.LocalMeloLiquidGlass
 import paige.navic.ui.theme.MeloBottomChromeClearance
+import paige.navic.ui.theme.meloCardSurface
 import paige.navic.ui.theme.meloGlassSurface
+import paige.navic.ui.theme.meloLiquidSheenBrush
 import paige.navic.ui.theme.tabularNums
 import paige.navic.util.toFileSize
 import paige.navic.util.toHoursMinutesSeconds
@@ -575,7 +580,7 @@ internal fun MeloDeviceLocalLibraryView(
 									.fillMaxWidth()
 									.padding(bottom = 10.dp),
 								shape = RoundedCornerShape(14.dp),
-								color = MaterialTheme.colorScheme.surfaceContainer,
+								color = MaterialTheme.colorScheme.meloCardSurface,
 								border = libraryHairlineBorder()
 							) {
 								Row(
@@ -985,10 +990,10 @@ private fun DeviceCompactActionPill(
 	enabled: Boolean = true
 ) {
 	val containerColor = when {
-		!enabled -> MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.55f)
+		!enabled -> MaterialTheme.colorScheme.meloCardSurface.copy(alpha = 0.55f)
 		emphasized -> MaterialTheme.colorScheme.primaryContainer
 		active -> MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
-		else -> MaterialTheme.colorScheme.surfaceContainer
+		else -> MaterialTheme.colorScheme.meloCardSurface
 	}
 	val contentColor = when {
 		!enabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
@@ -1115,7 +1120,7 @@ private fun DeviceDetailBreadcrumb(
 			.fillMaxWidth()
 			.padding(bottom = 10.dp),
 		shape = RoundedCornerShape(14.dp),
-		color = MaterialTheme.colorScheme.surfaceContainer,
+		color = MaterialTheme.colorScheme.meloCardSurface,
 		border = libraryHairlineBorder()
 	) {
 		Row(
@@ -1196,7 +1201,7 @@ private fun DeviceArtistRow(
 ) {
 	Surface(
 		shape = shape,
-		color = MaterialTheme.colorScheme.surfaceContainer,
+		color = MaterialTheme.colorScheme.meloCardSurface,
 		modifier = Modifier
 			.fillMaxWidth()
 			.clip(shape)
@@ -1306,7 +1311,7 @@ private fun DeviceFolderRow(
 ) {
 	Surface(
 		shape = shape,
-		color = MaterialTheme.colorScheme.surfaceContainer,
+		color = MaterialTheme.colorScheme.meloCardSurface,
 		modifier = Modifier
 			.fillMaxWidth()
 			.clip(shape)
@@ -1407,10 +1412,11 @@ private fun DeviceSongRow(
 ) {
 	var menuOpen by remember { mutableStateOf(false) }
 
-	val bgColor = when {
+	val baseRowColor = MaterialTheme.colorScheme.meloCardSurface
+	val highlightTint = when {
 		multiSelectMode && checked -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f)
 		isPlaying -> MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)
-		else -> MaterialTheme.colorScheme.surfaceContainer
+		else -> Color.Transparent
 	}
 
 	MeloSwipeableSongRow(
@@ -1424,8 +1430,14 @@ private fun DeviceSongRow(
 		Row(
 			modifier = Modifier
 				.fillMaxWidth()
-				.background(MaterialTheme.colorScheme.surfaceContainer)
-				.background(bgColor)
+				.background(baseRowColor)
+				.then(
+					if (highlightTint != Color.Transparent) {
+						Modifier.background(highlightTint)
+					} else {
+						Modifier
+					}
+				)
 				.combinedClickable(
 					onClick = onClick,
 					onLongClick = onLongClick
@@ -1577,16 +1589,25 @@ private fun DeviceBatchSelectionDock(
 	onHideSelected: () -> Unit,
 	onRequestDeleteSelected: () -> Unit
 ) {
+	val isLiquidGlass = LocalMeloLiquidGlass.current
+	val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
 	Surface(
 		shape = RoundedCornerShape(20.dp),
 		color = MaterialTheme.colorScheme.meloGlassSurface,
 		border = libraryHairlineBorder(),
-		shadowElevation = 10.dp,
+		shadowElevation = if (isLiquidGlass) 0.dp else 10.dp,
 		modifier = Modifier.fillMaxWidth()
 	) {
 		Column(
 			modifier = Modifier
 				.fillMaxWidth()
+				.then(
+					if (isLiquidGlass) {
+						Modifier.background(meloLiquidSheenBrush(isDark))
+					} else {
+						Modifier
+					}
+				)
 				.padding(horizontal = 14.dp, vertical = 10.dp),
 			verticalArrangement = Arrangement.spacedBy(8.dp)
 		) {
@@ -1734,6 +1755,11 @@ private fun DeviceScanAndFoldersSheet(
 			initialValue = SheetValue.Hidden,
 			enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded)
 		),
+		containerColor = if (LocalMeloLiquidGlass.current) {
+			MaterialTheme.colorScheme.meloGlassSurface
+		} else {
+			BottomSheetDefaults.ContainerColor
+		},
 		sheetTitle = "扫描与目录管理"
 	) {
 		Column(

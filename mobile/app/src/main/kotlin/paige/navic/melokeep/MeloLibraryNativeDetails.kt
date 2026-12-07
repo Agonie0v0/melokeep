@@ -46,6 +46,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
@@ -85,6 +86,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
@@ -178,12 +180,16 @@ import paige.navic.ui.screen.artist.viewmodel.ArtistListViewModel
 import paige.navic.ui.screen.collection.viewmodel.CollectionDetailViewModel
 import paige.navic.ui.screen.playlist.dialog.PlaylistUpdateDialog
 import paige.navic.ui.screen.song.viewmodel.SongListViewModel
+import paige.navic.ui.theme.LocalMeloLiquidGlass
 import paige.navic.ui.theme.MeloBottomChromeClearance
 import paige.navic.ui.theme.defaultFont
+import paige.navic.ui.theme.meloCardSurface
 import paige.navic.ui.theme.meloGlassSurface
 import paige.navic.ui.theme.meloGoldBorder
 import paige.navic.ui.theme.meloGoldContainer
 import paige.navic.ui.theme.meloGoldText
+import paige.navic.ui.theme.meloLiquidSheenBrush
+import paige.navic.ui.theme.meloScreenCanvasColor
 import paige.navic.ui.theme.meloSubtleBorder
 import paige.navic.ui.theme.positive
 import paige.navic.ui.theme.tabularNums
@@ -260,7 +266,7 @@ fun MeloCollectionDetailScreen(
 	Box(
 		modifier = Modifier
 			.fillMaxSize()
-			.background(MaterialTheme.colorScheme.background)
+			.background(MaterialTheme.colorScheme.meloScreenCanvasColor)
 	) {
 		if (collection == null && uiState is UiState.Loading) {
 			Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -290,12 +296,17 @@ fun MeloCollectionDetailScreen(
 			) {
 				// 1. 顶部大封面 + 流光毛玻璃头部
 				item(key = "collection-header", contentType = "header") {
-					val headerTopColor = MaterialTheme.colorScheme.surfaceContainerHigh
-					val headerBgColor = MaterialTheme.colorScheme.background
-					val headerBrush = remember(headerTopColor, headerBgColor) {
+					val isLiquidGlass = LocalMeloLiquidGlass.current
+					val headerTopColor = if (isLiquidGlass) {
+						MaterialTheme.colorScheme.meloGlassSurface
+					} else {
+						MaterialTheme.colorScheme.surfaceContainerHigh
+					}
+					val headerBgColor = MaterialTheme.colorScheme.meloScreenCanvasColor
+					val headerBrush = remember(headerTopColor, headerBgColor, isLiquidGlass) {
 						Brush.verticalGradient(
 							colors = listOf(
-								headerTopColor.copy(alpha = 0.88f),
+								headerTopColor.copy(alpha = if (isLiquidGlass) 0.56f else 0.88f),
 								headerBgColor
 							)
 						)
@@ -321,7 +332,7 @@ fun MeloCollectionDetailScreen(
 								Surface(
 									onClick = { backStack.removeLastOrNull() },
 									shape = CircleShape,
-									color = MaterialTheme.colorScheme.surfaceContainer,
+									color = MaterialTheme.colorScheme.meloCardSurface,
 									border = libraryHairlineBorder(),
 									modifier = Modifier.size(38.dp)
 								) {
@@ -344,7 +355,7 @@ fun MeloCollectionDetailScreen(
 									Surface(
 										onClick = { viewModel.starAlbum(!isStarred) },
 										shape = CircleShape,
-										color = if (isStarred) MaterialTheme.colorScheme.meloGoldContainer else MaterialTheme.colorScheme.surfaceContainer,
+										color = if (isStarred) MaterialTheme.colorScheme.meloGoldContainer else MaterialTheme.colorScheme.meloCardSurface,
 										border = libraryHairlineBorder(),
 										modifier = Modifier.size(38.dp)
 									) {
@@ -362,7 +373,7 @@ fun MeloCollectionDetailScreen(
 										Surface(
 											onClick = { playlistMenuExpanded = true },
 											shape = CircleShape,
-											color = MaterialTheme.colorScheme.surfaceContainer,
+											color = MaterialTheme.colorScheme.meloCardSurface,
 											border = libraryHairlineBorder(),
 											modifier = Modifier.size(38.dp)
 										) {
@@ -521,7 +532,7 @@ fun MeloCollectionDetailScreen(
 										}
 									},
 									shape = CircleShape,
-									color = MaterialTheme.colorScheme.surfaceContainer,
+									color = MaterialTheme.colorScheme.meloCardSurface,
 									border = libraryHairlineBorder(),
 									modifier = Modifier
 										.weight(1f)
@@ -541,7 +552,7 @@ fun MeloCollectionDetailScreen(
 								Surface(
 									onClick = { if (songs.isNotEmpty()) player.playNow(songs.shuffled(), 0) },
 									shape = CircleShape,
-									color = MaterialTheme.colorScheme.surfaceContainer,
+									color = MaterialTheme.colorScheme.meloCardSurface,
 									border = libraryHairlineBorder(),
 									modifier = Modifier.size(42.dp)
 								) {
@@ -556,7 +567,7 @@ fun MeloCollectionDetailScreen(
 										if (!isMultiSelecting) clearAllSelections()
 									},
 									shape = CircleShape,
-									color = if (isMultiSelecting) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
+									color = if (isMultiSelecting) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.meloCardSurface,
 									border = libraryHairlineBorder(),
 									modifier = Modifier.size(42.dp)
 								) {
@@ -748,7 +759,7 @@ fun MeloCollectionDetailScreen(
 									Surface(
 										onClick = { backStack.add(Screen.CollectionDetail(itemAlbum.id, "album")) },
 										shape = RoundedCornerShape(14.dp),
-										color = MaterialTheme.colorScheme.surfaceContainer,
+										color = MaterialTheme.colorScheme.meloCardSurface,
 										border = libraryHairlineBorder(),
 										modifier = Modifier.width(128.dp)
 									) {
@@ -1104,7 +1115,7 @@ fun MeloArtistDetailScreen(artistId: String) {
 	Box(
 		modifier = Modifier
 			.fillMaxSize()
-			.background(MaterialTheme.colorScheme.background)
+			.background(MaterialTheme.colorScheme.meloScreenCanvasColor)
 	) {
 		when (val state = uiState) {
 			is UiState.Loading -> {
@@ -1143,12 +1154,17 @@ fun MeloArtistDetailScreen(artistId: String) {
 				) {
 					// 1. 歌手大头像头部
 					item(key = "artist-header", contentType = "header") {
-						val headerTopColor = MaterialTheme.colorScheme.surfaceContainerHigh
-						val headerBgColor = MaterialTheme.colorScheme.background
-						val headerBrush = remember(headerTopColor, headerBgColor) {
+						val isLiquidGlass = LocalMeloLiquidGlass.current
+						val headerTopColor = if (isLiquidGlass) {
+							MaterialTheme.colorScheme.meloGlassSurface
+						} else {
+							MaterialTheme.colorScheme.surfaceContainerHigh
+						}
+						val headerBgColor = MaterialTheme.colorScheme.meloScreenCanvasColor
+						val headerBrush = remember(headerTopColor, headerBgColor, isLiquidGlass) {
 							Brush.verticalGradient(
 								colors = listOf(
-									headerTopColor.copy(alpha = 0.88f),
+									headerTopColor.copy(alpha = if (isLiquidGlass) 0.56f else 0.88f),
 									headerBgColor
 								)
 							)
@@ -1174,7 +1190,7 @@ fun MeloArtistDetailScreen(artistId: String) {
 									Surface(
 										onClick = { backStack.removeLastOrNull() },
 										shape = CircleShape,
-										color = MaterialTheme.colorScheme.surfaceContainer,
+										color = MaterialTheme.colorScheme.meloCardSurface,
 										border = libraryHairlineBorder(),
 										modifier = Modifier.size(38.dp)
 									) {
@@ -1191,7 +1207,7 @@ fun MeloArtistDetailScreen(artistId: String) {
 									Surface(
 										onClick = { viewModel.starArtist(!isStarred) },
 										shape = CircleShape,
-										color = if (isStarred) MaterialTheme.colorScheme.meloGoldContainer else MaterialTheme.colorScheme.surfaceContainer,
+										color = if (isStarred) MaterialTheme.colorScheme.meloGoldContainer else MaterialTheme.colorScheme.meloCardSurface,
 										border = libraryHairlineBorder(),
 										modifier = Modifier.size(38.dp)
 									) {
@@ -1690,7 +1706,7 @@ private fun ArtistAlbumGridCard(
 	Surface(
 		onClick = onClick,
 		shape = RoundedCornerShape(14.dp),
-		color = MaterialTheme.colorScheme.surfaceContainer,
+		color = MaterialTheme.colorScheme.meloCardSurface,
 		border = libraryHairlineBorder(),
 		modifier = modifier
 	) {
@@ -1804,17 +1820,33 @@ fun MeloLikedSongsScreen() {
 	Box(
 		modifier = Modifier
 			.fillMaxSize()
-			.background(MaterialTheme.colorScheme.background)
+			.background(MaterialTheme.colorScheme.meloScreenCanvasColor)
 	) {
 		Column(modifier = Modifier.fillMaxSize()) {
 			// 顶栏与分段胶囊
+			val isLiquidGlass = LocalMeloLiquidGlass.current
+			val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+			val topGlassSurface = MaterialTheme.colorScheme.meloGlassSurface
 			Surface(
-				color = MaterialTheme.colorScheme.background,
+				color = if (isLiquidGlass) Color.Transparent else MaterialTheme.colorScheme.background,
 				modifier = Modifier.fillMaxWidth()
 			) {
 				Column(
 					modifier = Modifier
 						.fillMaxWidth()
+						.then(
+							if (isLiquidGlass) {
+								Modifier.background(
+									Brush.verticalGradient(
+										0.0f to topGlassSurface.copy(alpha = if (isDark) 0.72f else 0.78f),
+										0.70f to topGlassSurface.copy(alpha = if (isDark) 0.32f else 0.40f),
+										1.0f to Color.Transparent
+									)
+								)
+							} else {
+								Modifier
+							}
+						)
 						.statusBarsPadding()
 						.padding(horizontal = 16.dp, vertical = 8.dp),
 					verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -1827,7 +1859,7 @@ fun MeloLikedSongsScreen() {
 						Surface(
 							onClick = { backStack.removeLastOrNull() },
 							shape = CircleShape,
-							color = MaterialTheme.colorScheme.surfaceContainer,
+							color = MaterialTheme.colorScheme.meloCardSurface,
 							border = libraryHairlineBorder(),
 							modifier = Modifier.size(38.dp)
 						) {
@@ -1847,7 +1879,11 @@ fun MeloLikedSongsScreen() {
 					// 三栏切换胶囊
 					Surface(
 						shape = CircleShape,
-						color = MaterialTheme.colorScheme.surfaceContainerHigh,
+						color = if (isLiquidGlass) {
+							MaterialTheme.colorScheme.meloCardSurface
+						} else {
+							MaterialTheme.colorScheme.surfaceContainerHigh
+						},
 						border = libraryHairlineBorder(),
 						modifier = Modifier.fillMaxWidth()
 					) {
@@ -2228,7 +2264,7 @@ fun MeloLikedSongsScreen() {
 									Surface(
 										onClick = { backStack.add(Screen.ArtistDetail(artist.id)) },
 										shape = libraryGroupedItemShape(isFirst, isLast),
-										color = MaterialTheme.colorScheme.surfaceContainer,
+										color = MaterialTheme.colorScheme.meloCardSurface,
 										modifier = Modifier.fillMaxWidth()
 									) {
 										Column {
@@ -2471,7 +2507,7 @@ fun MeloDailyMixScreen() {
 	Box(
 		modifier = Modifier
 			.fillMaxSize()
-			.background(MaterialTheme.colorScheme.background)
+			.background(MaterialTheme.colorScheme.meloScreenCanvasColor)
 	) {
 		MeloDailyMixContent(
 			onBack = { backStack.removeLastOrNull() },
@@ -2492,7 +2528,11 @@ fun MeloDailyMixSheet(
 		onDismissRequest = onDismissRequest,
 		sheetState = sheetState,
 		shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-		containerColor = MaterialTheme.colorScheme.surfaceContainer
+		containerColor = if (LocalMeloLiquidGlass.current) {
+			MaterialTheme.colorScheme.meloGlassSurface
+		} else {
+			MaterialTheme.colorScheme.surfaceContainer
+		}
 	) {
 		Box(
 			modifier = Modifier
@@ -3472,7 +3512,7 @@ private fun MeloDailyRecommendTrackRow(
 	val baseContainerColor = if (nestedInSheet) {
 		MaterialTheme.colorScheme.surfaceContainerLow
 	} else {
-		MaterialTheme.colorScheme.surfaceContainer
+		MaterialTheme.colorScheme.meloCardSurface
 	}
 	val rowBgColor = when {
 		isMultiSelecting && isSelected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f)
@@ -3831,7 +3871,7 @@ private fun MeloOfflineLocalDailyMixContent(
 						Surface(
 							onClick = onBack,
 							shape = CircleShape,
-							color = MaterialTheme.colorScheme.surfaceContainer,
+							color = MaterialTheme.colorScheme.meloCardSurface,
 							border = libraryHairlineBorder(),
 							modifier = Modifier.size(36.dp)
 						) {
@@ -3953,7 +3993,7 @@ private fun MeloOfflineLocalDailyMixContent(
 								}
 							},
 							shape = CircleShape,
-							color = MaterialTheme.colorScheme.surfaceContainer,
+							color = MaterialTheme.colorScheme.meloCardSurface,
 							border = libraryHairlineBorder(),
 							modifier = Modifier.height(42.dp)
 						) {
@@ -4348,16 +4388,25 @@ internal fun StudioBatchSelectionDock(
 	downloadToLibraryLabel: String = "下载入库",
 	downloadToLibraryEnabled: Boolean = selectedCount > 0
 ) {
+	val isLiquidGlass = LocalMeloLiquidGlass.current
+	val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
 	Surface(
 		shape = RoundedCornerShape(20.dp),
 		color = MaterialTheme.colorScheme.meloGlassSurface,
 		border = libraryHairlineBorder(),
-		shadowElevation = 10.dp,
+		shadowElevation = if (isLiquidGlass) 0.dp else 10.dp,
 		modifier = modifier.fillMaxWidth()
 	) {
 		Column(
 			modifier = Modifier
 				.fillMaxWidth()
+				.then(
+					if (isLiquidGlass) {
+						Modifier.background(meloLiquidSheenBrush(isDark))
+					} else {
+						Modifier
+					}
+				)
 				.padding(horizontal = 14.dp, vertical = 10.dp),
 			verticalArrangement = Arrangement.spacedBy(8.dp)
 		) {
@@ -4591,7 +4640,12 @@ private fun NativeDetailSongActionSheet(
 ) {
 	ModalBottomSheet(
 		onDismissRequest = onDismiss,
-		shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+		shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+		containerColor = if (LocalMeloLiquidGlass.current) {
+			MaterialTheme.colorScheme.meloGlassSurface
+		} else {
+			BottomSheetDefaults.ContainerColor
+		}
 	) {
 		Column(
 			modifier = Modifier

@@ -44,6 +44,7 @@ import paige.navic.ui.screen.settings.component.SettingsGroupDefaults
 import paige.navic.ui.screen.settings.component.SettingsNavItem
 import paige.navic.ui.screen.settings.component.SettingsSliderItem
 import paige.navic.ui.screen.settings.component.SettingsToggleItem
+import paige.navic.ui.theme.meloScreenCanvasColor
 import kotlin.math.absoluteValue
 import kotlin.math.round
 
@@ -54,6 +55,7 @@ fun AudioEffectsScreen() {
 	val backStack = LocalNavStack.current
 
 	Scaffold(
+		containerColor = MaterialTheme.colorScheme.meloScreenCanvasColor,
 		topBar = {
 			NestedTopBar(
 				title = { Text(stringResource(R.string.title_audio_effects)) }

@@ -648,7 +648,7 @@ fun IosLibraryRoute(
 			IosLibPageState.Root -> Box(
 				modifier = Modifier
 					.fillMaxSize()
-					.background(MaterialTheme.colorScheme.background),
+					.background(MaterialTheme.colorScheme.meloScreenCanvasColor),
 			) {
 				Column(modifier = Modifier.fillMaxSize()) {
 					IosLibTopHeader(
@@ -1370,7 +1370,7 @@ private fun IosLibTopHeader(
 		localSubTab == IosLibLocalSubTab.ARTISTS
 
 	Surface(
-		color = MaterialTheme.colorScheme.background,
+		color = MaterialTheme.colorScheme.meloScreenCanvasColor,
 		modifier = Modifier.fillMaxWidth(),
 	) {
 		Column(
@@ -1389,7 +1389,11 @@ private fun IosLibTopHeader(
 			) {
 				Surface(
 					shape = CircleShape,
-					color = MaterialTheme.colorScheme.surfaceContainerHigh,
+					color = if (LocalIosLiquidGlass.current) {
+						MaterialTheme.colorScheme.meloGlassSurface
+					} else {
+						MaterialTheme.colorScheme.surfaceContainerHigh
+					},
 					border = iosLibHairlineBorder(),
 					modifier = Modifier
 						.weight(1f)
@@ -1398,6 +1402,7 @@ private fun IosLibTopHeader(
 					Row(
 						modifier = Modifier
 							.fillMaxWidth()
+							.iosLiquidSurfaceSheen()
 							.padding(3.dp),
 						horizontalArrangement = Arrangement.spacedBy(2.dp),
 						verticalAlignment = Alignment.CenterVertically,
@@ -1679,7 +1684,7 @@ private fun IosLibSearchHistoryPanel(
 					color = if (manageMode) {
 						MaterialTheme.colorScheme.surfaceContainerHigh
 					} else {
-						MaterialTheme.colorScheme.surfaceContainer
+						MaterialTheme.colorScheme.meloCardSurface
 					},
 					border = iosLibHairlineBorder(),
 				) {
@@ -1901,12 +1906,22 @@ private fun NavidromeUnconnectedView(
 // =========================================================================
 
 @Composable
-internal fun iosLibHairlineBorderColor(): Color =
+internal fun iosLibHairlineBorderColor(): Color = if (LocalIosLiquidGlass.current) {
+	if (MaterialTheme.colorScheme.isMeloDark) {
+		Color.White.copy(alpha = 0.24f)
+	} else {
+		Color.White.copy(alpha = 0.78f)
+	}
+} else {
 	MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+}
 
 @Composable
-internal fun iosLibHairlineBorder(): BorderStroke =
+internal fun iosLibHairlineBorder(): BorderStroke = if (LocalIosLiquidGlass.current) {
+	iosLiquidCardBorder(MaterialTheme.colorScheme.isMeloDark)
+} else {
 	BorderStroke(IosHairlineWidth, iosLibHairlineBorderColor())
+}
 
 internal fun iosLibGroupedItemShape(isFirst: Boolean, isLast: Boolean): Shape = when {
 	isFirst && isLast -> RoundedCornerShape(14.dp)
@@ -2090,16 +2105,16 @@ internal fun IosLibHeaderCircleButton(
 		color = if (active) {
 			MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
 		} else {
-			MaterialTheme.colorScheme.surfaceContainer
+			MaterialTheme.colorScheme.meloCardSurface
 		},
-		border = BorderStroke(
-			IosHairlineWidth,
-			if (active) {
-				MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
-			} else {
-				iosLibHairlineBorderColor()
-			},
-		),
+		border = if (active) {
+			BorderStroke(
+				if (LocalIosLiquidGlass.current) 0.75.dp else IosHairlineWidth,
+				MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
+			)
+		} else {
+			iosLibHairlineBorder()
+		},
 		modifier = Modifier
 			.size(34.dp)
 			.clip(CircleShape)
@@ -2173,7 +2188,7 @@ internal fun IosLibDockPill(
 	val containerColor = when {
 		destructive -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f)
 		emphasized -> MaterialTheme.colorScheme.primaryContainer
-		else -> MaterialTheme.colorScheme.surfaceContainer
+		else -> MaterialTheme.colorScheme.meloCardSurface
 	}
 	val contentColor = when {
 		destructive -> MaterialTheme.colorScheme.error
@@ -2263,7 +2278,7 @@ internal fun IosLibOfflineStatusIcon(
 internal fun IosSwipeableSongRow(
 	enabled: Boolean = true,
 	shape: Shape = RectangleShape,
-	containerColor: Color = MaterialTheme.colorScheme.surfaceContainer,
+	containerColor: Color = MaterialTheme.colorScheme.meloCardSurface,
 	onAppendToQueue: (() -> Unit)?,
 	onPlayNext: (() -> Unit)?,
 	content: @Composable () -> Unit,
@@ -2408,7 +2423,7 @@ internal fun IosLibTrackRowContent(
 	showAlbumInSubtitle: Boolean = true,
 	swipeEnabled: Boolean = false,
 	swipeShape: Shape = RectangleShape,
-	swipeContainerColor: Color = MaterialTheme.colorScheme.surfaceContainer,
+	swipeContainerColor: Color = MaterialTheme.colorScheme.meloCardSurface,
 	onSwipeAppendToQueue: (() -> Unit)? = null,
 	onSwipePlayNext: (() -> Unit)? = null,
 ) {
@@ -2649,16 +2664,18 @@ internal fun IosLibBatchSelectionDock(
 	onDownloadToLibrarySelected: (() -> Unit)? = null,
 ) {
 	val isAllSelected = totalCount > 0 && selectedCount >= totalCount
+	val isLiquid = LocalIosLiquidGlass.current
 	Surface(
 		shape = RoundedCornerShape(18.dp),
 		color = MaterialTheme.colorScheme.meloGlassSurface,
-		border = iosLibHairlineBorder(),
-		shadowElevation = 8.dp,
+		border = if (isLiquid) iosLiquidChromeBorder(MaterialTheme.colorScheme.isMeloDark) else iosLibHairlineBorder(),
+		shadowElevation = if (isLiquid) 0.dp else 8.dp,
 		modifier = Modifier.fillMaxWidth(),
 	) {
 		Column(
 			modifier = Modifier
 				.fillMaxWidth()
+				.then(if (isLiquid) Modifier.iosLiquidSurfaceSheen() else Modifier)
 				.padding(horizontal = 12.dp, vertical = 10.dp),
 			verticalArrangement = Arrangement.spacedBy(8.dp),
 		) {
@@ -2780,7 +2797,10 @@ internal fun <T> IosLibSortSheet(
 	onSetCardsMode: (Boolean) -> Unit,
 	onDismiss: () -> Unit,
 ) {
-	ModalBottomSheet(onDismissRequest = onDismiss) {
+	ModalBottomSheet(
+		onDismissRequest = onDismiss,
+		containerColor = meloModalSheetColor(fallback = MaterialTheme.colorScheme.surfaceContainerLow),
+	) {
 		Column(
 			modifier = Modifier
 				.fillMaxWidth()
@@ -2840,7 +2860,7 @@ internal fun <T> IosLibSortSheet(
 						color = if (active) {
 							MaterialTheme.colorScheme.primary
 						} else {
-							MaterialTheme.colorScheme.surfaceContainer
+							MaterialTheme.colorScheme.meloCardSurface
 						},
 						border = if (active) null else iosLibHairlineBorder(),
 						modifier = Modifier
@@ -2904,14 +2924,16 @@ internal fun IosLibAlbumGridTile(
 ) {
 	Surface(
 		shape = RoundedCornerShape(14.dp),
-		color = MaterialTheme.colorScheme.surfaceContainer,
+		color = MaterialTheme.colorScheme.meloCardSurface,
 		border = iosLibHairlineBorder(),
 		modifier = modifier
 			.clip(RoundedCornerShape(14.dp))
 			.clickable(onClick = onClick),
 	) {
 		Column(
-			modifier = Modifier.padding(9.dp),
+			modifier = Modifier
+				.iosLiquidSurfaceSheen()
+				.padding(9.dp),
 			verticalArrangement = Arrangement.spacedBy(7.dp),
 		) {
 			CoverArtBox(
@@ -3056,7 +3078,7 @@ private fun IosContinueListeningBar(
 
 				Surface(
 					shape = RoundedCornerShape(14.dp),
-					color = MaterialTheme.colorScheme.surfaceContainer,
+					color = MaterialTheme.colorScheme.meloCardSurface,
 					border = iosLibHairlineBorder(),
 					modifier = Modifier
 						.width(232.dp)
@@ -3064,7 +3086,9 @@ private fun IosContinueListeningBar(
 						.clickable(enabled = resumingKey == null) { onPlayItem(item) },
 				) {
 					Column(
-						modifier = Modifier.padding(10.dp),
+						modifier = Modifier
+							.iosLiquidSurfaceSheen()
+							.padding(10.dp),
 						verticalArrangement = Arrangement.spacedBy(8.dp),
 					) {
 						Row(

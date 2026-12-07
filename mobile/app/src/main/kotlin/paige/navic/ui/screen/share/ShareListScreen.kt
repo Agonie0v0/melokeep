@@ -48,6 +48,7 @@ import paige.navic.ui.component.sheet.ShareSheet
 import paige.navic.ui.core.UiState
 import paige.navic.ui.screen.share.component.ShareListScreenItem
 import paige.navic.ui.screen.share.viewmodel.ShareListViewModel
+import paige.navic.ui.theme.meloScreenCanvasColor
 import paige.navic.ui.util.withoutTop
 
 @Composable
@@ -65,6 +66,7 @@ fun ShareListScreen() {
 	var deletionId by remember { mutableStateOf<String?>(null) }
 
 	Scaffold(
+		containerColor = MaterialTheme.colorScheme.meloScreenCanvasColor,
 		topBar = { NestedTopBar({ Text(stringResource(R.string.title_shares)) }) },
 		bottomBar = {
 			val scrollManager = LocalBottomBarScrollManager.current
@@ -76,7 +78,7 @@ fun ShareListScreen() {
 		PullToRefreshBox(
 			modifier = Modifier
 				.padding(top = contentPadding.calculateTopPadding())
-				.background(MaterialTheme.colorScheme.surface),
+				.background(MaterialTheme.colorScheme.meloScreenCanvasColor),
 			finished = state !is UiState.Loading,
 			onRefresh = { viewModel.refreshShares() },
 			key = state

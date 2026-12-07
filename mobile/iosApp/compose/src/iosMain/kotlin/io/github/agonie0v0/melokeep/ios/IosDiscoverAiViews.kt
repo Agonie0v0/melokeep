@@ -266,15 +266,13 @@ internal fun IosDiscoverTopHeader(
 				.fillMaxWidth()
 				.padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
 			shape = CircleShape,
-			color = MaterialTheme.colorScheme.surfaceContainer,
-			border = BorderStroke(
-				width = IosHairlineWidth,
-				color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f),
-			),
+			color = MaterialTheme.colorScheme.meloCardSurface,
+			border = iosSurfaceBorder(),
 		) {
 			Row(
 				modifier = Modifier
 					.fillMaxWidth()
+					.iosLiquidSurfaceSheen()
 					.padding(3.dp),
 				verticalAlignment = Alignment.CenterVertically,
 				horizontalArrangement = Arrangement.spacedBy(3.dp),
@@ -334,11 +332,8 @@ private fun IosDiscoverConnectionPill(
 	Surface(
 		onClick = onClick,
 		shape = CircleShape,
-		color = MaterialTheme.colorScheme.surfaceContainer,
-		border = BorderStroke(
-			width = IosHairlineWidth,
-			color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f),
-		),
+		color = MaterialTheme.colorScheme.meloCardSurface,
+		border = iosSurfaceBorder(),
 	) {
 		Row(
 			modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
@@ -824,11 +819,10 @@ private fun IosDiscoverQuietTagChip(
 		color = if (manageMode) {
 			MaterialTheme.colorScheme.surfaceContainerHigh
 		} else {
-			MaterialTheme.colorScheme.surfaceContainer
+			MaterialTheme.colorScheme.meloCardSurface
 		},
-		border = BorderStroke(
-			width = IosHairlineWidth,
-			color = if (manageMode) {
+		border = iosSurfaceBorder(
+			fallbackColor = if (manageMode) {
 				MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
 			} else {
 				MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
@@ -889,16 +883,14 @@ private fun IosDiscoverSearchCapsule(
 			.fillMaxWidth()
 			.padding(horizontal = 16.dp, vertical = 2.dp),
 		shape = RoundedCornerShape(14.dp),
-		color = MaterialTheme.colorScheme.surfaceContainer,
-		border = BorderStroke(
-			width = IosHairlineWidth,
-			color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f),
-		),
+		color = MaterialTheme.colorScheme.meloCardSurface,
+		border = iosSurfaceBorder(),
 	) {
 		Row(
 			modifier = Modifier
 				.fillMaxWidth()
 				.height(44.dp)
+				.iosLiquidSurfaceSheen()
 				.padding(start = 12.dp, end = 6.dp),
 			verticalAlignment = Alignment.CenterVertically,
 			horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1219,10 +1211,9 @@ private fun IosDiscoverSourceProgressRow(
 			val isDone = stateLower == "complete" || stateLower == "completed" || stateLower == "done"
 			Surface(
 				shape = CircleShape,
-				color = MaterialTheme.colorScheme.surfaceContainer,
-				border = BorderStroke(
-					width = IosHairlineWidth,
-					color = if (isError) {
+				color = MaterialTheme.colorScheme.meloCardSurface,
+				border = iosSurfaceBorder(
+					fallbackColor = if (isError) {
 						MaterialTheme.colorScheme.error.copy(alpha = 0.4f)
 					} else {
 						MaterialTheme.colorScheme.outline.copy(alpha = 0.30f)
@@ -1369,7 +1360,7 @@ private fun IosDiscoverTrackGroupRow(
 			.fillMaxWidth()
 			.animateContentSize(),
 		shape = shape,
-		color = MaterialTheme.colorScheme.surfaceContainer,
+		color = MaterialTheme.colorScheme.meloCardSurface,
 	) {
 		Column(
 			modifier = Modifier
@@ -1672,19 +1663,22 @@ private fun IosDiscoverMultiSelectDock(
 	onExitMultiSelect: () -> Unit,
 	onBatchDownload: () -> Unit,
 ) {
+	val isLiquid = LocalIosLiquidGlass.current
 	Surface(
 		modifier = Modifier.fillMaxWidth(),
 		shape = RoundedCornerShape(16.dp),
-		color = MaterialTheme.colorScheme.surfaceContainerHigh,
-		border = BorderStroke(
-			width = IosHairlineWidth,
-			color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f),
-		),
-		shadowElevation = 4.dp,
+		color = MaterialTheme.colorScheme.meloGlassSurface,
+		border = if (isLiquid) {
+			iosLiquidChromeBorder(MaterialTheme.colorScheme.isMeloDark)
+		} else {
+			BorderStroke(IosHairlineWidth, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+		},
+		shadowElevation = if (isLiquid) 0.dp else 4.dp,
 	) {
 		Row(
 			modifier = Modifier
 				.fillMaxWidth()
+				.iosLiquidSurfaceSheen()
 				.padding(horizontal = 14.dp, vertical = 8.dp),
 			verticalAlignment = Alignment.CenterVertically,
 			horizontalArrangement = Arrangement.SpaceBetween,
@@ -1754,7 +1748,7 @@ private fun IosDiscoverSourceSelectorSheet(
 	val selectedSourceSet = remember(selectedSources) { selectedSources.toSet() }
 	ModalBottomSheet(
 		onDismissRequest = onDismiss,
-		containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+		containerColor = meloModalSheetColor(fallback = MaterialTheme.colorScheme.surfaceContainerHigh),
 	) {
 		Column(
 			modifier = Modifier
@@ -1801,11 +1795,8 @@ private fun IosDiscoverSourceSelectorSheet(
 			Surface(
 				modifier = Modifier.fillMaxWidth(),
 				shape = RoundedCornerShape(14.dp),
-				color = MaterialTheme.colorScheme.surfaceContainer,
-				border = BorderStroke(
-					width = IosHairlineWidth,
-					color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f),
-				),
+				color = MaterialTheme.colorScheme.meloCardSurface,
+				border = iosSurfaceBorder(),
 			) {
 				LazyColumn(
 					modifier = Modifier
@@ -1881,7 +1872,7 @@ private fun IosDiscoverTrackQualitySheet(
 	val resolvedCover = remember(track.cover) { apiClient.resolveMediaUrl(track.cover) }
 	ModalBottomSheet(
 		onDismissRequest = onDismiss,
-		containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+		containerColor = meloModalSheetColor(fallback = MaterialTheme.colorScheme.surfaceContainerHigh),
 	) {
 		Column(
 			modifier = Modifier
@@ -2302,11 +2293,8 @@ internal fun IosDiscoverAiContent(
 		if (pickedImageDataUrl != null) {
 			Surface(
 				shape = RoundedCornerShape(12.dp),
-				color = MaterialTheme.colorScheme.surfaceContainer,
-				border = BorderStroke(
-					width = IosHairlineWidth,
-					color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f),
-				),
+				color = MaterialTheme.colorScheme.meloCardSurface,
+				border = iosSurfaceBorder(),
 				modifier = Modifier
 					.fillMaxWidth()
 					.padding(horizontal = 14.dp, vertical = 4.dp),
@@ -2368,15 +2356,13 @@ internal fun IosDiscoverAiContent(
 			Surface(
 				modifier = Modifier.weight(1f),
 				shape = RoundedCornerShape(22.dp),
-				color = MaterialTheme.colorScheme.surfaceContainer,
-				border = BorderStroke(
-					width = IosHairlineWidth,
-					color = MaterialTheme.colorScheme.outline.copy(alpha = 0.40f),
-				),
+				color = MaterialTheme.colorScheme.meloGlassSurface,
+				border = iosSurfaceBorder(fallbackColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.40f)),
 			) {
 				Row(
 					modifier = Modifier
 						.fillMaxWidth()
+						.iosLiquidSurfaceSheen()
 						.padding(start = 4.dp, end = 14.dp, top = 3.dp, bottom = 3.dp),
 					verticalAlignment = Alignment.CenterVertically,
 				) {
@@ -2557,16 +2543,16 @@ private fun IosDiscoverAiSessionPill(
 		color = if (selected) {
 			MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
 		} else {
-			MaterialTheme.colorScheme.surfaceContainer
+			MaterialTheme.colorScheme.meloCardSurface
 		},
-		border = BorderStroke(
-			width = IosHairlineWidth,
-			color = if (selected) {
-				MaterialTheme.colorScheme.primary.copy(alpha = 0.40f)
-			} else {
-				MaterialTheme.colorScheme.outline.copy(alpha = 0.30f)
-			},
-		),
+		border = if (selected) {
+			BorderStroke(
+				width = if (LocalIosLiquidGlass.current) 0.75.dp else IosHairlineWidth,
+				color = MaterialTheme.colorScheme.primary.copy(alpha = 0.40f),
+			)
+		} else {
+			iosSurfaceBorder(fallbackColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.30f))
+		},
 	) {
 		Row(
 			modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
@@ -2690,11 +2676,8 @@ private fun IosDiscoverAiTurnItem(
 						Surface(
 							onClick = { onJumpToSearch(query) },
 							shape = CircleShape,
-							color = MaterialTheme.colorScheme.surfaceContainer,
-							border = BorderStroke(
-								width = IosHairlineWidth,
-								color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f),
-							),
+							color = MaterialTheme.colorScheme.meloCardSurface,
+							border = iosSurfaceBorder(),
 						) {
 							Row(
 								modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
@@ -2740,15 +2723,12 @@ private fun IosDiscoverAiMessageBubble(message: MeloAgentMessage) {
 			color = if (isUser) {
 				MaterialTheme.colorScheme.primaryContainer
 			} else {
-				MaterialTheme.colorScheme.surfaceContainer
+				MaterialTheme.colorScheme.meloCardSurface
 			},
 			border = if (isUser) {
 				null
 			} else {
-				BorderStroke(
-					width = IosHairlineWidth,
-					color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f),
-				)
+				iosSurfaceBorder()
 			},
 			modifier = Modifier.widthIn(max = 324.dp),
 		) {
@@ -2801,11 +2781,8 @@ private fun IosDiscoverAiStreamingBubble(
 	Surface(
 		modifier = Modifier.fillMaxWidth(),
 		shape = RoundedCornerShape(14.dp),
-		color = MaterialTheme.colorScheme.surfaceContainer,
-		border = BorderStroke(
-			width = IosHairlineWidth,
-			color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f),
-		),
+		color = MaterialTheme.colorScheme.meloCardSurface,
+		border = iosSurfaceBorder(),
 	) {
 		Column(
 			modifier = Modifier.padding(13.dp),
@@ -2885,15 +2862,15 @@ private fun IosDiscoverAiTrajectoryCapsule(
 
 	Surface(
 		shape = RoundedCornerShape(12.dp),
-		color = MaterialTheme.colorScheme.surfaceContainer,
-		border = BorderStroke(
-			width = IosHairlineWidth,
-			color = if (hasFailure) {
-				MaterialTheme.colorScheme.error.copy(alpha = 0.45f)
-			} else {
-				MaterialTheme.colorScheme.outline.copy(alpha = 0.30f)
-			},
-		),
+		color = MaterialTheme.colorScheme.meloCardSurface,
+		border = if (hasFailure) {
+			BorderStroke(
+				width = if (LocalIosLiquidGlass.current) 0.75.dp else IosHairlineWidth,
+				color = MaterialTheme.colorScheme.error.copy(alpha = 0.45f),
+			)
+		} else {
+			iosSurfaceBorder(fallbackColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.30f))
+		},
 		modifier = Modifier
 			.fillMaxWidth()
 			.clip(RoundedCornerShape(12.dp))
@@ -3135,15 +3112,15 @@ private fun IosDiscoverAiMusicMicroCard(
 	Surface(
 		modifier = Modifier.width(248.dp),
 		shape = RoundedCornerShape(14.dp),
-		color = MaterialTheme.colorScheme.surfaceContainer,
-		border = BorderStroke(
-			width = IosHairlineWidth,
-			color = if (isCurrent) {
-				MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
-			} else {
-				MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
-			},
-		),
+		color = MaterialTheme.colorScheme.meloCardSurface,
+		border = if (isCurrent) {
+			BorderStroke(
+				width = if (LocalIosLiquidGlass.current) 0.75.dp else IosHairlineWidth,
+				color = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
+			)
+		} else {
+			iosSurfaceBorder()
+		},
 	) {
 		Row(
 			modifier = Modifier
@@ -3228,7 +3205,7 @@ private fun IosDiscoverAiSessionSheet(
 ) {
 	ModalBottomSheet(
 		onDismissRequest = onDismiss,
-		containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+		containerColor = meloModalSheetColor(fallback = MaterialTheme.colorScheme.surfaceContainerHigh),
 	) {
 		Column(
 			modifier = Modifier

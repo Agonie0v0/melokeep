@@ -812,10 +812,12 @@ class MeloSettingsStore(
 			"vinyl-gold",
 			"midnight-aurora",
 			"cyber-amethyst",
+			"liquid-dark",
 			"pure-light",
 			"warm-vinyl",
 			"nordic-frost",
 			"rose-mist",
+			"liquid-glass",
 			"dynamic",
 		)
 

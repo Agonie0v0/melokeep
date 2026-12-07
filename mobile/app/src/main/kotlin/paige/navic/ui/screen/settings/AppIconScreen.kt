@@ -46,6 +46,7 @@ import paige.navic.ui.icons.Icons
 import paige.navic.ui.icons.outlined.Info
 import paige.navic.ui.screen.settings.component.SettingsGroup
 import paige.navic.ui.screen.settings.component.SettingsGroupDefaults
+import paige.navic.ui.theme.meloScreenCanvasColor
 
 @Composable
 fun SettingsAppIconScreen() {
@@ -54,6 +55,7 @@ fun SettingsAppIconScreen() {
 	// in case user tries to change the icon multiple times
 	var changed by rememberSaveable { mutableStateOf(false) }
 	Scaffold(
+		containerColor = MaterialTheme.colorScheme.meloScreenCanvasColor,
 		topBar = { NestedTopBar({ Text(stringResource(R.string.option_choose_app_icon)) }) }
 	) { innerPadding ->
 		CompositionLocalProvider(

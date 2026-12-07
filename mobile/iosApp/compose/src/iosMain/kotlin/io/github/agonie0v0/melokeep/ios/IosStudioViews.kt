@@ -142,11 +142,8 @@ internal fun IosStudioTopHeader(
 						.clip(CircleShape)
 						.clickable(enabled = !scanningNavidrome, onClick = onTriggerScan),
 					shape = CircleShape,
-					color = MaterialTheme.colorScheme.surfaceContainer,
-					border = BorderStroke(
-						width = IosHairlineWidth,
-						color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f),
-					),
+					color = MaterialTheme.colorScheme.meloCardSurface,
+					border = iosSurfaceBorder(),
 				) {
 					Row(
 						modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
@@ -196,15 +193,17 @@ internal fun IosStudioTopHeader(
 				.fillMaxWidth()
 				.padding(horizontal = 16.dp),
 			shape = CircleShape,
-			color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f),
-			border = BorderStroke(
-				width = IosHairlineWidth,
-				color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f),
-			),
+			color = if (LocalIosLiquidGlass.current) {
+				MaterialTheme.colorScheme.meloGlassSurface
+			} else {
+				MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f)
+			},
+			border = iosSurfaceBorder(),
 		) {
 			Row(
 				modifier = Modifier
 					.fillMaxWidth()
+					.iosLiquidSurfaceSheen()
 					.padding(3.dp),
 				verticalAlignment = Alignment.CenterVertically,
 				horizontalArrangement = Arrangement.spacedBy(2.dp),
@@ -873,7 +872,7 @@ private fun IosStudioDownloadJobRow(
 		color = if (isCurrent) {
 			MaterialTheme.colorScheme.primary.copy(alpha = 0.06f)
 		} else {
-			MaterialTheme.colorScheme.surfaceContainer
+			MaterialTheme.colorScheme.meloCardSurface
 		},
 	) {
 		Column(modifier = Modifier.fillMaxWidth()) {
@@ -1416,16 +1415,16 @@ internal fun IosStudioScrapeContent(
 							color = if (selected) {
 								MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
 							} else {
-								MaterialTheme.colorScheme.surfaceContainer
+								MaterialTheme.colorScheme.meloCardSurface
 							},
-							border = BorderStroke(
-								width = IosHairlineWidth,
-								color = if (selected) {
-									MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
-								} else {
-									MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
-								},
-							),
+							border = if (selected) {
+								BorderStroke(
+									width = if (LocalIosLiquidGlass.current) 0.75.dp else IosHairlineWidth,
+									color = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
+								)
+							} else {
+								iosSurfaceBorder()
+							},
 						) {
 							Text(
 								text = filter.label,
@@ -1647,21 +1646,24 @@ private fun IosStudioScrapeBatchDock(
 	onToggleSelectAll: () -> Unit,
 	onBatchDelete: () -> Unit,
 ) {
+	val isLiquid = LocalIosLiquidGlass.current
 	Surface(
 		modifier = Modifier
 			.widthIn(max = 560.dp)
 			.fillMaxWidth(),
 		shape = RoundedCornerShape(18.dp),
-		color = MaterialTheme.colorScheme.surfaceContainerHigh,
-		border = BorderStroke(
-			width = IosHairlineWidth,
-			color = MaterialTheme.colorScheme.outline.copy(alpha = 0.40f),
-		),
-		shadowElevation = 6.dp,
+		color = if (isLiquid) MaterialTheme.colorScheme.meloGlassSurface else MaterialTheme.colorScheme.surfaceContainerHigh,
+		border = if (isLiquid) {
+			iosLiquidChromeBorder(MaterialTheme.colorScheme.isMeloDark)
+		} else {
+			BorderStroke(IosHairlineWidth, MaterialTheme.colorScheme.outline.copy(alpha = 0.40f))
+		},
+		shadowElevation = if (isLiquid) 0.dp else 6.dp,
 	) {
 		Row(
 			modifier = Modifier
 				.fillMaxWidth()
+				.iosLiquidSurfaceSheen()
 				.padding(horizontal = 12.dp, vertical = 9.dp),
 			verticalAlignment = Alignment.CenterVertically,
 			horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1780,7 +1782,7 @@ private fun IosStudioScrapeJobRow(
 		color = when {
 			multiSelectMode && isChecked -> MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)
 			isSelected -> MaterialTheme.colorScheme.primary.copy(alpha = 0.06f)
-			else -> MaterialTheme.colorScheme.surfaceContainer
+			else -> MaterialTheme.colorScheme.meloCardSurface
 		},
 	) {
 		Column(modifier = Modifier.fillMaxWidth()) {
@@ -1968,7 +1970,7 @@ internal fun IosStudioLibraryFilePickerSheet(
 
 	ModalBottomSheet(
 		onDismissRequest = onDismiss,
-		containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+		containerColor = meloModalSheetColor(fallback = MaterialTheme.colorScheme.surfaceContainerHigh),
 	) {
 		Column(
 			modifier = Modifier
@@ -2006,11 +2008,8 @@ internal fun IosStudioLibraryFilePickerSheet(
 			// 极简发丝搜索栏
 			Surface(
 				shape = CircleShape,
-				color = MaterialTheme.colorScheme.surfaceContainer,
-				border = BorderStroke(
-					width = IosHairlineWidth,
-					color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f),
-				),
+				color = MaterialTheme.colorScheme.meloCardSurface,
+				border = iosSurfaceBorder(),
 			) {
 				Row(
 					modifier = Modifier
@@ -2097,16 +2096,16 @@ internal fun IosStudioLibraryFilePickerSheet(
 							color = if (selected) {
 								MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
 							} else {
-								MaterialTheme.colorScheme.surfaceContainer
+								MaterialTheme.colorScheme.meloCardSurface
 							},
-							border = BorderStroke(
-								width = IosHairlineWidth,
-								color = if (selected) {
-									MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
-								} else {
-									MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
-								},
-							),
+							border = if (selected) {
+								BorderStroke(
+									width = if (LocalIosLiquidGlass.current) 0.75.dp else IosHairlineWidth,
+									color = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
+								)
+							} else {
+								iosSurfaceBorder()
+							},
 						) {
 							Row(
 								modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
@@ -2149,16 +2148,16 @@ internal fun IosStudioLibraryFilePickerSheet(
 							color = if (selected) {
 								MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
 							} else {
-								MaterialTheme.colorScheme.surfaceContainer
+								MaterialTheme.colorScheme.meloCardSurface
 							},
-							border = BorderStroke(
-								width = IosHairlineWidth,
-								color = if (selected) {
-									MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
-								} else {
-									MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
-								},
-							),
+							border = if (selected) {
+								BorderStroke(
+									width = if (LocalIosLiquidGlass.current) 0.75.dp else IosHairlineWidth,
+									color = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
+								)
+							} else {
+								iosSurfaceBorder()
+							},
 						) {
 							Text(
 								text = folderPath,
@@ -2335,7 +2334,7 @@ private fun IosStudioLibraryFileRow(
 		color = if (checked) {
 			MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)
 		} else {
-			MaterialTheme.colorScheme.surfaceContainer
+			MaterialTheme.colorScheme.meloCardSurface
 		},
 	) {
 		Column(modifier = Modifier.fillMaxWidth()) {
@@ -2429,7 +2428,7 @@ internal fun IosStudioScrapeDiffSheet(
 
 	ModalBottomSheet(
 		onDismissRequest = onDismiss,
-		containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+		containerColor = meloModalSheetColor(fallback = MaterialTheme.colorScheme.surfaceContainerHigh),
 	) {
 		if (job == null) {
 			Column(
@@ -2581,11 +2580,8 @@ internal fun IosStudioScrapeDiffSheet(
 			if (!noticeMessage.isNullOrBlank()) {
 				Surface(
 					shape = RoundedCornerShape(12.dp),
-					color = MaterialTheme.colorScheme.surfaceContainer,
-					border = BorderStroke(
-						width = IosHairlineWidth,
-						color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f),
-					),
+					color = MaterialTheme.colorScheme.meloCardSurface,
+					border = iosSurfaceBorder(),
 				) {
 					Row(
 						modifier = Modifier

@@ -70,6 +70,7 @@ import paige.navic.ui.screen.stats.component.StatSummaryCard
 import paige.navic.ui.screen.stats.component.TopArtistItem
 import paige.navic.ui.screen.stats.viewmodel.StatisticsViewModel
 import paige.navic.ui.theme.NavicTheme
+import paige.navic.ui.theme.meloScreenCanvasColor
 import paige.navic.util.toSummaryString
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
@@ -88,6 +89,7 @@ fun StatisticsScreen(
 
 	NavicTheme {
 		Scaffold(
+			containerColor = MaterialTheme.colorScheme.meloScreenCanvasColor,
 			topBar = {
 				if (!nested) {
 					RootTopBar(

@@ -584,14 +584,17 @@ class MeloKeepSharedTest {
 			"warm-vinyl",
 			"nordic-frost",
 			"rose-mist",
+			"liquid-glass",
 			"obsidian",
 			"vinyl-gold",
 			"midnight-aurora",
 			"cyber-amethyst",
+			"liquid-dark",
 			"dynamic",
 		).forEach { preset ->
 			reloaded.setStudioThemePreset(preset)
 			assertEquals(preset, reloaded.studioThemePreset.value)
+			assertEquals(preset, backing.getString("melo_studio_theme_preset", ""))
 			assertEquals(preset, MeloSettingsStore(backing).studioThemePreset.value)
 		}
 

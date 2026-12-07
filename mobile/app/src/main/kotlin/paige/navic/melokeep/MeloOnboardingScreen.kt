@@ -87,6 +87,7 @@ import paige.navic.ui.core.LoginUiState
 import paige.navic.ui.icons.Icons
 import paige.navic.ui.icons.outlined.Check
 import paige.navic.ui.icons.outlined.KeyboardArrowDown
+import paige.navic.ui.theme.meloScreenCanvasColor
 import paige.navic.ui.theme.positive
 import paige.navic.ui.theme.tabularNums
 
@@ -284,7 +285,7 @@ fun MeloOnboardingScreen(
 	Column(
 		modifier = Modifier
 			.fillMaxSize()
-			.background(MaterialTheme.colorScheme.background)
+			.background(MaterialTheme.colorScheme.meloScreenCanvasColor)
 			.windowInsetsPadding(WindowInsets.navigationBars)
 			.imePadding()
 	) {
