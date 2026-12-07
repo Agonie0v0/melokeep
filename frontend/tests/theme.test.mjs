@@ -2,11 +2,16 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   DEFAULT_APPEARANCE,
+  DEFAULT_GLASS_OPACITY,
+  GLASS_OPACITY_MAX,
+  GLASS_OPACITY_MIN,
+  GLASS_OPACITY_PRESETS,
   THEME_PRESETS,
   applyAppearanceToDOM,
   isLiquidGlassPreset,
   loadInitialAppearance,
   resolveAppearanceTokens,
+  sanitizeGlassOpacity,
 } from "../src/theme-presets.ts";
 import {
   parseAppearancePreferences,
@@ -104,6 +109,7 @@ test("loadInitialAppearance restores liquid-glass presets and rejects mismatched
         customAccent: "#0071e3",
         ambientGlow: false,
         density: "compact",
+        glassOpacity: 0.86,
       }),
     ],
   ]);
@@ -119,6 +125,7 @@ test("loadInitialAppearance restores liquid-glass presets and rejects mismatched
       customAccent: "#0071e3",
       ambientGlow: false,
       density: "compact",
+      glassOpacity: 0.86,
     });
 
     store.set(
@@ -126,17 +133,31 @@ test("loadInitialAppearance restores liquid-glass presets and rejects mismatched
       JSON.stringify({
         lightPreset: "liquid-dark",
         darkPreset: "liquid-glass",
+        glassOpacity: 1.5,
       }),
     );
     const sanitized = loadInitialAppearance();
     assert.equal(sanitized.lightPreset, DEFAULT_APPEARANCE.lightPreset);
     assert.equal(sanitized.darkPreset, DEFAULT_APPEARANCE.darkPreset);
+    assert.equal(sanitized.glassOpacity, GLASS_OPACITY_MAX);
   } finally {
     globalThis.localStorage = prevStorage;
   }
 });
 
-test("applyAppearanceToDOM writes dataset attributes and contrast-safe accent tokens", () => {
+test("sanitizeGlassOpacity clamps, rounds, and falls back safely", () => {
+  assert.equal(DEFAULT_GLASS_OPACITY, 0.7);
+  assert.equal(GLASS_OPACITY_PRESETS.length, 3);
+  assert.equal(sanitizeGlassOpacity(0.1), GLASS_OPACITY_MIN);
+  assert.equal(sanitizeGlassOpacity(1.5), GLASS_OPACITY_MAX);
+  assert.equal(sanitizeGlassOpacity(0.556), 0.56);
+  assert.equal(sanitizeGlassOpacity(0.86), 0.86);
+  assert.equal(sanitizeGlassOpacity(Number.NaN), DEFAULT_GLASS_OPACITY);
+  assert.equal(sanitizeGlassOpacity(null), DEFAULT_GLASS_OPACITY);
+  assert.equal(sanitizeGlassOpacity(""), DEFAULT_GLASS_OPACITY);
+});
+
+test("applyAppearanceToDOM writes dataset attributes, contrast-safe accent, and glass opacity tokens", () => {
   const prevDocument = globalThis.document;
   const props = new Map();
   const root = {
@@ -157,6 +178,7 @@ test("applyAppearanceToDOM writes dataset attributes and contrast-safe accent to
         customAccent: "",
         ambientGlow: true,
         density: "modern",
+        glassOpacity: 0.7,
       },
       true,
     );
@@ -166,7 +188,12 @@ test("applyAppearanceToDOM writes dataset attributes and contrast-safe accent to
       density: "modern",
       ambient: "on",
     });
-    assert.equal(props.size, 0);
+    assert.equal(props.get("--lg-opacity"), "0.7");
+    assert.equal(props.get("--lg-opacity-strong"), "0.86");
+    assert.equal(props.get("--lg-opacity-subtle"), "0.56");
+    assert.equal(props.get("--lg-opacity-header"), "0.76");
+    assert.equal(props.get("--lg-opacity-player"), "0.8");
+    assert.equal(props.has("--accent"), false);
 
     applyAppearanceToDOM(
       {
@@ -177,6 +204,7 @@ test("applyAppearanceToDOM writes dataset attributes and contrast-safe accent to
         customAccent: "#10b981",
         ambientGlow: false,
         density: "compact",
+        glassOpacity: 0.5,
       },
       false,
     );
@@ -189,6 +217,11 @@ test("applyAppearanceToDOM writes dataset attributes and contrast-safe accent to
     assert.equal(props.get("--accent"), "#10b981");
     assert.equal(props.get("--on-accent"), "#071324");
     assert.match(props.get("--soft") ?? "", /^color-mix\(/);
+    assert.equal(props.get("--lg-opacity"), "0.5");
+    assert.equal(props.get("--lg-opacity-strong"), "0.66");
+    assert.equal(props.get("--lg-opacity-subtle"), "0.36");
+    assert.equal(props.get("--lg-opacity-header"), "0.56");
+    assert.equal(props.get("--lg-opacity-player"), "0.6");
 
     applyAppearanceToDOM(
       {
@@ -205,20 +238,26 @@ test("applyAppearanceToDOM writes dataset attributes and contrast-safe accent to
     applyAppearanceToDOM(
       {
         ...DEFAULT_APPEARANCE,
-        mode: "dark",
-        darkPreset: "liquid-dark",
+        mode: "light",
+        lightPreset: "pure-light",
+        darkPreset: "obsidian",
         customAccent: "",
       },
-      true,
+      false,
     );
     assert.equal(props.has("--accent"), false);
     assert.equal(props.has("--on-accent"), false);
+    assert.equal(props.has("--lg-opacity"), false);
+    assert.equal(props.has("--lg-opacity-strong"), false);
+    assert.equal(props.has("--lg-opacity-subtle"), false);
+    assert.equal(props.has("--lg-opacity-header"), false);
+    assert.equal(props.has("--lg-opacity-player"), false);
   } finally {
     globalThis.document = prevDocument;
   }
 });
 
-test("appearance preferences round-trip preserves liquid-glass and liquid-dark", () => {
+test("appearance preferences round-trip preserves liquid-glass, liquid-dark, and glassOpacity bounds", () => {
   const state = {
     mode: "system",
     lightPreset: "liquid-glass",
@@ -226,17 +265,26 @@ test("appearance preferences round-trip preserves liquid-glass and liquid-dark",
     customAccent: "#38bdf8",
     ambientGlow: true,
     density: "compact",
+    glassOpacity: 0.86,
   };
   const dto = toAppearancePreferences(state);
+  assert.equal(dto.glass_opacity, 0.86);
   assert.deepEqual(parseAppearancePreferences(dto), state);
 
   const invalid = parseAppearancePreferences({
     mode: "light",
     light_preset: "liquid-dark",
     dark_preset: "liquid-glass",
+    glass_opacity: 0.1,
   });
   assert.equal(invalid.lightPreset, DEFAULT_APPEARANCE.lightPreset);
   assert.equal(invalid.darkPreset, DEFAULT_APPEARANCE.darkPreset);
+  assert.equal(invalid.glassOpacity, GLASS_OPACITY_MIN);
+
+  const high = parseAppearancePreferences({
+    glass_opacity: 1.4,
+  });
+  assert.equal(high.glassOpacity, GLASS_OPACITY_MAX);
 });
 
 test("playbackClock throttles sub-50ms jitter and resets cleanly on zero", () => {

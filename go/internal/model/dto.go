@@ -731,12 +731,13 @@ type AppUpdateCheckDTO struct {
 
 // AppearancePreferencesDTO describes persisted UI theme and density preferences.
 type AppearancePreferencesDTO struct {
-	Mode         string  `json:"mode,omitempty"`
-	LightPreset  string  `json:"light_preset,omitempty"`
-	DarkPreset   string  `json:"dark_preset,omitempty"`
-	CustomAccent *string `json:"custom_accent,omitempty"`
-	AmbientGlow  *bool   `json:"ambient_glow,omitempty"`
-	Density      string  `json:"density,omitempty"`
+	Mode         string   `json:"mode,omitempty"`
+	LightPreset  string   `json:"light_preset,omitempty"`
+	DarkPreset   string   `json:"dark_preset,omitempty"`
+	CustomAccent *string  `json:"custom_accent,omitempty"`
+	AmbientGlow  *bool    `json:"ambient_glow,omitempty"`
+	Density      string   `json:"density,omitempty"`
+	GlassOpacity *float64 `json:"glass_opacity,omitempty"`
 }
 
 // PlayerPreferencesDTO describes persisted player audio and lyric preferences.

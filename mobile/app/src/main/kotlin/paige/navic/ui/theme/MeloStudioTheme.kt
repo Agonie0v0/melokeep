@@ -11,6 +11,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -24,6 +25,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
+import io.github.agonie0v0.melokeep.shared.MeloSettingsStore
 
 /**
  * 底部常驻悬浮播放舱与 4-Tab 导航坞的安全避让高度。
@@ -32,6 +34,7 @@ val MeloBottomChromeClearance = 148.dp
 
 val LocalMeloLiquidGlass = staticCompositionLocalOf { false }
 val LocalMeloStudioPreset = staticCompositionLocalOf { MeloStudioPresets.OBSIDIAN }
+val LocalMeloLiquidOpacity = compositionLocalOf { MeloSettingsStore.DEFAULT_LIQUID_GLASS_OPACITY }
 
 val MeloLiquidTabSpring = spring<Float>(dampingRatio = 0.76f, stiffness = 560f)
 val MeloLiquidPressSpring = spring<Float>(dampingRatio = 0.68f, stiffness = 520f)
@@ -621,11 +624,9 @@ val ColorScheme.meloGoldBorder: Color
 val ColorScheme.meloGlassSurface: Color
 	@Composable
 	get() = if (LocalMeloLiquidGlass.current) {
-		if (isMeloDark) {
-			surfaceContainer.copy(alpha = 0.78f)
-		} else {
-			surfaceContainer.copy(alpha = 0.80f)
-		}
+		val opacity = MeloSettingsStore.sanitizeLiquidGlassOpacity(LocalMeloLiquidOpacity.current)
+		val glassAlpha = (opacity + 0.10f).coerceIn(0.48f, 0.96f)
+		surfaceContainer.copy(alpha = glassAlpha)
 	} else {
 		if (isMeloDark) {
 			surfaceContainer.copy(alpha = 0.95f)
@@ -637,11 +638,8 @@ val ColorScheme.meloGlassSurface: Color
 val ColorScheme.meloCardSurface: Color
 	@Composable
 	get() = if (LocalMeloLiquidGlass.current) {
-		if (isMeloDark) {
-			surfaceContainer.copy(alpha = 0.68f)
-		} else {
-			surfaceContainer.copy(alpha = 0.72f)
-		}
+		val opacity = MeloSettingsStore.sanitizeLiquidGlassOpacity(LocalMeloLiquidOpacity.current)
+		surfaceContainer.copy(alpha = opacity)
 	} else {
 		surfaceContainer
 	}

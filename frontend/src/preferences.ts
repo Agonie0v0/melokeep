@@ -5,8 +5,10 @@ import {
 } from "./playback-progress.ts";
 import {
   DEFAULT_APPEARANCE,
+  DEFAULT_GLASS_OPACITY,
   HEX_ACCENT_COLOR,
   THEME_PRESETS,
+  sanitizeGlassOpacity,
 } from "./theme-presets.ts";
 import type { AppearanceState } from "./theme-presets.ts";
 
@@ -17,6 +19,7 @@ export interface AppearancePreferences {
   custom_accent?: string;
   ambient_glow?: boolean;
   density?: "modern" | "compact";
+  glass_opacity?: number;
 }
 
 export type LyricsAlign = "center" | "left";
@@ -420,6 +423,10 @@ export function toAppearancePreferences(
     custom_accent: state.customAccent,
     ambient_glow: state.ambientGlow,
     density: state.density,
+    glass_opacity: sanitizeGlassOpacity(
+      state.glassOpacity,
+      DEFAULT_GLASS_OPACITY,
+    ),
   };
 }
 
@@ -463,6 +470,10 @@ export function parseAppearancePreferences(
       dto.density === "compact" || dto.density === "modern"
         ? dto.density
         : fallback.density,
+    glassOpacity:
+      dto.glass_opacity !== undefined
+        ? sanitizeGlassOpacity(dto.glass_opacity, fallback.glassOpacity)
+        : fallback.glassOpacity,
   };
 }
 

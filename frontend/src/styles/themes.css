@@ -156,25 +156,25 @@
   --emerald-bg: rgba(16, 185, 129, 0.13);
   --amber: #b45309;
   --danger: #dc2626;
-  --glass-bg: rgba(255, 255, 255, 0.66);
-  --glass-heavy: rgba(248, 252, 255, 0.84);
+  --glass-bg: rgb(255 255 255 / var(--lg-opacity, 0.7));
+  --glass-heavy: rgb(248 252 255 / var(--lg-opacity-strong, 0.86));
   --glass-border: rgba(255, 255, 255, 0.72);
-  --header-bg: rgba(247, 251, 255, 0.72);
+  --header-bg: rgb(247 251 255 / var(--lg-opacity-header, 0.76));
   --header-shadow:
     0 12px 32px -12px rgba(11, 22, 40, 0.15),
     0 2px 8px -2px rgba(0, 113, 227, 0.08),
     inset 0 1px 0 rgba(255, 255, 255, 0.9);
   --card-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.88);
-  --player-surface: rgba(247, 251, 255, 0.76);
+  --player-surface: rgb(247 251 255 / var(--lg-opacity-player, 0.8));
   --shadow:
     0 16px 40px -14px rgba(11, 22, 40, 0.14),
     0 4px 12px -4px rgba(0, 113, 227, 0.08);
   --shadow-pill:
     0 4px 14px -4px rgba(11, 22, 40, 0.14), 0 1px 3px rgba(11, 22, 40, 0.08);
   --ambient-glow: rgba(0, 113, 227, 0.14);
-  --lg-surface: rgba(255, 255, 255, 0.7);
-  --lg-surface-strong: rgba(248, 252, 255, 0.84);
-  --lg-surface-subtle: rgba(235, 244, 255, 0.56);
+  --lg-surface: rgb(255 255 255 / var(--lg-opacity, 0.7));
+  --lg-surface-strong: rgb(248 252 255 / var(--lg-opacity-strong, 0.86));
+  --lg-surface-subtle: rgb(235 244 255 / var(--lg-opacity-subtle, 0.56));
   --lg-within: rgba(11, 22, 40, 0.045);
   --lg-within-active: rgba(11, 22, 40, 0.085);
   --lg-rim-top: rgba(255, 255, 255, 0.92);
@@ -311,24 +311,24 @@
   --emerald-bg: rgba(16, 185, 129, 0.18);
   --amber: #fbbf24;
   --danger: #fb7185;
-  --glass-bg: rgba(16, 32, 58, 0.62);
-  --glass-heavy: rgba(13, 26, 48, 0.84);
+  --glass-bg: rgb(16 32 58 / var(--lg-opacity, 0.7));
+  --glass-heavy: rgb(13 26 48 / var(--lg-opacity-strong, 0.86));
   --glass-border: rgba(196, 224, 255, 0.18);
-  --header-bg: rgba(13, 26, 48, 0.74);
+  --header-bg: rgb(13 26 48 / var(--lg-opacity-header, 0.76));
   --header-shadow:
     0 14px 36px -10px rgba(2, 6, 18, 0.72),
     inset 0 1px 0 rgba(214, 236, 255, 0.22);
   --card-highlight: inset 0 1px 0 rgba(214, 236, 255, 0.18);
-  --player-surface: rgba(13, 26, 48, 0.78);
+  --player-surface: rgb(13 26 48 / var(--lg-opacity-player, 0.8));
   --shadow:
     0 22px 52px -12px rgba(2, 6, 18, 0.76),
     0 4px 16px -4px rgba(56, 189, 248, 0.1);
   --shadow-pill:
     0 4px 14px -4px rgba(2, 6, 18, 0.64), 0 0 0 1px rgba(196, 224, 255, 0.12);
   --ambient-glow: rgba(56, 189, 248, 0.18);
-  --lg-surface: rgba(16, 32, 58, 0.66);
-  --lg-surface-strong: rgba(13, 26, 48, 0.82);
-  --lg-surface-subtle: rgba(22, 43, 76, 0.48);
+  --lg-surface: rgb(16 32 58 / var(--lg-opacity, 0.7));
+  --lg-surface-strong: rgb(13 26 48 / var(--lg-opacity-strong, 0.86));
+  --lg-surface-subtle: rgb(22 43 76 / var(--lg-opacity-subtle, 0.56));
   --lg-within: rgba(255, 255, 255, 0.075);
   --lg-within-active: rgba(255, 255, 255, 0.13);
   --lg-rim-top: rgba(226, 241, 255, 0.28);

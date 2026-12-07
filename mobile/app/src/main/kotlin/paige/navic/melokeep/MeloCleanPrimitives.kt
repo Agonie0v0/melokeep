@@ -202,13 +202,15 @@ internal fun MeloQuietEmptyState(
 				}
 			) {
 				Box(
-					modifier = Modifier.then(
-						if (isLiquidGlass) {
-							Modifier.background(meloLiquidSheenBrush(isDark))
-						} else {
-							Modifier
-						}
-					)
+					modifier = Modifier
+						.clip(CircleShape)
+						.then(
+							if (isLiquidGlass) {
+								Modifier.background(meloLiquidSheenBrush(isDark))
+							} else {
+								Modifier
+							}
+						)
 				) {
 					Text(
 						text = actionLabel,
@@ -291,6 +293,7 @@ internal fun MeloCleanTopBar(
 					Box(
 						modifier = Modifier
 							.fillMaxSize()
+							.clip(CircleShape)
 							.then(
 								if (isLiquidGlass) {
 									Modifier.background(meloLiquidSheenBrush(isDark))

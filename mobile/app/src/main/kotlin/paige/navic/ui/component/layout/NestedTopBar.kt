@@ -6,11 +6,14 @@
 
 package paige.navic.ui.component.layout
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
@@ -22,10 +25,13 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarColors
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.takeOrElse
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Dp
@@ -36,8 +42,10 @@ import paige.navic.di.LocalNavStack
 import paige.navic.ui.icons.Icons
 import paige.navic.ui.icons.outlined.ArrowBack
 import paige.navic.ui.theme.LocalMeloLiquidGlass
-import paige.navic.ui.theme.meloCardSurface
 import paige.navic.ui.theme.meloGlassSurface
+import paige.navic.ui.theme.meloLiquidChromeBorder
+import paige.navic.ui.theme.meloLiquidPress
+import paige.navic.ui.theme.meloLiquidSheenBrush
 
 
 object NestedTopBarDefaults {
@@ -109,7 +117,7 @@ object NestedTopBarButtonDefaults {
 	) = NestedTopBarButtonColors(
 		containerColor = containerColor.takeOrElse {
 			if (LocalMeloLiquidGlass.current) {
-				MaterialTheme.colorScheme.meloCardSurface
+				MaterialTheme.colorScheme.meloGlassSurface
 			} else {
 				MaterialTheme.colorScheme.surfaceContainer
 			}
@@ -131,16 +139,35 @@ fun TopBarButton(
 	shadowElevation: Dp = 0.dp,
 	content: @Composable BoxScope.() -> Unit
 ) {
+	val isLiquidGlass = LocalMeloLiquidGlass.current
+	val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+	val interactionSource = remember { MutableInteractionSource() }
 	Surface(
-		modifier = modifier.size(40.dp),
+		modifier = modifier
+			.size(40.dp)
+			.meloLiquidPress(interactionSource, pressedScale = 1.05f),
 		onClick = onClick,
 		enabled = enabled,
+		interactionSource = interactionSource,
 		shape = shape,
-		shadowElevation = shadowElevation,
+		shadowElevation = if (isLiquidGlass) 0.dp else shadowElevation,
+		border = if (isLiquidGlass) meloLiquidChromeBorder(isDark) else null,
 		color = if (enabled) colors.containerColor else colors.disabledContainerColor,
 		contentColor = if (enabled) colors.contentColor else colors.disabledContentColor
 	) {
-		Box(contentAlignment = Alignment.Center) {
+		Box(
+			modifier = Modifier
+				.fillMaxSize()
+				.clip(shape)
+				.then(
+					if (isLiquidGlass) {
+						Modifier.background(meloLiquidSheenBrush(isDark))
+					} else {
+						Modifier
+					}
+				),
+			contentAlignment = Alignment.Center
+		) {
 			Box(
 				modifier = Modifier.sizeIn(minWidth = 24.dp, minHeight = 24.dp),
 				contentAlignment = Alignment.Center,

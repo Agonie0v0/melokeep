@@ -186,7 +186,7 @@ export function NowPlayingStage({
   onRemoveQueueTrack: (id: string) => void;
   onQuickSearch: (keyword: string) => void;
 }) {
-  const [queuePreference, setQueuePreference] = useState<boolean | null>(null);
+  const [queueShown, setQueueShown] = useState(false);
   const [prevPlaylistLen, setPrevPlaylistLen] = useState(playlist.length);
   const [queueFilter, setQueueFilter] = useState("");
   const [sleepMenuOpen, setSleepMenuOpen] = useState(false);
@@ -251,10 +251,8 @@ export function NowPlayingStage({
 
   if (playlist.length !== prevPlaylistLen) {
     setPrevPlaylistLen(playlist.length);
-    if (prevPlaylistLen === 0 && playlist.length > 0) {
-      setQueuePreference(true);
-    } else if (playlist.length === 0) {
-      setQueuePreference(null);
+    if (playlist.length === 0) {
+      setQueueShown(false);
       setQueueFilter("");
     }
   }
@@ -268,8 +266,7 @@ export function NowPlayingStage({
     }));
   }, [lines, lyricsOffsetMs]);
 
-  const isQueueShown =
-    queuePreference !== null ? queuePreference : playlist.length > 0;
+  const isQueueShown = queueShown;
   const trimmedFilter = queueFilter.trim().toLowerCase();
   const filteredQueue = useMemo(() => {
     if (!trimmedFilter) return playlist;
@@ -723,7 +720,7 @@ export function NowPlayingStage({
                 aria-label={isQueueShown ? "收起待播栏" : "展开待播栏"}
                 aria-pressed={isQueueShown}
                 title={isQueueShown ? "收起待播栏" : "展开待播栏"}
-                onClick={() => setQueuePreference(!isQueueShown)}
+                onClick={() => setQueueShown((prev) => !prev)}
               >
                 <PanelRight aria-hidden="true" />
                 <span>待播 {playlist.length}</span>

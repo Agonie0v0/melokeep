@@ -603,6 +603,38 @@ class MeloKeepSharedTest {
 	}
 
 	@Test
+	fun settingsStoreLiquidGlassOpacityPersistsAndClamps() {
+		val backing = InMemorySettings()
+		val store = MeloSettingsStore(backing)
+		assertEquals(MeloSettingsStore.DEFAULT_LIQUID_GLASS_OPACITY, store.liquidGlassOpacity.value)
+
+		store.setLiquidGlassOpacity(0.50f)
+		assertEquals(0.50f, store.liquidGlassOpacity.value)
+		assertEquals(0.50f, backing.getFloat(MeloSettingsStore.KEY_LIQUID_GLASS_OPACITY, 0f))
+		assertEquals(0.50f, MeloSettingsStore(backing).liquidGlassOpacity.value)
+
+		store.setLiquidGlassOpacity(0.86f)
+		assertEquals(0.86f, store.liquidGlassOpacity.value)
+		assertEquals(0.86f, backing.getFloat(MeloSettingsStore.KEY_LIQUID_GLASS_OPACITY, 0f))
+		assertEquals(0.86f, MeloSettingsStore(backing).liquidGlassOpacity.value)
+
+		store.setLiquidGlassOpacity(0.10f)
+		assertEquals(MeloSettingsStore.MIN_LIQUID_GLASS_OPACITY, store.liquidGlassOpacity.value)
+
+		store.setLiquidGlassOpacity(1.30f)
+		assertEquals(MeloSettingsStore.MAX_LIQUID_GLASS_OPACITY, store.liquidGlassOpacity.value)
+
+		store.setLiquidGlassOpacity(0.654f)
+		assertEquals(0.65f, store.liquidGlassOpacity.value)
+
+		store.setLiquidGlassOpacity(Float.NaN)
+		assertEquals(MeloSettingsStore.DEFAULT_LIQUID_GLASS_OPACITY, store.liquidGlassOpacity.value)
+
+		store.setLiquidGlassOpacity(Float.POSITIVE_INFINITY)
+		assertEquals(MeloSettingsStore.DEFAULT_LIQUID_GLASS_OPACITY, store.liquidGlassOpacity.value)
+	}
+
+	@Test
 	fun groupedTracksGroupsNormalizedTitleArtistAndSortsLosslessFirst() = runTest {
 		val tracks = listOf(
 			MeloTrack(

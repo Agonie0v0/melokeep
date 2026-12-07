@@ -14,12 +14,15 @@ package io.github.agonie0v0.melokeep.ios
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
@@ -38,8 +41,10 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
@@ -104,6 +109,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -351,6 +357,7 @@ fun MeloKeepIosApp(
 		themeMode = prefs.themeMode,
 		amoledBlack = prefs.amoledBlack,
 		seedColor = seedColor,
+		settingsStore = settingsStore,
 	) {
 		CompositionLocalProvider(LocalIosMeloSettingsStore provides settingsStore) {
 			val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
@@ -548,6 +555,7 @@ fun MeloKeepIosApp(
 						amoledBlack = if (isLightPreset) false else prefs.amoledBlack,
 						seedColor = seedColor,
 						forceDark = forceDark,
+						settingsStore = settingsStore,
 					) {
 						NowPlayingFullScreenSheet(
 							track = currentTrack,
@@ -1245,15 +1253,6 @@ private fun NowPlayingFullScreenSheet(
 
 	val isLiquid = LocalIosLiquidGlass.current
 	val isDark = MaterialTheme.colorScheme.isMeloDark
-	val circleChromeModifier = if (isLiquid) {
-		Modifier
-			.size(36.dp)
-			.clip(CircleShape)
-			.background(MaterialTheme.colorScheme.meloCardSurface)
-			.border(0.75.dp, iosLiquidBorderBrush(isDark), CircleShape)
-	} else {
-		Modifier
-	}
 
 	Surface(
 		modifier = Modifier
@@ -1286,17 +1285,15 @@ private fun NowPlayingFullScreenSheet(
 					.navigationBarsPadding()
 					.padding(horizontal = 20.dp, vertical = 10.dp),
 			) {
-				// 顶栏：收起 + [封面 | 歌词] 胶囊 + 歌词偏移菜单（歌词态）+ 队列
-				Row(
+				// 顶栏：收起 + 绝对居中的 [封面 | 歌词] 滑翔胶囊 + 右侧动效工具按钮与队列
+				Box(
 					modifier = Modifier.fillMaxWidth(),
-					horizontalArrangement = Arrangement.SpaceBetween,
-					verticalAlignment = Alignment.CenterVertically,
 				) {
-					val dismissInteraction = remember { MutableInteractionSource() }
-					IconButton(
+					IosNowPlayingCircleButton(
 						onClick = onDismiss,
-						interactionSource = dismissInteraction,
-						modifier = circleChromeModifier.iosLiquidPress(dismissInteraction, pressedScale = 1.06f),
+						isLiquid = isLiquid,
+						isDark = isDark,
+						modifier = Modifier.align(Alignment.CenterStart),
 					) {
 						Icon(
 							Icons.Rounded.KeyboardArrowDown,
@@ -1305,38 +1302,102 @@ private fun NowPlayingFullScreenSheet(
 						)
 					}
 
+					val selectedStageIndex = if (showLyricsMode) 1 else 0
+					val animatedStageIndex = if (isLiquid) {
+						animateFloatAsState(
+							targetValue = selectedStageIndex.toFloat(),
+							animationSpec = IosLiquidTabSpring,
+							label = "IosNowPlayingToggleIndex",
+						).value
+					} else {
+						selectedStageIndex.toFloat()
+					}
 					Surface(
+						modifier = Modifier.align(Alignment.Center),
 						shape = CircleShape,
 						color = MaterialTheme.colorScheme.meloGlassSurface,
 						border = iosSurfaceBorder(),
 					) {
 						Row(
 							modifier = Modifier
+								.width(IntrinsicSize.Max)
 								.iosLiquidSurfaceSheen()
-								.padding(3.dp),
-							horizontalArrangement = Arrangement.spacedBy(2.dp),
+								.padding(3.dp)
+								.drawBehind {
+									if (!isLiquid) return@drawBehind
+									val slotWidth = size.width / 2f
+									val delta = abs(animatedStageIndex - selectedStageIndex.toFloat()).coerceAtMost(1f)
+									val stretch = 1f + delta * 0.14f
+									val pillWidth = (slotWidth * stretch).coerceAtMost(size.width)
+									val centerX = (animatedStageIndex + 0.5f) * slotWidth
+									val pillLeft = (centerX - pillWidth * 0.5f)
+										.coerceIn(0f, (size.width - pillWidth).coerceAtLeast(0f))
+									val radiusPx = size.height * 0.5f
+									val cornerRadius = CornerRadius(radiusPx, radiusPx)
+									val pillTopLeft = Offset(pillLeft, 0f)
+									val pillSize = Size(pillWidth, size.height)
+
+									drawRoundRect(
+										color = if (isDark) IosNavPillDarkBase else IosNavPillLightBase,
+										topLeft = pillTopLeft,
+										size = pillSize,
+										cornerRadius = cornerRadius,
+									)
+									drawRoundRect(
+										brush = if (isDark) IosNavPillDarkGloss else IosNavPillLightGloss,
+										topLeft = pillTopLeft,
+										size = pillSize,
+										cornerRadius = cornerRadius,
+									)
+									val strokePx = 0.75.dp.toPx()
+									val halfStroke = strokePx * 0.5f
+									val innerRadius = (radiusPx - halfStroke).coerceAtLeast(0f)
+									drawRoundRect(
+										brush = if (isDark) IosNavPillDarkStroke else IosNavPillLightStroke,
+										topLeft = Offset(pillLeft + halfStroke, halfStroke),
+										size = Size(
+											width = (pillWidth - strokePx).coerceAtLeast(0f),
+											height = (size.height - strokePx).coerceAtLeast(0f),
+										),
+										cornerRadius = CornerRadius(innerRadius, innerRadius),
+										style = Stroke(width = strokePx),
+									)
+								},
 							verticalAlignment = Alignment.CenterVertically,
 						) {
 							listOf(false to "封面", true to "歌词").forEach { (isLyrics, label) ->
 								val selected = showLyricsMode == isLyrics
 								val modeInteraction = remember { MutableInteractionSource() }
+								val labelColor by animateColorAsState(
+									targetValue = when {
+										selected && isLiquid -> MaterialTheme.colorScheme.primary
+										selected -> MaterialTheme.colorScheme.onPrimary
+										else -> MaterialTheme.colorScheme.onSurfaceVariant
+									},
+									animationSpec = tween(150),
+									label = "IosNpToggleFg_$isLyrics",
+								)
 								Box(
 									modifier = Modifier
+										.weight(1f)
 										.iosLiquidPress(modeInteraction, pressedScale = 1.04f)
 										.clip(CircleShape)
-										.background(if (selected) MaterialTheme.colorScheme.primary else Color.Transparent)
+										.background(if (!isLiquid && selected) MaterialTheme.colorScheme.primary else Color.Transparent)
 										.clickable(
 											interactionSource = modeInteraction,
-											indication = LocalIndication.current,
+											indication = if (isLiquid) null else LocalIndication.current,
 											onClick = { showLyricsMode = isLyrics },
 										)
 										.padding(horizontal = 14.dp, vertical = 5.dp),
+									contentAlignment = Alignment.Center,
 								) {
 									Text(
 										text = label,
 										style = MaterialTheme.typography.labelMedium,
 										fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-										color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+										color = labelColor,
+										maxLines = 1,
+										softWrap = false,
 									)
 								}
 							}
@@ -1344,97 +1405,108 @@ private fun NowPlayingFullScreenSheet(
 					}
 
 					Row(
+						modifier = Modifier.align(Alignment.CenterEnd),
 						horizontalArrangement = Arrangement.spacedBy(4.dp),
 						verticalAlignment = Alignment.CenterVertically,
 					) {
-						if (showLyricsMode) {
-							IconButton(
-								onClick = {
-									when {
-										pipActive -> IosPipLyricsBridge.stopPictureInPicture()
-										!pipSupported -> onShowNotice("当前设备不支持画中画")
-										else -> {
-											subsonicManager.updatePrefs { it.copy(pipLyricsEnabled = true) }
-											IosPipLyricsBridge.startPictureInPicture()
+						AnimatedVisibility(
+							visible = showLyricsMode,
+							enter = fadeIn(tween(180)) + expandHorizontally(expandFrom = Alignment.End),
+							exit = fadeOut(tween(140)) + shrinkHorizontally(shrinkTowards = Alignment.End),
+						) {
+							Row(
+								horizontalArrangement = Arrangement.spacedBy(4.dp),
+								verticalAlignment = Alignment.CenterVertically,
+							) {
+								IconButton(
+									onClick = {
+										when {
+											pipActive -> IosPipLyricsBridge.stopPictureInPicture()
+											!pipSupported -> onShowNotice("当前设备不支持画中画")
+											else -> {
+												subsonicManager.updatePrefs { it.copy(pipLyricsEnabled = true) }
+												IosPipLyricsBridge.startPictureInPicture()
+											}
 										}
-									}
-								},
-								modifier = Modifier.size(36.dp),
-							) {
-								Icon(
-									imageVector = Icons.Rounded.PictureInPictureAlt,
-									contentDescription = if (pipActive) "关闭画中画歌词" else "开启画中画歌词",
-									tint = when {
-										pipActive -> MaterialTheme.colorScheme.primary
-										!pipSupported -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
-										else -> MaterialTheme.colorScheme.onSurface
 									},
-								)
-							}
-							IconButton(
-								onClick = { showLyricsSettingsSheet = true },
-								modifier = Modifier.size(36.dp),
-							) {
-								Icon(
-									imageVector = Icons.Rounded.Tune,
-									contentDescription = "歌词样式与设置",
-									tint = MaterialTheme.colorScheme.onSurface,
-								)
-							}
-							Box {
-								IconButton(onClick = { moreMenuOpen = true }, modifier = Modifier.size(36.dp)) {
+									modifier = Modifier.size(36.dp),
+								) {
 									Icon(
-										imageVector = Icons.Rounded.MoreHoriz,
-										contentDescription = "歌词设置",
+										imageVector = Icons.Rounded.PictureInPictureAlt,
+										contentDescription = if (pipActive) "关闭画中画歌词" else "开启画中画歌词",
+										tint = when {
+											pipActive -> MaterialTheme.colorScheme.primary
+											!pipSupported -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+											else -> MaterialTheme.colorScheme.onSurface
+										},
+									)
+								}
+								IconButton(
+									onClick = { showLyricsSettingsSheet = true },
+									modifier = Modifier.size(36.dp),
+								) {
+									Icon(
+										imageVector = Icons.Rounded.Tune,
+										contentDescription = "歌词样式与设置",
 										tint = MaterialTheme.colorScheme.onSurface,
 									)
 								}
-								DropdownMenu(
-									expanded = moreMenuOpen,
-									onDismissRequest = { moreMenuOpen = false },
-								) {
-									Column(
-										modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-										verticalArrangement = Arrangement.spacedBy(8.dp),
-									) {
-										Text(
-											text = "歌词偏移",
-											style = MaterialTheme.typography.labelMedium,
-											color = MaterialTheme.colorScheme.onSurfaceVariant,
+								Box {
+									IconButton(onClick = { moreMenuOpen = true }, modifier = Modifier.size(36.dp)) {
+										Icon(
+											imageVector = Icons.Rounded.MoreHoriz,
+											contentDescription = "歌词设置",
+											tint = MaterialTheme.colorScheme.onSurface,
 										)
-										Row(
-											horizontalArrangement = Arrangement.spacedBy(6.dp),
-											verticalAlignment = Alignment.CenterVertically,
+									}
+									DropdownMenu(
+										expanded = moreMenuOpen,
+										onDismissRequest = { moreMenuOpen = false },
+									) {
+										Column(
+											modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+											verticalArrangement = Arrangement.spacedBy(8.dp),
 										) {
-											IosSettingsStepPill(
-												label = "-100",
-												onClick = { audioPlayer.adjustLyricsOffset(-100) },
-												modifier = Modifier.widthIn(min = 54.dp),
+											Text(
+												text = "歌词偏移",
+												style = MaterialTheme.typography.labelMedium,
+												color = MaterialTheme.colorScheme.onSurfaceVariant,
 											)
-											IosSettingsStepPill(
-												label = if (playerState.lyricsOffsetMs == 0) {
-													"0ms"
-												} else {
-													IosSettingsFormatOffsetLabel(playerState.lyricsOffsetMs)
-												},
-												highlighted = playerState.lyricsOffsetMs != 0,
-												onClick = { audioPlayer.resetLyricsOffset() },
-												modifier = Modifier.widthIn(min = 64.dp),
-											)
-											IosSettingsStepPill(
-												label = "+100",
-												onClick = { audioPlayer.adjustLyricsOffset(100) },
-												modifier = Modifier.widthIn(min = 54.dp),
-											)
+											Row(
+												horizontalArrangement = Arrangement.spacedBy(6.dp),
+												verticalAlignment = Alignment.CenterVertically,
+											) {
+												IosSettingsStepPill(
+													label = "-100",
+													onClick = { audioPlayer.adjustLyricsOffset(-100) },
+													modifier = Modifier.widthIn(min = 54.dp),
+												)
+												IosSettingsStepPill(
+													label = if (playerState.lyricsOffsetMs == 0) {
+														"0ms"
+													} else {
+														IosSettingsFormatOffsetLabel(playerState.lyricsOffsetMs)
+													},
+													highlighted = playerState.lyricsOffsetMs != 0,
+													onClick = { audioPlayer.resetLyricsOffset() },
+													modifier = Modifier.widthIn(min = 64.dp),
+												)
+												IosSettingsStepPill(
+													label = "+100",
+													onClick = { audioPlayer.adjustLyricsOffset(100) },
+													modifier = Modifier.widthIn(min = 54.dp),
+												)
+											}
 										}
 									}
 								}
 							}
 						}
 
-						IconButton(
+						IosNowPlayingCircleButton(
 							onClick = { showQueueSheet = true },
-							modifier = if (isLiquid) circleChromeModifier else Modifier.size(36.dp),
+							isLiquid = isLiquid,
+							isDark = isDark,
 						) {
 							Icon(
 								Icons.Rounded.QueueMusic,
@@ -1445,7 +1517,14 @@ private fun NowPlayingFullScreenSheet(
 					}
 				}
 
-				// 中部舞台：专辑封面 OR 同步歌词
+				// 中部舞台：专辑封面 ↔ 同步歌词（预挂载双层 + GPU graphicsLayer 景深交叠，零重排闪烁）
+				val stageProgressState = animateFloatAsState(
+					targetValue = if (showLyricsMode) 1f else 0f,
+					animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
+					label = "IosNowPlayingStageProgress",
+				)
+				val stageShiftPx = with(LocalDensity.current) { 18.dp.toPx() }
+				val artworkScaleState = rememberUpdatedState(artworkScale)
 				Box(
 					modifier = Modifier
 						.weight(1f)
@@ -1453,28 +1532,35 @@ private fun NowPlayingFullScreenSheet(
 						.padding(vertical = 8.dp),
 					contentAlignment = Alignment.Center,
 				) {
-					if (showLyricsMode) {
-						NowPlayingLyricsPanel(
-							lyrics = playerState.lyrics,
-							loading = playerState.lyricsLoading,
-							progressFlow = audioPlayer.progressFlow,
-							offsetMs = playerState.lyricsOffsetMs,
-							prefs = prefs,
-							onSeekTo = { audioPlayer.seekTo(it) },
-						)
-					} else {
+					Box(
+						modifier = Modifier
+							.fillMaxSize()
+							.zIndex(if (showLyricsMode) 0f else 1f)
+							.then(
+								if (showLyricsMode) {
+									Modifier.clearAndSetSemantics { hideFromAccessibility() }
+								} else {
+									Modifier
+								},
+							),
+						contentAlignment = Alignment.Center,
+					) {
 						Box(
 							modifier = Modifier
 								.fillMaxWidth()
 								.aspectRatio(1f)
 								.padding(12.dp)
 								.graphicsLayer {
-									scaleX = artworkScale
-									scaleY = artworkScale
+									val p = stageProgressState.value
+									val scale = artworkScaleState.value * (1f - 0.06f * p)
+									scaleX = scale
+									scaleY = scale
+									translationY = -stageShiftPx * p
+									alpha = (1f - p * 1.18f).coerceIn(0f, 1f)
 								}
 								.shadow(16.dp, RoundedCornerShape(22.dp))
 								.clip(RoundedCornerShape(22.dp))
-								.clickable { showLyricsMode = true },
+								.clickable(enabled = !showLyricsMode) { showLyricsMode = true },
 						) {
 							CoverArtBox(
 								coverUrl = coverUrl,
@@ -1482,6 +1568,38 @@ private fun NowPlayingFullScreenSheet(
 								cornerRadius = 22.dp,
 							)
 						}
+					}
+
+					Box(
+						modifier = Modifier
+							.fillMaxSize()
+							.zIndex(if (showLyricsMode) 1f else 0f)
+							.then(
+								if (!showLyricsMode) {
+									Modifier.clearAndSetSemantics { hideFromAccessibility() }
+								} else {
+									Modifier
+								},
+							)
+							.graphicsLayer {
+								val p = stageProgressState.value
+								val scale = 0.96f + 0.04f * p
+								scaleX = scale
+								scaleY = scale
+								translationY = stageShiftPx * (1f - p)
+								alpha = ((p - 0.08f) / 0.92f).coerceIn(0f, 1f)
+							},
+						contentAlignment = Alignment.Center,
+					) {
+						NowPlayingLyricsPanel(
+							lyrics = playerState.lyrics,
+							loading = playerState.lyricsLoading,
+							progressFlow = audioPlayer.progressFlow,
+							offsetMs = playerState.lyricsOffsetMs,
+							prefs = prefs,
+							interactive = showLyricsMode,
+							onSeekTo = { audioPlayer.seekTo(it) },
+						)
 					}
 				}
 
@@ -1716,31 +1834,16 @@ private fun NowPlayingFullScreenSheet(
 						}
 					}
 
-					// 底部辅助按钮行
-					val auxPillModifier = if (isLiquid) {
-						Modifier
-							.clip(CircleShape)
-							.background(MaterialTheme.colorScheme.meloCardSurface)
-							.border(0.75.dp, iosLiquidBorderBrush(isDark), CircleShape)
-					} else {
-						Modifier
-					}
-					val auxPadding = if (isLiquid) {
-						PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-					} else {
-						ButtonDefaults.TextButtonContentPadding
-					}
+					// 底部辅助按钮行（固定 38.dp 胶囊，内部绘制 sheen，零外部 48dp 光环）
 					Row(
 						modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
 						horizontalArrangement = Arrangement.SpaceEvenly,
 						verticalAlignment = Alignment.CenterVertically,
 					) {
-						val speedInteraction = remember { MutableInteractionSource() }
-						TextButton(
+						IosNowPlayingAuxPill(
 							onClick = { showSpeedSheet = true },
-							interactionSource = speedInteraction,
-							modifier = Modifier.iosLiquidPress(speedInteraction, pressedScale = 1.04f).then(auxPillModifier),
-							contentPadding = auxPadding,
+							isLiquid = isLiquid,
+							isDark = isDark,
 						) {
 							val speedActive = abs(playerState.playbackSpeed - 1.0f) > 0.005f
 							val speedTint = if (speedActive) {
@@ -1752,12 +1855,10 @@ private fun NowPlayingFullScreenSheet(
 							Spacer(Modifier.width(4.dp))
 							Text("${playerState.playbackSpeed}x", color = speedTint, style = MaterialTheme.typography.labelLarge.tabularNums())
 						}
-						val sleepInteraction = remember { MutableInteractionSource() }
-						TextButton(
+						IosNowPlayingAuxPill(
 							onClick = { showSleepSheet = true },
-							interactionSource = sleepInteraction,
-							modifier = Modifier.iosLiquidPress(sleepInteraction, pressedScale = 1.04f).then(auxPillModifier),
-							contentPadding = auxPadding,
+							isLiquid = isLiquid,
+							isDark = isDark,
 						) {
 							val timerActive = playerState.sleepTimer.active
 							val timerLabel = when {
@@ -1778,12 +1879,10 @@ private fun NowPlayingFullScreenSheet(
 								style = MaterialTheme.typography.labelLarge.tabularNums(),
 							)
 						}
-						val queueInteraction = remember { MutableInteractionSource() }
-						TextButton(
+						IosNowPlayingAuxPill(
 							onClick = { showQueueSheet = true },
-							interactionSource = queueInteraction,
-							modifier = Modifier.iosLiquidPress(queueInteraction, pressedScale = 1.04f).then(auxPillModifier),
-							contentPadding = auxPadding,
+							isLiquid = isLiquid,
+							isDark = isDark,
 						) {
 							Icon(Icons.Rounded.QueueMusic, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
 							Spacer(Modifier.width(4.dp))
@@ -1870,6 +1969,73 @@ private fun NowPlayingFullScreenSheet(
 				}
 			},
 		)
+	}
+}
+
+@Composable
+private fun IosNowPlayingCircleButton(
+	onClick: () -> Unit,
+	isLiquid: Boolean,
+	isDark: Boolean,
+	modifier: Modifier = Modifier,
+	content: @Composable () -> Unit,
+) {
+	val interactionSource = remember { MutableInteractionSource() }
+	CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 36.dp) {
+		Surface(
+			onClick = onClick,
+			interactionSource = interactionSource,
+			shape = CircleShape,
+			color = if (isLiquid) MaterialTheme.colorScheme.meloCardSurface else Color.Transparent,
+			border = if (isLiquid) iosLiquidCardBorder(isDark) else null,
+			modifier = modifier
+				.size(36.dp)
+				.iosLiquidPress(interactionSource, pressedScale = 1.06f),
+		) {
+			Box(
+				modifier = Modifier
+					.fillMaxSize()
+					.clip(CircleShape)
+					.iosLiquidSurfaceSheen(),
+				contentAlignment = Alignment.Center,
+			) {
+				content()
+			}
+		}
+	}
+}
+
+@Composable
+private fun IosNowPlayingAuxPill(
+	onClick: () -> Unit,
+	isLiquid: Boolean,
+	isDark: Boolean,
+	modifier: Modifier = Modifier,
+	content: @Composable RowScope.() -> Unit,
+) {
+	val interactionSource = remember { MutableInteractionSource() }
+	CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 38.dp) {
+		Surface(
+			onClick = onClick,
+			interactionSource = interactionSource,
+			shape = CircleShape,
+			color = if (isLiquid) MaterialTheme.colorScheme.meloCardSurface else Color.Transparent,
+			border = if (isLiquid) iosLiquidCardBorder(isDark) else null,
+			modifier = modifier
+				.height(38.dp)
+				.iosLiquidPress(interactionSource, pressedScale = 1.04f),
+		) {
+			Row(
+				modifier = Modifier
+					.fillMaxHeight()
+					.clip(CircleShape)
+					.iosLiquidSurfaceSheen()
+					.padding(horizontal = 14.dp),
+				verticalAlignment = Alignment.CenterVertically,
+				horizontalArrangement = Arrangement.Center,
+				content = content,
+			)
+		}
 	}
 }
 
@@ -2060,6 +2226,7 @@ private fun NowPlayingLyricsPanel(
 	progressFlow: StateFlow<IosPlaybackProgress>,
 	offsetMs: Int,
 	prefs: IosPlaybackPrefs,
+	interactive: Boolean = true,
 	onSeekTo: (Long) -> Unit,
 ) {
 	val progress by progressFlow.collectAsState()
@@ -2131,6 +2298,7 @@ private fun NowPlayingLyricsPanel(
 		else -> {
 			LazyColumn(
 				state = listState,
+				userScrollEnabled = interactive,
 				modifier = Modifier.fillMaxSize(),
 				contentPadding = PaddingValues(top = 24.dp, bottom = 72.dp, start = 8.dp, end = 8.dp),
 				verticalArrangement = Arrangement.spacedBy(clampedLineSpacingDp.dp),
@@ -2153,8 +2321,8 @@ private fun NowPlayingLyricsPanel(
 						modifier = Modifier
 							.fillMaxWidth()
 							.padding(vertical = 4.dp, horizontal = 8.dp)
-							.pointerInput(targetTimeMs, offsetMs) {
-								if (targetTimeMs == null) return@pointerInput
+							.pointerInput(targetTimeMs, offsetMs, interactive) {
+								if (targetTimeMs == null || !interactive) return@pointerInput
 								val slopPx = 8.dp.toPx()
 								detectTapGestures { offset ->
 									if (listState.isScrollInProgress || isScrollCooldown) {

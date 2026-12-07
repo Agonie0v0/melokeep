@@ -3904,6 +3904,7 @@ internal fun SettingsThemeAppearancePanel(
 	val meloSettingsStore = koinInject<MeloSettingsStore>()
 	val preferenceManager = koinInject<PreferenceManager>()
 	val studioPreset by meloSettingsStore.studioThemePreset.collectAsStateWithLifecycle()
+	val liquidOpacity by meloSettingsStore.liquidGlassOpacity.collectAsStateWithLifecycle()
 
 	LazyColumn(
 		modifier = modifier.background(MaterialTheme.colorScheme.meloScreenCanvasColor),
@@ -3940,6 +3941,90 @@ internal fun SettingsThemeAppearancePanel(
 				selectedPreset = studioPreset,
 				onSelect = meloSettingsStore::setStudioThemePreset
 			)
+		}
+
+		if (MeloStudioPresets.isLiquidGlassPreset(studioPreset)) {
+			item(key = "theme-liquid-glass-opacity") {
+				val percentText = "${(liquidOpacity * 100f).roundToInt()}%"
+				Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+					MeloSectionLabel(
+						title = "液态玻璃透明度",
+						trailing = {
+							Text(
+								text = percentText,
+								style = MaterialTheme.typography.labelMedium.tabularNums(),
+								fontWeight = FontWeight.SemiBold,
+								color = MaterialTheme.colorScheme.primary
+							)
+						}
+					)
+					MeloGroupedCard {
+						Column(
+							modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+							verticalArrangement = Arrangement.spacedBy(10.dp)
+						) {
+							Row(
+								modifier = Modifier.fillMaxWidth(),
+								horizontalArrangement = Arrangement.SpaceBetween,
+								verticalAlignment = Alignment.CenterVertically
+							) {
+								Text(
+									text = "玻璃透明度",
+									style = MaterialTheme.typography.bodyMedium,
+									fontWeight = FontWeight.Medium
+								)
+								Text(
+									text = percentText,
+									style = MaterialTheme.typography.labelLarge.tabularNums(),
+									fontWeight = FontWeight.SemiBold,
+									color = MaterialTheme.colorScheme.primary
+								)
+							}
+							Slider(
+								value = liquidOpacity,
+								onValueChange = meloSettingsStore::setLiquidGlassOpacity,
+								valueRange = MeloSettingsStore.MIN_LIQUID_GLASS_OPACITY..MeloSettingsStore.MAX_LIQUID_GLASS_OPACITY,
+								colors = SliderDefaults.colors(
+									thumbColor = MaterialTheme.colorScheme.primary,
+									activeTrackColor = MaterialTheme.colorScheme.primary
+								)
+							)
+							Row(
+								modifier = Modifier.fillMaxWidth(),
+								horizontalArrangement = Arrangement.SpaceBetween
+							) {
+								Text(
+									text = "更通透",
+									style = MaterialTheme.typography.labelSmall,
+									color = MaterialTheme.colorScheme.onSurfaceVariant
+								)
+								Text(
+									text = "更实体",
+									style = MaterialTheme.typography.labelSmall,
+									color = MaterialTheme.colorScheme.onSurfaceVariant
+								)
+							}
+							Row(
+								modifier = Modifier.fillMaxWidth(),
+								horizontalArrangement = Arrangement.spacedBy(6.dp)
+							) {
+								listOf(
+									0.50f to "轻透 50%",
+									0.70f to "标准 70%",
+									0.86f to "凝实 86%"
+								).forEach { (presetValue, presetLabel) ->
+									SettingsChoicePill(
+										label = presetLabel,
+										selected = kotlin.math.abs(liquidOpacity - presetValue) < 0.015f,
+										onClick = { meloSettingsStore.setLiquidGlassOpacity(presetValue) },
+										modifier = Modifier.weight(1f)
+									)
+								}
+							}
+						}
+					}
+				}
+			}
 		}
 
 		item(key = "theme-mode-amoled") {

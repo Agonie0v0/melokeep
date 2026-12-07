@@ -1589,6 +1589,107 @@ func TestUIPreferencesLiquidGlassPresets(t *testing.T) {
 	}
 }
 
+func TestUIPreferencesGlassOpacityBoundsAndPersistence(t *testing.T) {
+	srv, _, _ := newTestServer(t, nil)
+
+	putPrefs := func(payload string) model.UIPreferencesDTO {
+		req := httptest.NewRequest(http.MethodPut, "/api/preferences", strings.NewReader(payload))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set(auth.CSRFHeaderName, auth.CSRFHeaderValue)
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("PUT /api/preferences status = %d %s", rec.Code, rec.Body.String())
+		}
+		var out model.UIPreferencesDTO
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatalf("decode PUT prefs: %v", err)
+		}
+		return out
+	}
+
+	getPrefs := func() model.UIPreferencesDTO {
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/preferences", nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /api/preferences status = %d %s", rec.Code, rec.Body.String())
+		}
+		var out model.UIPreferencesDTO
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatalf("decode GET prefs: %v", err)
+		}
+		return out
+	}
+
+	// 1. Omitted glass_opacity stays nil initially.
+	omitted := putPrefs(`{"appearance": {"mode": "light", "light_preset": "liquid-glass"}}`)
+	if omitted.Appearance == nil || omitted.Appearance.GlassOpacity != nil {
+		t.Fatalf("expected omitted glass_opacity to stay nil, got %+v", omitted.Appearance)
+	}
+
+	// 2. Valid values persist and read back via GET /api/preferences.
+	for _, want := range []float64{0.55, 0.86} {
+		putRes := putPrefs(fmt.Sprintf(`{"appearance": {"glass_opacity": %.2f}}`, want))
+		if putRes.Appearance == nil || putRes.Appearance.GlassOpacity == nil || *putRes.Appearance.GlassOpacity != want {
+			t.Fatalf("expected glass_opacity=%.2f in PUT response, got %+v", want, putRes.Appearance)
+		}
+		getRes := getPrefs()
+		if getRes.Appearance == nil || getRes.Appearance.GlassOpacity == nil || *getRes.Appearance.GlassOpacity != want {
+			t.Fatalf("expected persisted glass_opacity=%.2f via GET, got %+v", want, getRes.Appearance)
+		}
+	}
+
+	// 3. Omitted glass_opacity in subsequent partial update preserves existing persisted value (0.86).
+	partial := putPrefs(`{"appearance": {"mode": "dark", "dark_preset": "liquid-dark"}}`)
+	if partial.Appearance == nil || partial.Appearance.GlassOpacity == nil || *partial.Appearance.GlassOpacity != 0.86 {
+		t.Fatalf("expected omitted glass_opacity in partial update to preserve 0.86, got %+v", partial.Appearance)
+	}
+
+	// 4. Out-of-bounds values clamp to [0.35, 0.95] and round to 2 decimal places.
+	low := putPrefs(`{"appearance": {"glass_opacity": 0.10}}`)
+	if low.Appearance == nil || low.Appearance.GlassOpacity == nil || *low.Appearance.GlassOpacity != 0.35 {
+		t.Fatalf("expected 0.10 clamped to 0.35, got %+v", low.Appearance)
+	}
+	high := putPrefs(`{"appearance": {"glass_opacity": 1.50}}`)
+	if high.Appearance == nil || high.Appearance.GlassOpacity == nil || *high.Appearance.GlassOpacity != 0.95 {
+		t.Fatalf("expected 1.50 clamped to 0.95, got %+v", high.Appearance)
+	}
+	rounded := putPrefs(`{"appearance": {"glass_opacity": 0.556}}`)
+	if rounded.Appearance == nil || rounded.Appearance.GlassOpacity == nil || *rounded.Appearance.GlassOpacity != 0.56 {
+		t.Fatalf("expected 0.556 rounded to 0.56, got %+v", rounded.Appearance)
+	}
+	persisted := getPrefs()
+	if persisted.Appearance == nil || persisted.Appearance.GlassOpacity == nil || *persisted.Appearance.GlassOpacity != 0.56 {
+		t.Fatalf("expected final persisted glass_opacity=0.56 via GET, got %+v", persisted.Appearance)
+	}
+
+	// 5. Non-finite values (NaN / +Inf / -Inf) and nil pointer are ignored without mutating existing or unset state.
+	emptyDst := model.UIPreferencesDTO{}
+	baseOpacity := 0.70
+	setDst := model.UIPreferencesDTO{Appearance: &model.AppearancePreferencesDTO{GlassOpacity: &baseOpacity}}
+	for _, bad := range []float64{math.NaN(), math.Inf(1), math.Inf(-1)} {
+		v := bad
+		sanitizeUIPreferencesPatch(&emptyDst, model.UIPreferencesDTO{
+			Appearance: &model.AppearancePreferencesDTO{GlassOpacity: &v},
+		})
+		if emptyDst.Appearance == nil || emptyDst.Appearance.GlassOpacity != nil {
+			t.Fatalf("expected non-finite glass_opacity %v ignored on unset dst, got %+v", bad, emptyDst.Appearance)
+		}
+		sanitizeUIPreferencesPatch(&setDst, model.UIPreferencesDTO{
+			Appearance: &model.AppearancePreferencesDTO{GlassOpacity: &v},
+		})
+		if setDst.Appearance.GlassOpacity == nil || *setDst.Appearance.GlassOpacity != 0.70 {
+			t.Fatalf("expected non-finite glass_opacity %v ignored on set dst, got %+v", bad, setDst.Appearance.GlassOpacity)
+		}
+	}
+	sanitizeUIPreferencesPatch(&setDst, model.UIPreferencesDTO{
+		Appearance: &model.AppearancePreferencesDTO{Mode: "light"},
+	})
+	if setDst.Appearance.GlassOpacity == nil || *setDst.Appearance.GlassOpacity != 0.70 {
+		t.Fatalf("expected nil glass_opacity patch to preserve 0.70, got %+v", setDst.Appearance.GlassOpacity)
+	}
+}
+
 func TestLibraryJobDeduplicationDeleteAndBatchDeleteHTTP(t *testing.T) {
 	srv, st, root := newTestServer(t, nil)
 	libSvc := library.NewService(st, srv.deps.Files, nil, nil, nil, library.ServiceOptions{})

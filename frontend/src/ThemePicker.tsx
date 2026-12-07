@@ -2,7 +2,11 @@ import { useRef } from "react";
 import { Check, Monitor, Moon, RotateCcw, Sparkles, Sun } from "lucide-react";
 import {
   ACCENT_SWATCHES,
+  GLASS_OPACITY_MAX,
+  GLASS_OPACITY_MIN,
+  GLASS_OPACITY_PRESETS,
   THEME_PRESETS,
+  isLiquidGlassPreset,
   type AppearanceController,
 } from "./theme";
 
@@ -28,9 +32,16 @@ export function ThemePicker({
     setCustomAccent,
     setAmbientGlow,
     setDensity,
+    setGlassOpacity,
     resetAppearance,
   } = controller;
   const Icon = modes.find(([value]) => value === appearance.mode)![2];
+  const isLiquid = isLiquidGlassPreset(activePreset);
+  const opacityPct = Math.round(appearance.glassOpacity * 100);
+  const sliderPct =
+    ((appearance.glassOpacity - GLASS_OPACITY_MIN) /
+      (GLASS_OPACITY_MAX - GLASS_OPACITY_MIN)) *
+    100;
 
   return (
     <>
@@ -171,6 +182,61 @@ export function ThemePicker({
             </label>
           </div>
         </div>
+
+        {isLiquid && (
+          <div className="theme-picker-section theme-glass-opacity-section">
+            <div className="theme-picker-title-row">
+              <span className="theme-picker-title">玻璃透明度</span>
+              <span className="theme-glass-opacity-val">{opacityPct}%</span>
+            </div>
+            <div
+              className="theme-glass-opacity-slider"
+              style={
+                {
+                  "--lg-range-pct": `${sliderPct.toFixed(1)}%`,
+                } as React.CSSProperties
+              }
+            >
+              <input
+                type="range"
+                min={Math.round(GLASS_OPACITY_MIN * 100)}
+                max={Math.round(GLASS_OPACITY_MAX * 100)}
+                step={1}
+                aria-label="玻璃透明度"
+                value={opacityPct}
+                onChange={(e) => setGlassOpacity(Number(e.target.value) / 100)}
+              />
+            </div>
+            <div className="theme-glass-opacity-scale" aria-hidden="true">
+              <span>更通透</span>
+              <span>更实体</span>
+            </div>
+            <div
+              className="theme-glass-opacity-presets"
+              role="group"
+              aria-label="玻璃透明度预设"
+            >
+              {GLASS_OPACITY_PRESETS.map((preset) => {
+                const active =
+                  Math.abs(appearance.glassOpacity - preset.value) < 0.005;
+                return (
+                  <button
+                    key={preset.label}
+                    type="button"
+                    className={`theme-glass-preset-btn ${active ? "active" : ""}`}
+                    aria-pressed={active}
+                    title={`${preset.label}（${Math.round(preset.value * 100)}%）`}
+                    onClick={() =>
+                      setGlassOpacity(preset.value, { immediate: true })
+                    }
+                  >
+                    {preset.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
         <div className="theme-picker-section theme-picker-toggles">
           <button

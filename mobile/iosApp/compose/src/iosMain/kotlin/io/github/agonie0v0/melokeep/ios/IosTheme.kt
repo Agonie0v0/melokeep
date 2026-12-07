@@ -51,6 +51,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -631,6 +632,7 @@ val LiquidDarkStudioColorScheme: ColorScheme = darkColorScheme(
 
 val LocalIosLiquidGlass = staticCompositionLocalOf { false }
 val LocalIosStudioPreset = staticCompositionLocalOf { MeloStudioPresets.OBSIDIAN }
+val LocalIosLiquidOpacity = compositionLocalOf { MeloSettingsStore.DEFAULT_LIQUID_GLASS_OPACITY }
 
 internal fun resolveStaticStudioColorScheme(
 	id: String,
@@ -678,10 +680,11 @@ val ColorScheme.meloGoldBorder: Color
 val ColorScheme.meloGlassSurface: Color
 	@Composable
 	get() = if (LocalIosLiquidGlass.current) {
+		val glassAlpha = (LocalIosLiquidOpacity.current + 0.10f).coerceIn(0.48f, 0.96f)
 		if (isMeloDark) {
-			surfaceContainer.copy(alpha = 0.72f)
+			surfaceContainer.copy(alpha = glassAlpha)
 		} else {
-			Color(0xFFF7FBFF).copy(alpha = 0.76f)
+			Color(0xFFF7FBFF).copy(alpha = glassAlpha)
 		}
 	} else if (isMeloDark) {
 		surfaceContainer.copy(alpha = 0.95f)
@@ -692,10 +695,14 @@ val ColorScheme.meloGlassSurface: Color
 val ColorScheme.meloCardSurface: Color
 	@Composable
 	get() = if (LocalIosLiquidGlass.current) {
+		val cardAlpha = LocalIosLiquidOpacity.current.coerceIn(
+			MeloSettingsStore.MIN_LIQUID_GLASS_OPACITY,
+			MeloSettingsStore.MAX_LIQUID_GLASS_OPACITY,
+		)
 		if (isMeloDark) {
-			surfaceContainer.copy(alpha = 0.62f)
+			surfaceContainer.copy(alpha = cardAlpha)
 		} else {
-			Color.White.copy(alpha = 0.68f)
+			Color.White.copy(alpha = cardAlpha)
 		}
 	} else {
 		surfaceContainer
@@ -704,10 +711,11 @@ val ColorScheme.meloCardSurface: Color
 val ColorScheme.meloSheetSurface: Color
 	@Composable
 	get() = if (LocalIosLiquidGlass.current) {
+		val sheetAlpha = (LocalIosLiquidOpacity.current + 0.18f).coerceIn(0.62f, 0.97f)
 		if (isMeloDark) {
-			Color(0xFF0C1A30).copy(alpha = 0.90f)
+			Color(0xFF0C1A30).copy(alpha = sheetAlpha)
 		} else {
-			Color(0xFFF4F9FF).copy(alpha = 0.92f)
+			Color(0xFFF4F9FF).copy(alpha = sheetAlpha)
 		}
 	} else {
 		background
@@ -1098,8 +1106,12 @@ fun MeloKeepIosTheme(
 	amoledBlack: Boolean = false,
 	seedColor: Color,
 	forceDark: Boolean = false,
+	settingsStore: MeloSettingsStore? = LocalIosMeloSettingsStore.current,
 	content: @Composable () -> Unit,
 ) {
+	val fallbackOpacity = LocalIosLiquidOpacity.current
+	val fallbackOpacityFlow = remember(fallbackOpacity) { MutableStateFlow(fallbackOpacity) }
+	val liquidOpacity by (settingsStore?.liquidGlassOpacity ?: fallbackOpacityFlow).collectAsState()
 	val systemDark = isSystemInDarkTheme()
 	val isDark = forceDark || when (themeMode) {
 		IosThemeMode.SYSTEM -> systemDark
@@ -1127,6 +1139,7 @@ fun MeloKeepIosTheme(
 	CompositionLocalProvider(
 		LocalIosStudioPreset provides effectivePreset,
 		LocalIosLiquidGlass provides MeloStudioPresets.isLiquidGlassPreset(effectivePreset),
+		LocalIosLiquidOpacity provides liquidOpacity,
 	) {
 		MaterialTheme(
 			colorScheme = scheme,

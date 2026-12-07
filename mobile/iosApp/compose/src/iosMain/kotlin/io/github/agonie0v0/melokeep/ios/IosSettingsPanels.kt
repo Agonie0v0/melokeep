@@ -2028,11 +2028,13 @@ internal fun IosSettingsThemeAppearanceSheet(
 
 	val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 	val studioPreset by settingsStore.studioThemePreset.collectAsState()
+	val liquidOpacity by settingsStore.liquidGlassOpacity.collectAsState()
 	val prefs by subsonicManager.prefs.collectAsState()
 	val activeDescriptor = remember(studioPreset) {
 		MeloStudioPresets.all.firstOrNull { it.id == studioPreset }
 	}
 	val isDynamicPreset = studioPreset == MeloStudioPresets.DYNAMIC
+	val isLiquidPreset = MeloStudioPresets.isLiquidGlassPreset(studioPreset)
 
 	ModalBottomSheet(
 		onDismissRequest = onDismissRequest,
@@ -2080,6 +2082,95 @@ internal fun IosSettingsThemeAppearanceSheet(
 						selectedPresetId = studioPreset,
 						onSelect = { settingsStore.setStudioThemePreset(it) },
 					)
+				}
+
+				if (isLiquidPreset) {
+					val clampedOpacity = liquidOpacity.coerceIn(
+						MeloSettingsStore.MIN_LIQUID_GLASS_OPACITY,
+						MeloSettingsStore.MAX_LIQUID_GLASS_OPACITY,
+					)
+					val opacityPercent = (clampedOpacity * 100f).roundToInt()
+					Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+						IosSectionLabel(title = "液态玻璃透明度")
+						IosGroupedCard {
+							Column(
+								modifier = Modifier
+									.fillMaxWidth()
+									.padding(horizontal = 14.dp, vertical = 12.dp),
+								verticalArrangement = Arrangement.spacedBy(8.dp),
+							) {
+								Row(
+									modifier = Modifier.fillMaxWidth(),
+									horizontalArrangement = Arrangement.SpaceBetween,
+									verticalAlignment = Alignment.CenterVertically,
+								) {
+									Text(
+										text = "玻璃通透度",
+										style = MaterialTheme.typography.bodyMedium,
+										fontWeight = FontWeight.Medium,
+										color = MaterialTheme.colorScheme.onSurface,
+									)
+									Text(
+										text = "${opacityPercent}%",
+										style = MaterialTheme.typography.labelLarge.tabularNums(),
+										fontWeight = FontWeight.SemiBold,
+										color = MaterialTheme.colorScheme.primary,
+									)
+								}
+								Slider(
+									value = clampedOpacity,
+									onValueChange = { raw ->
+										val snapped = ((raw * 100f).roundToInt() / 100f).coerceIn(
+											MeloSettingsStore.MIN_LIQUID_GLASS_OPACITY,
+											MeloSettingsStore.MAX_LIQUID_GLASS_OPACITY,
+										)
+										settingsStore.setLiquidGlassOpacity(snapped)
+									},
+									valueRange = MeloSettingsStore.MIN_LIQUID_GLASS_OPACITY..MeloSettingsStore.MAX_LIQUID_GLASS_OPACITY,
+									modifier = Modifier.fillMaxWidth(),
+									colors = SliderDefaults.colors(
+										thumbColor = MaterialTheme.colorScheme.primary,
+										activeTrackColor = MaterialTheme.colorScheme.primary,
+										inactiveTrackColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+									),
+								)
+								Row(
+									modifier = Modifier
+										.fillMaxWidth()
+										.padding(horizontal = 2.dp),
+									horizontalArrangement = Arrangement.SpaceBetween,
+								) {
+									Text(
+										text = "更通透",
+										style = MaterialTheme.typography.labelSmall,
+										color = MaterialTheme.colorScheme.onSurfaceVariant,
+									)
+									Text(
+										text = "更实体",
+										style = MaterialTheme.typography.labelSmall,
+										color = MaterialTheme.colorScheme.onSurfaceVariant,
+									)
+								}
+								Row(
+									modifier = Modifier.fillMaxWidth(),
+									horizontalArrangement = Arrangement.spacedBy(8.dp),
+								) {
+									listOf(
+										"轻透 50%" to 0.50f,
+										"标准 70%" to 0.70f,
+										"凝实 86%" to 0.86f,
+									).forEach { (label, presetOpacity) ->
+										IosSettingsChoicePill(
+											label = label,
+											selected = abs(clampedOpacity - presetOpacity) < 0.015f,
+											onClick = { settingsStore.setLiquidGlassOpacity(presetOpacity) },
+											modifier = Modifier.weight(1f),
+										)
+									}
+								}
+							}
+						}
+					}
 				}
 
 				Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
