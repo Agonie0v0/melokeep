@@ -7,12 +7,17 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.InteractionSource
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -54,6 +59,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
@@ -728,38 +734,66 @@ val ColorScheme.meloSubtleBorder: Color
 val ColorScheme.meloPositive: Color
 	get() = if (isMeloDark) Color(0xFF4ADE80) else Color(0xFF15803D)
 
-private val IosLiquidDarkBorderBrush: Brush = Brush.linearGradient(
-	colors = listOf(
-		Color.White.copy(alpha = 0.34f),
-		Color(0xFF7DD3FC).copy(alpha = 0.16f),
-		Color.White.copy(alpha = 0.08f),
-	),
+val ColorScheme.iosLiquidWithinSurface: Color
+	get() = if (isMeloDark) Color.White.copy(alpha = 0.085f) else Color(0xFF0B1628).copy(alpha = 0.048f)
+
+val IosLiquidTabSpring = spring<Float>(dampingRatio = 0.76f, stiffness = 560f)
+val IosLiquidPressSpring = spring<Float>(dampingRatio = 0.68f, stiffness = 520f)
+val IosLiquidCardShape = RoundedCornerShape(18.dp)
+
+fun Modifier.iosLiquidPress(
+	interactionSource: InteractionSource,
+	pressedScale: Float = 1.032f,
+): Modifier = composed {
+	if (!LocalIosLiquidGlass.current) return@composed this
+	val isPressed by interactionSource.collectIsPressedAsState()
+	val scale by animateFloatAsState(
+		targetValue = if (isPressed) pressedScale else 1f,
+		animationSpec = IosLiquidPressSpring,
+		label = "IosLiquidPressScale",
+	)
+	this.graphicsLayer {
+		scaleX = scale
+		scaleY = scale
+	}
+}
+
+private val IosLiquidDarkBorderBrush: Brush = Brush.verticalGradient(
+	0.0f to Color.White.copy(alpha = 0.30f),
+	0.16f to Color(0xFF7DD3FC).copy(alpha = 0.16f),
+	0.52f to Color.White.copy(alpha = 0.07f),
+	0.86f to Color(0xFF7DD3FC).copy(alpha = 0.11f),
+	1.0f to Color.White.copy(alpha = 0.18f),
 )
 
-private val IosLiquidLightBorderBrush: Brush = Brush.linearGradient(
-	colors = listOf(
-		Color.White.copy(alpha = 0.92f),
-		Color(0xFFBFDBFE).copy(alpha = 0.50f),
-		Color.White.copy(alpha = 0.38f),
-	),
+private val IosLiquidLightBorderBrush: Brush = Brush.verticalGradient(
+	0.0f to Color.White.copy(alpha = 0.96f),
+	0.18f to Color.White.copy(alpha = 0.66f),
+	0.54f to Color(0xFF0B1628).copy(alpha = 0.075f),
+	0.86f to Color.White.copy(alpha = 0.52f),
+	1.0f to Color.White.copy(alpha = 0.84f),
 )
 
 private val IosLiquidDarkSheenBrush: Brush = Brush.verticalGradient(
-	0.0f to Color.White.copy(alpha = 0.11f),
-	0.42f to Color(0xFF7DD3FC).copy(alpha = 0.04f),
-	1.0f to Color.Transparent,
+	0.0f to Color.White.copy(alpha = 0.13f),
+	0.18f to Color(0xFF7DD3FC).copy(alpha = 0.045f),
+	0.50f to Color.Transparent,
+	0.86f to Color.Transparent,
+	1.0f to Color(0xFF7DD3FC).copy(alpha = 0.055f),
 )
 
 private val IosLiquidLightSheenBrush: Brush = Brush.verticalGradient(
-	0.0f to Color.White.copy(alpha = 0.56f),
-	0.45f to Color.White.copy(alpha = 0.14f),
-	1.0f to Color.Transparent,
+	0.0f to Color.White.copy(alpha = 0.62f),
+	0.20f to Color.White.copy(alpha = 0.16f),
+	0.50f to Color.Transparent,
+	0.86f to Color.Transparent,
+	1.0f to Color.White.copy(alpha = 0.28f),
 )
 
-private val IosLiquidDarkCardBorder = BorderStroke(0.8.dp, IosLiquidDarkBorderBrush)
-private val IosLiquidLightCardBorder = BorderStroke(0.8.dp, IosLiquidLightBorderBrush)
-private val IosLiquidDarkChromeBorder = BorderStroke(0.9.dp, IosLiquidDarkBorderBrush)
-private val IosLiquidLightChromeBorder = BorderStroke(0.9.dp, IosLiquidLightBorderBrush)
+private val IosLiquidDarkCardBorder = BorderStroke(0.75.dp, IosLiquidDarkBorderBrush)
+private val IosLiquidLightCardBorder = BorderStroke(0.75.dp, IosLiquidLightBorderBrush)
+private val IosLiquidDarkChromeBorder = BorderStroke(0.85.dp, IosLiquidDarkBorderBrush)
+private val IosLiquidLightChromeBorder = BorderStroke(0.85.dp, IosLiquidLightBorderBrush)
 
 fun iosLiquidBorderBrush(isDark: Boolean): Brush =
 	if (isDark) IosLiquidDarkBorderBrush else IosLiquidLightBorderBrush
@@ -1554,10 +1588,16 @@ fun IosConnectionStatusPill(
 	} else {
 		MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)
 	}
+	val pillInteractionSource = remember { MutableInteractionSource() }
 	Surface(
 		modifier = modifier
+			.iosLiquidPress(pillInteractionSource, pressedScale = 1.032f)
 			.clip(CircleShape)
-			.clickable(onClick = onClick),
+			.clickable(
+				interactionSource = pillInteractionSource,
+				indication = LocalIndication.current,
+				onClick = onClick,
+			),
 		shape = CircleShape,
 		color = MaterialTheme.colorScheme.meloCardSurface,
 		border = iosSurfaceBorder(fallbackColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
@@ -1640,11 +1680,12 @@ fun IosStudioUnconfiguredCard(
 			.padding(horizontal = 24.dp),
 		contentAlignment = Alignment.Center,
 	) {
+		val unconfiguredShape = if (LocalIosLiquidGlass.current) IosLiquidCardShape else RoundedCornerShape(14.dp)
 		Surface(
 			modifier = Modifier.widthIn(max = 400.dp).fillMaxWidth(),
 			color = MaterialTheme.colorScheme.meloCardSurface,
 			border = iosSurfaceBorder(),
-			shape = RoundedCornerShape(14.dp),
+			shape = unconfiguredShape,
 		) {
 			Column(
 				modifier = Modifier
@@ -1656,7 +1697,14 @@ fun IosStudioUnconfiguredCard(
 				Box(
 					modifier = Modifier
 						.size(44.dp)
-						.background(MaterialTheme.colorScheme.surfaceContainerHigh, CircleShape),
+						.background(
+							if (LocalIosLiquidGlass.current) {
+								MaterialTheme.colorScheme.iosLiquidWithinSurface
+							} else {
+								MaterialTheme.colorScheme.surfaceContainerHigh
+							},
+							CircleShape,
+						),
 					contentAlignment = Alignment.Center,
 				) {
 					Icon(

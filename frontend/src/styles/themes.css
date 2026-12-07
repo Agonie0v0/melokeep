@@ -175,8 +175,12 @@
   --lg-surface: rgba(255, 255, 255, 0.7);
   --lg-surface-strong: rgba(248, 252, 255, 0.84);
   --lg-surface-subtle: rgba(235, 244, 255, 0.56);
+  --lg-within: rgba(11, 22, 40, 0.045);
+  --lg-within-active: rgba(11, 22, 40, 0.085);
   --lg-rim-top: rgba(255, 255, 255, 0.92);
+  --lg-rim-bottom: rgba(255, 255, 255, 0.48);
   --lg-rim-border: rgba(255, 255, 255, 0.74);
+  --lg-outer-hairline: rgba(11, 22, 40, 0.075);
   --lg-sheen: linear-gradient(
     135deg,
     rgba(255, 255, 255, 0.54) 0%,
@@ -184,12 +188,15 @@
     rgba(255, 255, 255, 0) 64%
   );
   --lg-shadow-chrome:
-    0 20px 48px -14px rgba(11, 22, 40, 0.18),
-    0 6px 18px -6px rgba(0, 113, 227, 0.12), 0 0 0 1px rgba(11, 22, 40, 0.065),
-    inset 0 1px 0 var(--lg-rim-top), inset 1px 0 0 rgba(255, 255, 255, 0.62);
+    inset 0 1px 0.5px var(--lg-rim-top), inset 0 -0.5px 0 var(--lg-rim-bottom),
+    0 0 0 0.5px var(--lg-outer-hairline),
+    0 20px 44px -14px rgba(11, 22, 40, 0.16),
+    0 6px 16px -6px rgba(0, 113, 227, 0.1);
   --lg-shadow-card:
-    0 8px 18px -6px rgba(11, 22, 40, 0.09),
-    0 2px 6px -2px rgba(0, 113, 227, 0.05), inset 0 1px 0 var(--lg-rim-top);
+    inset 0 1px 0.5px var(--lg-rim-top), inset 0 -0.5px 0 var(--lg-rim-bottom),
+    0 0 0 0.5px var(--lg-outer-hairline),
+    0 8px 18px -6px rgba(11, 22, 40, 0.08),
+    0 2px 6px -2px rgba(0, 113, 227, 0.04);
 }
 
 /* ==================== 深色预设 1：曜石录音室（默认深色） ==================== */
@@ -322,8 +329,12 @@
   --lg-surface: rgba(16, 32, 58, 0.66);
   --lg-surface-strong: rgba(13, 26, 48, 0.82);
   --lg-surface-subtle: rgba(22, 43, 76, 0.48);
+  --lg-within: rgba(255, 255, 255, 0.075);
+  --lg-within-active: rgba(255, 255, 255, 0.13);
   --lg-rim-top: rgba(226, 241, 255, 0.28);
+  --lg-rim-bottom: rgba(125, 211, 252, 0.12);
   --lg-rim-border: rgba(186, 220, 255, 0.18);
+  --lg-outer-hairline: rgba(255, 255, 255, 0.13);
   --lg-sheen: linear-gradient(
     135deg,
     rgba(226, 241, 255, 0.18) 0%,
@@ -331,10 +342,10 @@
     rgba(56, 189, 248, 0) 64%
   );
   --lg-shadow-chrome:
-    0 24px 56px -14px rgba(2, 6, 18, 0.82),
-    0 6px 20px -6px rgba(56, 189, 248, 0.14), inset 0 1px 0 var(--lg-rim-top),
-    inset 1px 0 0 rgba(226, 241, 255, 0.14);
+    inset 0 1px 0.5px var(--lg-rim-top), inset 0 -0.5px 0 var(--lg-rim-bottom),
+    0 0 0 0.5px var(--lg-outer-hairline), 0 24px 50px -14px rgba(2, 6, 18, 0.8),
+    0 6px 18px -6px rgba(56, 189, 248, 0.12);
   --lg-shadow-card:
-    0 10px 18px -6px rgba(2, 6, 18, 0.56),
-    inset 0 1px 0 rgba(226, 241, 255, 0.16);
+    inset 0 1px 0.5px var(--lg-rim-top), inset 0 -0.5px 0 var(--lg-rim-bottom),
+    0 0 0 0.5px var(--lg-outer-hairline), 0 10px 18px -6px rgba(2, 6, 18, 0.54);
 }

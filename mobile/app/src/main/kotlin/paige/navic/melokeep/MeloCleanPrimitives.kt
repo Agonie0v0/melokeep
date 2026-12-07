@@ -8,6 +8,7 @@ package paige.navic.melokeep
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -53,11 +54,13 @@ import paige.navic.ui.theme.LocalMeloLiquidGlass
 import paige.navic.ui.theme.meloCardSurface
 import paige.navic.ui.theme.meloGlassSurface
 import paige.navic.ui.theme.meloLiquidCardBorder
+import paige.navic.ui.theme.meloLiquidPress
 import paige.navic.ui.theme.meloLiquidSheenBrush
 import paige.navic.ui.theme.meloSubtleBorder
 
 internal val MeloHairlineWidth: Dp = 0.5.dp
 private val MeloGroupedCardShape = RoundedCornerShape(14.dp)
+private val MeloLiquidCardShape = RoundedCornerShape(18.dp)
 
 @Composable
 internal fun MeloSectionLabel(
@@ -97,9 +100,10 @@ internal fun MeloGroupedCard(
 ) {
 	val isLiquidGlass = LocalMeloLiquidGlass.current
 	val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+	val cardShape = if (isLiquidGlass) MeloLiquidCardShape else MeloGroupedCardShape
 	Surface(
 		modifier = modifier.fillMaxWidth(),
-		shape = MeloGroupedCardShape,
+		shape = cardShape,
 		color = MaterialTheme.colorScheme.meloCardSurface,
 		border = if (isLiquidGlass) {
 			meloLiquidCardBorder(isDark)
@@ -113,7 +117,7 @@ internal fun MeloGroupedCard(
 		Column(
 			modifier = Modifier
 				.fillMaxWidth()
-				.clip(MeloGroupedCardShape)
+				.clip(cardShape)
 				.then(
 					if (isLiquidGlass) {
 						Modifier.background(meloLiquidSheenBrush(isDark))
@@ -176,9 +180,12 @@ internal fun MeloQuietEmptyState(
 		if (!actionLabel.isNullOrBlank() && onAction != null) {
 			val isLiquidGlass = LocalMeloLiquidGlass.current
 			val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+			val actionInteractionSource = remember { MutableInteractionSource() }
 			Spacer(modifier = Modifier.height(2.dp))
 			Surface(
 				onClick = onAction,
+				modifier = Modifier.meloLiquidPress(actionInteractionSource, pressedScale = 1.035f),
+				interactionSource = actionInteractionSource,
 				shape = CircleShape,
 				color = if (isLiquidGlass) {
 					MaterialTheme.colorScheme.meloGlassSurface

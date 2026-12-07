@@ -1,15 +1,21 @@
 package paige.navic.ui.theme
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.interaction.InteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -26,6 +32,26 @@ val MeloBottomChromeClearance = 148.dp
 
 val LocalMeloLiquidGlass = staticCompositionLocalOf { false }
 val LocalMeloStudioPreset = staticCompositionLocalOf { MeloStudioPresets.OBSIDIAN }
+
+val MeloLiquidTabSpring = spring<Float>(dampingRatio = 0.76f, stiffness = 560f)
+val MeloLiquidPressSpring = spring<Float>(dampingRatio = 0.68f, stiffness = 520f)
+
+fun Modifier.meloLiquidPress(
+	interactionSource: InteractionSource,
+	pressedScale: Float = 1.032f
+): Modifier = composed {
+	if (!LocalMeloLiquidGlass.current) return@composed this
+	val pressed by interactionSource.collectIsPressedAsState()
+	val scale by animateFloatAsState(
+		targetValue = if (pressed) pressedScale else 1f,
+		animationSpec = MeloLiquidPressSpring,
+		label = "MeloLiquidPressScale"
+	)
+	this.graphicsLayer {
+		scaleX = scale
+		scaleY = scale
+	}
+}
 
 /**
  * MeloKeep Studio 高定主题预设标识（与 Web `themes.css` 一一对应，共 11 套）。
@@ -640,40 +666,44 @@ val ColorScheme.meloScreenCanvasColor: Color
 	@Composable
 	get() = if (LocalMeloLiquidGlass.current) Color.Transparent else background
 
-private val LiquidDarkBorderBrush: Brush = Brush.linearGradient(
-	colors = listOf(
-		Color.White.copy(alpha = 0.34f),
-		Color(0xFF7DD3FC).copy(alpha = 0.18f),
-		Color.White.copy(alpha = 0.07f),
-		Color(0xFF38BDF8).copy(alpha = 0.16f)
-	)
+val ColorScheme.meloLiquidWithinSurface: Color
+	@Composable
+	get() = if (isMeloDark) {
+		Color.White.copy(alpha = 0.085f)
+	} else {
+		Color(0xFF0B1628).copy(alpha = 0.048f)
+	}
+
+private val LiquidDarkBorderBrush: Brush = Brush.verticalGradient(
+	0.0f to Color.White.copy(alpha = 0.34f),
+	0.16f to Color.White.copy(alpha = 0.11f),
+	0.82f to Color(0xFF7DD3FC).copy(alpha = 0.09f),
+	1.0f to Color(0xFF7DD3FC).copy(alpha = 0.18f)
 )
 
-private val LiquidLightBorderBrush: Brush = Brush.linearGradient(
-	colors = listOf(
-		Color.White.copy(alpha = 0.94f),
-		Color(0xFFBAE6FD).copy(alpha = 0.56f),
-		Color(0xFF64748B).copy(alpha = 0.14f),
-		Color.White.copy(alpha = 0.72f)
-	)
+private val LiquidLightBorderBrush: Brush = Brush.verticalGradient(
+	0.0f to Color.White.copy(alpha = 0.94f),
+	0.16f to Color(0xFF0B1628).copy(alpha = 0.065f),
+	0.82f to Color(0xFF0B1628).copy(alpha = 0.075f),
+	1.0f to Color.White.copy(alpha = 0.54f)
 )
 
 private val LiquidDarkSheenBrush: Brush = Brush.verticalGradient(
-	0.0f to Color.White.copy(alpha = 0.11f),
-	0.38f to Color(0xFF7DD3FC).copy(alpha = 0.04f),
+	0.0f to Color.White.copy(alpha = 0.12f),
+	0.32f to Color(0xFF7DD3FC).copy(alpha = 0.035f),
 	1.0f to Color.Transparent
 )
 
 private val LiquidLightSheenBrush: Brush = Brush.verticalGradient(
-	0.0f to Color.White.copy(alpha = 0.52f),
-	0.42f to Color.White.copy(alpha = 0.14f),
+	0.0f to Color.White.copy(alpha = 0.50f),
+	0.28f to Color.White.copy(alpha = 0.14f),
 	1.0f to Color.Transparent
 )
 
-private val LiquidDarkCardBorder = BorderStroke(0.8.dp, LiquidDarkBorderBrush)
-private val LiquidLightCardBorder = BorderStroke(0.8.dp, LiquidLightBorderBrush)
-private val LiquidDarkChromeBorder = BorderStroke(0.9.dp, LiquidDarkBorderBrush)
-private val LiquidLightChromeBorder = BorderStroke(0.9.dp, LiquidLightBorderBrush)
+private val LiquidDarkCardBorder = BorderStroke(0.75.dp, LiquidDarkBorderBrush)
+private val LiquidLightCardBorder = BorderStroke(0.75.dp, LiquidLightBorderBrush)
+private val LiquidDarkChromeBorder = BorderStroke(0.85.dp, LiquidDarkBorderBrush)
+private val LiquidLightChromeBorder = BorderStroke(0.85.dp, LiquidLightBorderBrush)
 
 fun meloLiquidBorderBrush(isDark: Boolean): Brush =
 	if (isDark) LiquidDarkBorderBrush else LiquidLightBorderBrush

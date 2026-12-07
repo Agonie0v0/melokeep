@@ -1,9 +1,12 @@
 import {
+  useCallback,
   useEffect,
   useRef,
   useState,
   type PointerEvent as ReactPointerEvent,
 } from "react";
+import { createSpring, type LiquidSpring } from "./liquid-spring";
+import { isLiquidGlassPreset } from "./theme-presets";
 import {
   Download,
   Folder,
@@ -77,10 +80,89 @@ export function Navigation({
   }, [serverOrder]);
   const dragged = useRef<NavigationView | null>(null);
   const navigation = useRef<HTMLElement>(null);
+  const pillRef = useRef<HTMLSpanElement>(null);
+  const pillSpringsRef = useRef<{
+    x: LiquidSpring;
+    w: LiquidSpring;
+  } | null>(null);
+  const hasMeasuredPillRef = useRef(false);
   const listRef = useRef<HTMLOListElement>(null);
   const orderRef = useRef(order);
   orderRef.current = order;
   const [draggingId, setDraggingId] = useState<NavigationView | null>(null);
+
+  const syncPill = useCallback((forceInstant = false) => {
+    const nav = navigation.current;
+    const pill = pillRef.current;
+    const springs = pillSpringsRef.current;
+    if (!nav || !pill || !springs) return;
+
+    if (!isLiquidGlassPreset(document.documentElement.dataset.preset || "")) {
+      hasMeasuredPillRef.current = false;
+      springs.x.stop();
+      springs.w.stop();
+      pill.style.opacity = "0";
+      return;
+    }
+
+    const item = nav.querySelector<HTMLElement>('[aria-current="page"]');
+    if (!item || item.offsetWidth <= 0) {
+      pill.style.opacity = "0";
+      return;
+    }
+
+    pill.style.opacity = "1";
+    const instant = forceInstant || !hasMeasuredPillRef.current;
+    hasMeasuredPillRef.current = true;
+    springs.x.set(item.offsetLeft, instant);
+    springs.w.set(item.offsetWidth, instant);
+  }, []);
+
+  useEffect(() => {
+    const paintPill = () => {
+      const pill = pillRef.current;
+      const springs = pillSpringsRef.current;
+      if (!pill || !springs) return;
+      const x = springs.x.getValue();
+      const w = springs.w.getValue();
+      const vx = springs.x.getVelocity();
+      const stretch = 1 + Math.min(Math.abs(vx) / 4200, 0.08);
+      pill.style.transform = `translate3d(${x.toFixed(2)}px, 0, 0) scaleX(${stretch.toFixed(4)})`;
+      pill.style.width = `${Math.max(0, w).toFixed(2)}px`;
+    };
+
+    const x = createSpring(0, 1024, 58.9, paintPill);
+    const w = createSpring(0, 1024, 58.9, paintPill);
+    pillSpringsRef.current = { x, w };
+    syncPill(true);
+
+    const mutationObserver = new MutationObserver(() => {
+      const activePreset = document.documentElement.dataset.preset || "";
+      if (isLiquidGlassPreset(activePreset)) {
+        syncPill(!hasMeasuredPillRef.current);
+      } else {
+        hasMeasuredPillRef.current = false;
+        x.stop();
+        w.stop();
+        if (pillRef.current) {
+          pillRef.current.style.opacity = "0";
+        }
+      }
+    });
+    mutationObserver.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-preset"],
+    });
+
+    return () => {
+      mutationObserver.disconnect();
+      x.stop();
+      w.stop();
+      pillSpringsRef.current = null;
+      hasMeasuredPillRef.current = false;
+    };
+  }, [syncPill]);
+
   useEffect(() => {
     const nav = navigation.current;
     if (!nav) return;
@@ -94,10 +176,16 @@ export function Navigation({
           box.left - bounds.left - (bounds.width - box.width) / 2;
     };
     reveal();
-    const observer = new ResizeObserver(reveal);
+    syncPill(false);
+    const observer = new ResizeObserver(() => {
+      reveal();
+      syncPill(false);
+    });
     observer.observe(nav);
+    const activeItem = nav.querySelector<HTMLElement>('[aria-current="page"]');
+    if (activeItem) observer.observe(activeItem);
     return () => observer.disconnect();
-  }, [active, order]);
+  }, [active, order, downloads, hasUpdate, syncPill]);
   function save(next: NavigationView[]) {
     setOrder(next);
     try {
@@ -170,6 +258,7 @@ export function Navigation({
   return (
     <div className="navigation-group">
       <nav ref={navigation} aria-label="主导航">
+        <span ref={pillRef} className="nav-glass-pill" aria-hidden="true" />
         {order.map((id, index) => {
           const [, label, Icon] = items.find(([value]) => value === id)!;
           return (

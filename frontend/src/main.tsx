@@ -1,6 +1,7 @@
 import { Component, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
+import { installLiquidInteractions } from "./liquid-interactions";
 import "./style.css";
 import "./styles/themes.css";
 import "./styles/motion.css";
@@ -60,6 +61,8 @@ try {
 } catch {
   // Playback remains available when browser storage is blocked.
 }
+installLiquidInteractions();
+
 createRoot(document.getElementById("root")!).render(
   <AppErrorBoundary>
     <App />
