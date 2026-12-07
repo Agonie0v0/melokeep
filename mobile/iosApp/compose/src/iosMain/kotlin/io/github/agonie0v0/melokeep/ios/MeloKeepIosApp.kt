@@ -1517,7 +1517,7 @@ private fun NowPlayingFullScreenSheet(
 					}
 				}
 
-				// 中部舞台：专辑封面 ↔ 同步歌词（预挂载双层 + GPU graphicsLayer 景深交叠，零重排闪烁）
+				// 主舞台：Layer 0（封面 + 下部控制区）↔ Layer 1（全高沉浸歌词），预挂载双层 + GPU graphicsLayer 交叠过渡，零重排闪烁
 				val stageProgressState = animateFloatAsState(
 					targetValue = if (showLyricsMode) 1f else 0f,
 					animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
@@ -1525,58 +1525,379 @@ private fun NowPlayingFullScreenSheet(
 				)
 				val stageShiftPx = with(LocalDensity.current) { 18.dp.toPx() }
 				val artworkScaleState = rememberUpdatedState(artworkScale)
+				val rawId = track.rawId
+				val showIngest = track.sourceType == IosTrackSource.MELOKEEP &&
+					rawId.isNotBlank() &&
+					!rawId.startsWith("file:") &&
+					!rawId.startsWith("asset:") &&
+					meloAuthenticated
+				val isEnqueued = rawId in enqueuedIds || rawId in activeDownloadIds
+
 				Box(
 					modifier = Modifier
 						.weight(1f)
-						.fillMaxWidth()
-						.padding(vertical = 8.dp),
-					contentAlignment = Alignment.Center,
+						.fillMaxWidth(),
 				) {
+					// Layer 0：封面与下部完整控播层（歌词态整体淡出并屏蔽语义与触控，释放全高歌词视野）
 					Box(
 						modifier = Modifier
 							.fillMaxSize()
 							.zIndex(if (showLyricsMode) 0f else 1f)
 							.then(
 								if (showLyricsMode) {
-									Modifier.clearAndSetSemantics { hideFromAccessibility() }
+									Modifier
+										.clearAndSetSemantics { hideFromAccessibility() }
+										.pointerInput(Unit) {
+											awaitPointerEventScope {
+												while (true) {
+													val event = awaitPointerEvent(PointerEventPass.Initial)
+													event.changes.forEach { it.consume() }
+												}
+											}
+										}
 								} else {
 									Modifier
 								},
-							),
-						contentAlignment = Alignment.Center,
-					) {
-						Box(
-							modifier = Modifier
-								.fillMaxWidth()
-								.aspectRatio(1f)
-								.padding(12.dp)
-								.graphicsLayer {
-									val p = stageProgressState.value
-									val scale = artworkScaleState.value * (1f - 0.06f * p)
-									scaleX = scale
-									scaleY = scale
-									translationY = -stageShiftPx * p
-									alpha = (1f - p * 1.18f).coerceIn(0f, 1f)
-								}
-								.shadow(16.dp, RoundedCornerShape(22.dp))
-								.clip(RoundedCornerShape(22.dp))
-								.clickable(enabled = !showLyricsMode) { showLyricsMode = true },
-						) {
-							CoverArtBox(
-								coverUrl = coverUrl,
-								modifier = Modifier.fillMaxSize(),
-								cornerRadius = 22.dp,
 							)
+							.graphicsLayer {
+								val p = stageProgressState.value
+								val scale = 1f - 0.045f * p
+								scaleX = scale
+								scaleY = scale
+								translationY = -stageShiftPx * p
+								alpha = (1f - p * 1.18f).coerceIn(0f, 1f)
+							},
+					) {
+						Column(modifier = Modifier.fillMaxSize()) {
+							Box(
+								modifier = Modifier
+									.weight(1f)
+									.fillMaxWidth()
+									.padding(vertical = 8.dp),
+								contentAlignment = Alignment.Center,
+							) {
+								Box(
+									modifier = Modifier
+										.fillMaxWidth()
+										.aspectRatio(1f)
+										.padding(12.dp)
+										.graphicsLayer {
+											val scale = artworkScaleState.value
+											scaleX = scale
+											scaleY = scale
+										}
+										.shadow(16.dp, RoundedCornerShape(22.dp))
+										.clip(RoundedCornerShape(22.dp))
+										.clickable(enabled = !showLyricsMode) { showLyricsMode = true },
+								) {
+									CoverArtBox(
+										coverUrl = coverUrl,
+										modifier = Modifier.fillMaxSize(),
+										cornerRadius = 22.dp,
+									)
+								}
+							}
+
+							// 下部控制区
+							Column(
+								modifier = Modifier.fillMaxWidth(),
+								verticalArrangement = Arrangement.spacedBy(8.dp),
+							) {
+								// 曲名 + 歌手专辑 + 收藏/离线/入库操作
+								Row(
+									modifier = Modifier.fillMaxWidth(),
+									verticalAlignment = Alignment.CenterVertically,
+									horizontalArrangement = Arrangement.spacedBy(8.dp),
+								) {
+									Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+										Text(
+											text = track.title,
+											style = MaterialTheme.typography.titleLarge,
+											fontWeight = FontWeight.Bold,
+											color = MaterialTheme.colorScheme.onBackground,
+											maxLines = 1,
+											overflow = TextOverflow.Ellipsis,
+										)
+										Text(
+											text = listOfNotNull(
+												track.artist.takeIf { it.isNotBlank() },
+												track.album.takeIf { it.isNotBlank() },
+											).joinToString(" · "),
+											style = MaterialTheme.typography.bodyMedium,
+											color = MaterialTheme.colorScheme.onSurfaceVariant,
+											maxLines = 1,
+											overflow = TextOverflow.Ellipsis,
+										)
+									}
+									Row(
+										verticalAlignment = Alignment.CenterVertically,
+										horizontalArrangement = Arrangement.spacedBy(4.dp),
+									) {
+										if (showIngest) {
+											val bg = if (isEnqueued) {
+												MaterialTheme.colorScheme.meloPositive.copy(alpha = 0.14f)
+											} else {
+												MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+											}
+											val fg = if (isEnqueued) {
+												MaterialTheme.colorScheme.meloPositive
+											} else {
+												MaterialTheme.colorScheme.primary
+											}
+											Surface(
+												modifier = Modifier
+													.height(28.dp)
+													.clip(CircleShape)
+													.clickable(enabled = !isEnqueued) { onEnqueueIngest(track) },
+												shape = CircleShape,
+												color = bg,
+												border = BorderStroke(IosHairlineWidth, fg.copy(alpha = 0.30f)),
+											) {
+												Row(
+													modifier = Modifier.fillMaxHeight().padding(horizontal = 10.dp),
+													verticalAlignment = Alignment.CenterVertically,
+													horizontalArrangement = Arrangement.spacedBy(4.dp),
+												) {
+													Icon(
+														imageVector = if (isEnqueued) Icons.Rounded.Check else Icons.Rounded.CloudDownload,
+														contentDescription = null,
+														tint = fg,
+														modifier = Modifier.size(13.dp),
+													)
+													Text(
+														text = if (isEnqueued) "已入库" else "入库",
+														style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+														color = fg,
+														maxLines = 1,
+													)
+												}
+											}
+										}
+										val downloadProgress = playerState.downloadingProgress[track.id]
+										when {
+											downloadProgress != null -> {
+												IconButton(
+													onClick = {
+														audioPlayer.cancelDownload(track.id)
+														onShowNotice("已取消离线缓存：${track.title}")
+													},
+												) {
+													CircularProgressIndicator(
+														progress = { downloadProgress.coerceIn(0.05f, 1f) },
+														modifier = Modifier.size(18.dp),
+														strokeWidth = 2.dp,
+													)
+												}
+											}
+
+											isOffline -> {
+												IconButton(onClick = { confirmDeleteOfflineTrack = track }) {
+													Icon(
+														imageVector = Icons.Rounded.OfflinePin,
+														contentDescription = "已离线，点击删除缓存",
+														tint = MaterialTheme.colorScheme.primary,
+													)
+												}
+											}
+
+											track.sourceType == IosTrackSource.DEVICE -> Unit
+
+											else -> {
+												IconButton(
+													onClick = {
+														audioPlayer.downloadTrackOffline(track)
+														onShowNotice(iosLibOfflineQueueNotice(1))
+													},
+												) {
+													Icon(
+														imageVector = Icons.Rounded.CloudDownload,
+														contentDescription = "离线到手机",
+														tint = MaterialTheme.colorScheme.onSurfaceVariant,
+													)
+												}
+											}
+										}
+										if (track.sourceType == IosTrackSource.NAVIDROME) {
+											IconButton(onClick = { scope.launch { subsonicManager.toggleStar(track) } }) {
+												Icon(
+													imageVector = if (isStarred) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+													contentDescription = "收藏",
+													tint = if (isStarred) Color(0xFFFF5C75) else MaterialTheme.colorScheme.onSurfaceVariant,
+												)
+											}
+										}
+									}
+								}
+
+								// 高频进度滑块隔离块（独立订阅 progressFlow，非激活层停止订阅）
+								NowPlayingProgressControls(
+									progressFlow = audioPlayer.progressFlow,
+									formatBadge = track.displayFormatBadge,
+									isBuffering = playerState.isLoading,
+									active = !showLyricsMode,
+									onSeekTo = { audioPlayer.seekTo(it) },
+								)
+
+								// 主控播按键区
+								Row(
+									modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+									horizontalArrangement = Arrangement.SpaceEvenly,
+									verticalAlignment = Alignment.CenterVertically,
+								) {
+									val shuffleInteraction = remember { MutableInteractionSource() }
+									IconButton(
+										onClick = { audioPlayer.toggleShuffle() },
+										interactionSource = shuffleInteraction,
+										modifier = Modifier.iosLiquidPress(shuffleInteraction, pressedScale = 1.06f),
+									) {
+										Icon(
+											Icons.Rounded.Shuffle,
+											contentDescription = "随机播放",
+											tint = if (playerState.shuffleEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+										)
+									}
+									val prevInteraction = remember { MutableInteractionSource() }
+									IconButton(
+										onClick = { audioPlayer.previous() },
+										interactionSource = prevInteraction,
+										modifier = Modifier.size(48.dp).iosLiquidPress(prevInteraction, pressedScale = 1.06f),
+									) {
+										Icon(Icons.Rounded.SkipPrevious, contentDescription = "上一首", tint = MaterialTheme.colorScheme.onBackground, modifier = Modifier.size(34.dp))
+									}
+									val playInteraction = remember { MutableInteractionSource() }
+									FilledIconButton(
+										onClick = { audioPlayer.togglePlayPause() },
+										interactionSource = playInteraction,
+										modifier = Modifier
+											.size(66.dp)
+											.iosLiquidPress(playInteraction, pressedScale = 1.055f)
+											.then(
+												if (isLiquid) {
+													Modifier.border(0.9.dp, iosLiquidBorderBrush(isDark), CircleShape)
+												} else {
+													Modifier
+												},
+											),
+										shape = CircleShape,
+										colors = IconButtonDefaults.filledIconButtonColors(
+											containerColor = MaterialTheme.colorScheme.primary,
+											contentColor = MaterialTheme.colorScheme.onPrimary,
+										),
+									) {
+										if (playerState.isLoading) {
+											CircularProgressIndicator(modifier = Modifier.size(26.dp), strokeWidth = 3.dp, color = MaterialTheme.colorScheme.onPrimary)
+										} else {
+											Icon(
+												imageVector = if (playerState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+												contentDescription = if (playerState.isPlaying) "暂停" else "播放",
+												modifier = Modifier.size(34.dp),
+											)
+										}
+									}
+									val nextInteraction = remember { MutableInteractionSource() }
+									IconButton(
+										onClick = { audioPlayer.next() },
+										interactionSource = nextInteraction,
+										modifier = Modifier.size(48.dp).iosLiquidPress(nextInteraction, pressedScale = 1.06f),
+									) {
+										Icon(Icons.Rounded.SkipNext, contentDescription = "下一首", tint = MaterialTheme.colorScheme.onBackground, modifier = Modifier.size(34.dp))
+									}
+									val repeatInteraction = remember { MutableInteractionSource() }
+									IconButton(
+										onClick = { audioPlayer.cycleRepeatMode() },
+										interactionSource = repeatInteraction,
+										modifier = Modifier.iosLiquidPress(repeatInteraction, pressedScale = 1.06f),
+									) {
+										val repeatIcon = if (playerState.repeatMode == IosRepeatMode.ONE) {
+											Icons.Rounded.RepeatOne
+										} else {
+											Icons.Rounded.Repeat
+										}
+										val repeatTint = if (playerState.repeatMode != IosRepeatMode.OFF) {
+											MaterialTheme.colorScheme.primary
+										} else {
+											MaterialTheme.colorScheme.onSurfaceVariant
+										}
+										Icon(repeatIcon, contentDescription = "循环模式", tint = repeatTint)
+									}
+								}
+
+								// 底部辅助按钮行（固定 38.dp 胶囊，内部绘制 sheen，零外部 48dp 光环）
+								Row(
+									modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
+									horizontalArrangement = Arrangement.SpaceEvenly,
+									verticalAlignment = Alignment.CenterVertically,
+								) {
+									IosNowPlayingAuxPill(
+										onClick = { showSpeedSheet = true },
+										isLiquid = isLiquid,
+										isDark = isDark,
+									) {
+										val speedActive = abs(playerState.playbackSpeed - 1.0f) > 0.005f
+										val speedTint = if (speedActive) {
+											MaterialTheme.colorScheme.primary
+										} else {
+											MaterialTheme.colorScheme.onSurfaceVariant
+										}
+										Icon(Icons.Rounded.Speed, contentDescription = null, tint = speedTint, modifier = Modifier.size(18.dp))
+										Spacer(Modifier.width(4.dp))
+										Text("${playerState.playbackSpeed}x", color = speedTint, style = MaterialTheme.typography.labelLarge.tabularNums())
+									}
+									IosNowPlayingAuxPill(
+										onClick = { showSleepSheet = true },
+										isLiquid = isLiquid,
+										isDark = isDark,
+									) {
+										val timerActive = playerState.sleepTimer.active
+										val timerLabel = when {
+											!timerActive -> "定时"
+											playerState.sleepTimer.stopAfterCurrent -> "播完本首"
+											else -> "${(playerState.sleepTimer.remainingSeconds / 60L).coerceAtLeast(1L)}m"
+										}
+										Icon(
+											Icons.Rounded.Bedtime,
+											contentDescription = null,
+											tint = if (timerActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+											modifier = Modifier.size(18.dp),
+										)
+										Spacer(Modifier.width(4.dp))
+										Text(
+											text = timerLabel,
+											color = if (timerActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+											style = MaterialTheme.typography.labelLarge.tabularNums(),
+										)
+									}
+									IosNowPlayingAuxPill(
+										onClick = { showQueueSheet = true },
+										isLiquid = isLiquid,
+										isDark = isDark,
+									) {
+										Icon(Icons.Rounded.QueueMusic, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+										Spacer(Modifier.width(4.dp))
+										Text("队列 (${playerState.queue.size})", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelLarge.tabularNums())
+									}
+								}
+							}
 						}
 					}
 
+					// Layer 1：全高沉浸歌词层（占满顶栏到底部安全区全部可视高度）
 					Box(
 						modifier = Modifier
 							.fillMaxSize()
 							.zIndex(if (showLyricsMode) 1f else 0f)
 							.then(
 								if (!showLyricsMode) {
-									Modifier.clearAndSetSemantics { hideFromAccessibility() }
+									Modifier
+										.clearAndSetSemantics { hideFromAccessibility() }
+										.pointerInput(Unit) {
+											awaitPointerEventScope {
+												while (true) {
+													val event = awaitPointerEvent(PointerEventPass.Initial)
+													event.changes.forEach { it.consume() }
+												}
+											}
+										}
 								} else {
 									Modifier
 								},
@@ -1600,294 +1921,6 @@ private fun NowPlayingFullScreenSheet(
 							interactive = showLyricsMode,
 							onSeekTo = { audioPlayer.seekTo(it) },
 						)
-					}
-				}
-
-				// 下部控制区
-				Column(
-					modifier = Modifier.fillMaxWidth(),
-					verticalArrangement = Arrangement.spacedBy(8.dp),
-				) {
-					val rawId = track.rawId
-					val showIngest = track.sourceType == IosTrackSource.MELOKEEP &&
-						rawId.isNotBlank() &&
-						!rawId.startsWith("file:") &&
-						!rawId.startsWith("asset:") &&
-						meloAuthenticated
-					val isEnqueued = rawId in enqueuedIds || rawId in activeDownloadIds
-
-					// 曲名 + 歌手专辑 + 收藏/离线/入库操作
-					Row(
-						modifier = Modifier.fillMaxWidth(),
-						verticalAlignment = Alignment.CenterVertically,
-						horizontalArrangement = Arrangement.spacedBy(8.dp),
-					) {
-						Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-							Text(
-								text = track.title,
-								style = MaterialTheme.typography.titleLarge,
-								fontWeight = FontWeight.Bold,
-								color = MaterialTheme.colorScheme.onBackground,
-								maxLines = 1,
-								overflow = TextOverflow.Ellipsis,
-							)
-							Text(
-								text = listOfNotNull(
-									track.artist.takeIf { it.isNotBlank() },
-									track.album.takeIf { it.isNotBlank() },
-								).joinToString(" · "),
-								style = MaterialTheme.typography.bodyMedium,
-								color = MaterialTheme.colorScheme.onSurfaceVariant,
-								maxLines = 1,
-								overflow = TextOverflow.Ellipsis,
-							)
-						}
-						Row(
-							verticalAlignment = Alignment.CenterVertically,
-							horizontalArrangement = Arrangement.spacedBy(4.dp),
-						) {
-							if (showIngest) {
-								val bg = if (isEnqueued) {
-									MaterialTheme.colorScheme.meloPositive.copy(alpha = 0.14f)
-								} else {
-									MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
-								}
-								val fg = if (isEnqueued) {
-									MaterialTheme.colorScheme.meloPositive
-								} else {
-									MaterialTheme.colorScheme.primary
-								}
-								Surface(
-									modifier = Modifier
-										.height(28.dp)
-										.clip(CircleShape)
-										.clickable(enabled = !isEnqueued) { onEnqueueIngest(track) },
-									shape = CircleShape,
-									color = bg,
-									border = BorderStroke(IosHairlineWidth, fg.copy(alpha = 0.30f)),
-								) {
-									Row(
-										modifier = Modifier.fillMaxHeight().padding(horizontal = 10.dp),
-										verticalAlignment = Alignment.CenterVertically,
-										horizontalArrangement = Arrangement.spacedBy(4.dp),
-									) {
-										Icon(
-											imageVector = if (isEnqueued) Icons.Rounded.Check else Icons.Rounded.CloudDownload,
-											contentDescription = null,
-											tint = fg,
-											modifier = Modifier.size(13.dp),
-										)
-										Text(
-											text = if (isEnqueued) "已入库" else "入库",
-											style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-											color = fg,
-											maxLines = 1,
-										)
-									}
-								}
-							}
-							val downloadProgress = playerState.downloadingProgress[track.id]
-							when {
-								downloadProgress != null -> {
-									IconButton(
-										onClick = {
-											audioPlayer.cancelDownload(track.id)
-											onShowNotice("已取消离线缓存：${track.title}")
-										},
-									) {
-										CircularProgressIndicator(
-											progress = { downloadProgress.coerceIn(0.05f, 1f) },
-											modifier = Modifier.size(18.dp),
-											strokeWidth = 2.dp,
-										)
-									}
-								}
-
-								isOffline -> {
-									IconButton(onClick = { confirmDeleteOfflineTrack = track }) {
-										Icon(
-											imageVector = Icons.Rounded.OfflinePin,
-											contentDescription = "已离线，点击删除缓存",
-											tint = MaterialTheme.colorScheme.primary,
-										)
-									}
-								}
-
-								track.sourceType == IosTrackSource.DEVICE -> Unit
-
-								else -> {
-									IconButton(
-										onClick = {
-											audioPlayer.downloadTrackOffline(track)
-											onShowNotice(iosLibOfflineQueueNotice(1))
-										},
-									) {
-										Icon(
-											imageVector = Icons.Rounded.CloudDownload,
-											contentDescription = "离线到手机",
-											tint = MaterialTheme.colorScheme.onSurfaceVariant,
-										)
-									}
-								}
-							}
-							if (track.sourceType == IosTrackSource.NAVIDROME) {
-								IconButton(onClick = { scope.launch { subsonicManager.toggleStar(track) } }) {
-									Icon(
-										imageVector = if (isStarred) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-										contentDescription = "收藏",
-										tint = if (isStarred) Color(0xFFFF5C75) else MaterialTheme.colorScheme.onSurfaceVariant,
-									)
-								}
-							}
-						}
-					}
-
-					// 高频进度滑块隔离块（独立订阅 progressFlow）
-					NowPlayingProgressControls(
-						progressFlow = audioPlayer.progressFlow,
-						formatBadge = track.displayFormatBadge,
-						isBuffering = playerState.isLoading,
-						onSeekTo = { audioPlayer.seekTo(it) },
-					)
-
-					// 主控播按键区
-					Row(
-						modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
-						horizontalArrangement = Arrangement.SpaceEvenly,
-						verticalAlignment = Alignment.CenterVertically,
-					) {
-						val shuffleInteraction = remember { MutableInteractionSource() }
-						IconButton(
-							onClick = { audioPlayer.toggleShuffle() },
-							interactionSource = shuffleInteraction,
-							modifier = Modifier.iosLiquidPress(shuffleInteraction, pressedScale = 1.06f),
-						) {
-							Icon(
-								Icons.Rounded.Shuffle,
-								contentDescription = "随机播放",
-								tint = if (playerState.shuffleEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-							)
-						}
-						val prevInteraction = remember { MutableInteractionSource() }
-						IconButton(
-							onClick = { audioPlayer.previous() },
-							interactionSource = prevInteraction,
-							modifier = Modifier.size(48.dp).iosLiquidPress(prevInteraction, pressedScale = 1.06f),
-						) {
-							Icon(Icons.Rounded.SkipPrevious, contentDescription = "上一首", tint = MaterialTheme.colorScheme.onBackground, modifier = Modifier.size(34.dp))
-						}
-						val playInteraction = remember { MutableInteractionSource() }
-						FilledIconButton(
-							onClick = { audioPlayer.togglePlayPause() },
-							interactionSource = playInteraction,
-							modifier = Modifier
-								.size(66.dp)
-								.iosLiquidPress(playInteraction, pressedScale = 1.055f)
-								.then(
-									if (isLiquid) {
-										Modifier.border(0.9.dp, iosLiquidBorderBrush(isDark), CircleShape)
-									} else {
-										Modifier
-									},
-								),
-							shape = CircleShape,
-							colors = IconButtonDefaults.filledIconButtonColors(
-								containerColor = MaterialTheme.colorScheme.primary,
-								contentColor = MaterialTheme.colorScheme.onPrimary,
-							),
-						) {
-							if (playerState.isLoading) {
-								CircularProgressIndicator(modifier = Modifier.size(26.dp), strokeWidth = 3.dp, color = MaterialTheme.colorScheme.onPrimary)
-							} else {
-								Icon(
-									imageVector = if (playerState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-									contentDescription = if (playerState.isPlaying) "暂停" else "播放",
-									modifier = Modifier.size(34.dp),
-								)
-							}
-						}
-						val nextInteraction = remember { MutableInteractionSource() }
-						IconButton(
-							onClick = { audioPlayer.next() },
-							interactionSource = nextInteraction,
-							modifier = Modifier.size(48.dp).iosLiquidPress(nextInteraction, pressedScale = 1.06f),
-						) {
-							Icon(Icons.Rounded.SkipNext, contentDescription = "下一首", tint = MaterialTheme.colorScheme.onBackground, modifier = Modifier.size(34.dp))
-						}
-						val repeatInteraction = remember { MutableInteractionSource() }
-						IconButton(
-							onClick = { audioPlayer.cycleRepeatMode() },
-							interactionSource = repeatInteraction,
-							modifier = Modifier.iosLiquidPress(repeatInteraction, pressedScale = 1.06f),
-						) {
-							val repeatIcon = if (playerState.repeatMode == IosRepeatMode.ONE) {
-								Icons.Rounded.RepeatOne
-							} else {
-								Icons.Rounded.Repeat
-							}
-							val repeatTint = if (playerState.repeatMode != IosRepeatMode.OFF) {
-								MaterialTheme.colorScheme.primary
-							} else {
-								MaterialTheme.colorScheme.onSurfaceVariant
-							}
-							Icon(repeatIcon, contentDescription = "循环模式", tint = repeatTint)
-						}
-					}
-
-					// 底部辅助按钮行（固定 38.dp 胶囊，内部绘制 sheen，零外部 48dp 光环）
-					Row(
-						modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
-						horizontalArrangement = Arrangement.SpaceEvenly,
-						verticalAlignment = Alignment.CenterVertically,
-					) {
-						IosNowPlayingAuxPill(
-							onClick = { showSpeedSheet = true },
-							isLiquid = isLiquid,
-							isDark = isDark,
-						) {
-							val speedActive = abs(playerState.playbackSpeed - 1.0f) > 0.005f
-							val speedTint = if (speedActive) {
-								MaterialTheme.colorScheme.primary
-							} else {
-								MaterialTheme.colorScheme.onSurfaceVariant
-							}
-							Icon(Icons.Rounded.Speed, contentDescription = null, tint = speedTint, modifier = Modifier.size(18.dp))
-							Spacer(Modifier.width(4.dp))
-							Text("${playerState.playbackSpeed}x", color = speedTint, style = MaterialTheme.typography.labelLarge.tabularNums())
-						}
-						IosNowPlayingAuxPill(
-							onClick = { showSleepSheet = true },
-							isLiquid = isLiquid,
-							isDark = isDark,
-						) {
-							val timerActive = playerState.sleepTimer.active
-							val timerLabel = when {
-								!timerActive -> "定时"
-								playerState.sleepTimer.stopAfterCurrent -> "播完本首"
-								else -> "${(playerState.sleepTimer.remainingSeconds / 60L).coerceAtLeast(1L)}m"
-							}
-							Icon(
-								Icons.Rounded.Bedtime,
-								contentDescription = null,
-								tint = if (timerActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-								modifier = Modifier.size(18.dp),
-							)
-							Spacer(Modifier.width(4.dp))
-							Text(
-								text = timerLabel,
-								color = if (timerActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-								style = MaterialTheme.typography.labelLarge.tabularNums(),
-							)
-						}
-						IosNowPlayingAuxPill(
-							onClick = { showQueueSheet = true },
-							isLiquid = isLiquid,
-							isDark = isDark,
-						) {
-							Icon(Icons.Rounded.QueueMusic, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
-							Spacer(Modifier.width(4.dp))
-							Text("队列 (${playerState.queue.size})", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelLarge.tabularNums())
-						}
 					}
 				}
 			}
@@ -2044,9 +2077,10 @@ private fun NowPlayingProgressControls(
 	progressFlow: StateFlow<IosPlaybackProgress>,
 	formatBadge: String,
 	isBuffering: Boolean = false,
+	active: Boolean = true,
 	onSeekTo: (Long) -> Unit,
 ) {
-	val progress by progressFlow.collectAsState()
+	val progress = if (active) progressFlow.collectAsState().value else progressFlow.value
 	var isDraggingSlider by remember { mutableStateOf(false) }
 	var dragFraction by remember { mutableFloatStateOf(0f) }
 
@@ -2229,7 +2263,7 @@ private fun NowPlayingLyricsPanel(
 	interactive: Boolean = true,
 	onSeekTo: (Long) -> Unit,
 ) {
-	val progress by progressFlow.collectAsState()
+	val progress = if (interactive) progressFlow.collectAsState().value else progressFlow.value
 	val listState = rememberLazyListState()
 	val density = LocalDensity.current
 	var isScrollCooldown by remember { mutableStateOf(false) }
@@ -2300,7 +2334,7 @@ private fun NowPlayingLyricsPanel(
 				state = listState,
 				userScrollEnabled = interactive,
 				modifier = Modifier.fillMaxSize(),
-				contentPadding = PaddingValues(top = 24.dp, bottom = 72.dp, start = 8.dp, end = 8.dp),
+				contentPadding = PaddingValues(top = 24.dp, bottom = 48.dp, start = 8.dp, end = 8.dp),
 				verticalArrangement = Arrangement.spacedBy(clampedLineSpacingDp.dp),
 			) {
 				itemsIndexed(lyrics.lines, key = { idx, line -> "${idx}_${line.timeMs ?: -1L}" }) { idx, line ->

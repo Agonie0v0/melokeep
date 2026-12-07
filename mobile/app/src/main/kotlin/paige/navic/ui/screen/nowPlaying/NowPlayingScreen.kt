@@ -40,7 +40,6 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -112,8 +111,6 @@ import paige.navic.ui.component.layout.TopBarButton
 import paige.navic.ui.component.toolbar.SheetActionButton
 import paige.navic.ui.core.UiState
 import paige.navic.ui.icons.Icons
-import paige.navic.ui.icons.filled.SkipNext
-import paige.navic.ui.icons.filled.SkipPrevious
 import paige.navic.ui.icons.outlined.Check
 import paige.navic.ui.icons.outlined.Download
 import paige.navic.ui.icons.outlined.KeyboardArrowDown
@@ -146,7 +143,6 @@ import paige.navic.ui.theme.meloScreenCanvasColor
 import paige.navic.ui.theme.meloSubtleBorder
 import paige.navic.ui.theme.positive
 import paige.navic.ui.theme.tabularNums
-import paige.navic.ui.util.playPauseIconPainter
 import kotlin.math.abs
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
@@ -365,12 +361,8 @@ fun NowPlayingScreen() {
 						player = player,
 						song = song,
 						isActive = showLyrics,
-						isPaused = playerSlice.isPaused,
 						lyricsOffsetMs = lyricsOffsetMs,
-						contentPadding = contentPadding,
-						onTogglePlay = player::togglePlay,
-						onPrevious = player::previous,
-						onNext = player::next
+						contentPadding = contentPadding
 					)
 				}
 			}
@@ -1056,148 +1048,61 @@ private fun NowPlayingInlineLyricsStage(
 	player: MediaPlayer,
 	song: DomainSong?,
 	isActive: Boolean,
-	isPaused: Boolean,
 	lyricsOffsetMs: Int,
-	contentPadding: PaddingValues,
-	onTogglePlay: () -> Unit,
-	onPrevious: () -> Unit,
-	onNext: () -> Unit
+	contentPadding: PaddingValues
 ) {
 	val lyricsState by viewModel.lyricsState.collectAsStateWithLifecycle()
 
-	Column(
-		modifier = Modifier
-			.fillMaxSize()
-			.padding(top = contentPadding.calculateTopPadding() + 8.dp)
+	Box(
+		modifier = Modifier.fillMaxSize(),
+		contentAlignment = Alignment.Center
 	) {
-		Box(
-			modifier = Modifier
-				.weight(1f)
-				.fillMaxWidth(),
-			contentAlignment = Alignment.Center
-		) {
-			if (song == null) {
-				LyricsScreenPlaceholder(onRefresh = { viewModel.refreshResults() })
-			} else {
-				val duration = song.duration
-
-				AnimatedContent(
-					targetState = lyricsState,
-					modifier = Modifier.fillMaxSize(),
-					label = "NowPlayingInlineLyricsContent"
-				) { state ->
-					when (state) {
-						is UiState.Loading -> LyricsScreenLoadingView()
-						is UiState.Error -> Box(
-							modifier = Modifier.fillMaxSize(),
-							contentAlignment = Alignment.Center
-						) {
-							ErrorBox(
-								error = state,
-								onRetry = { viewModel.refreshResults() }
-							)
-						}
-						is UiState.Success -> {
-							InlineLyricsProgressHost(
-								player = player,
-								isActive = isActive,
-								data = state.data,
-								duration = duration,
-								lyricsOffsetMs = lyricsOffsetMs,
-								onRefresh = { viewModel.refreshResults() }
-							)
-						}
-					}
-				}
-			}
-		}
-
-		// 歌词舞台底部精简控播栏
-		val isLiquidGlass = LocalMeloLiquidGlass.current
-		val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
-		val lyricsControlShape = RoundedCornerShape(24.dp)
-		val playInteractionSource = remember { MutableInteractionSource() }
-		Surface(
-			modifier = Modifier
-				.fillMaxWidth()
-				.padding(horizontal = 20.dp)
-				.padding(bottom = contentPadding.calculateBottomPadding() + 18.dp),
-			shape = lyricsControlShape,
-			color = MaterialTheme.colorScheme.meloGlassSurface,
-			border = if (isLiquidGlass) {
-				meloLiquidChromeBorder(isDarkTheme)
-			} else {
-				BorderStroke(1.dp, MaterialTheme.colorScheme.meloSubtleBorder)
-			}
-		) {
-			Row(
+		if (song == null) {
+			Box(
 				modifier = Modifier
-					.fillMaxWidth()
-					.clip(lyricsControlShape)
-					.then(
-						if (isLiquidGlass) {
-							Modifier.background(meloLiquidSheenBrush(isDarkTheme))
-						} else {
-							Modifier
-						}
-					)
-					.padding(horizontal = 14.dp, vertical = 10.dp),
-				verticalAlignment = Alignment.CenterVertically,
-				horizontalArrangement = Arrangement.SpaceBetween
+					.fillMaxSize()
+					.padding(contentPadding),
+				contentAlignment = Alignment.Center
 			) {
-				Column(
-					modifier = Modifier.weight(1f),
-					verticalArrangement = Arrangement.spacedBy(2.dp)
-				) {
-					Text(
-						text = song?.title ?: "暂未播放",
-						style = MaterialTheme.typography.titleSmall,
-						fontWeight = FontWeight.SemiBold,
-						maxLines = 1,
-						overflow = TextOverflow.Ellipsis
-					)
-					Text(
-						text = song?.artistName ?: "--",
-						style = MaterialTheme.typography.bodySmall,
-						color = MaterialTheme.colorScheme.onSurfaceVariant,
-						maxLines = 1,
-						overflow = TextOverflow.Ellipsis
-					)
-				}
+				LyricsScreenPlaceholder(onRefresh = { viewModel.refreshResults() })
+			}
+		} else {
+			val duration = song.duration
 
-				Row(
-					verticalAlignment = Alignment.CenterVertically,
-					horizontalArrangement = Arrangement.spacedBy(6.dp)
-				) {
-					IconButton(onClick = onPrevious, enabled = song != null) {
-						Icon(
-							imageVector = Icons.Filled.SkipPrevious,
-							contentDescription = stringResource(R.string.action_previous_song)
+			AnimatedContent(
+				targetState = lyricsState,
+				modifier = Modifier.fillMaxSize(),
+				label = "NowPlayingInlineLyricsContent"
+			) { state ->
+				when (state) {
+					is UiState.Loading -> Box(
+						modifier = Modifier
+							.fillMaxSize()
+							.padding(contentPadding),
+						contentAlignment = Alignment.Center
+					) {
+						LyricsScreenLoadingView()
+					}
+					is UiState.Error -> Box(
+						modifier = Modifier
+							.fillMaxSize()
+							.padding(contentPadding),
+						contentAlignment = Alignment.Center
+					) {
+						ErrorBox(
+							error = state,
+							onRetry = { viewModel.refreshResults() }
 						)
 					}
-					Surface(
-						onClick = onTogglePlay,
-						enabled = song != null,
-						interactionSource = playInteractionSource,
-						shape = CircleShape,
-						color = MaterialTheme.colorScheme.primary,
-						contentColor = MaterialTheme.colorScheme.onPrimary,
-						modifier = Modifier
-							.size(40.dp)
-							.meloLiquidPress(playInteractionSource, pressedScale = 1.06f)
-					) {
-						Box(contentAlignment = Alignment.Center) {
-							Icon(
-								painter = playPauseIconPainter(isPaused),
-								contentDescription = null,
-								modifier = Modifier.size(22.dp)
-							)
-						}
-					}
-					IconButton(onClick = onNext, enabled = song != null) {
-						Icon(
-							imageVector = Icons.Filled.SkipNext,
-							contentDescription = stringResource(R.string.action_next_song)
+					is UiState.Success -> {
+						InlineLyricsProgressHost(
+							player = player,
+							isActive = isActive,
+							data = state.data,
+							duration = duration,
+							lyricsOffsetMs = lyricsOffsetMs,
+							contentPadding = contentPadding,
+							onRefresh = { viewModel.refreshResults() }
 						)
 					}
 				}
@@ -1213,6 +1118,7 @@ private fun InlineLyricsProgressHost(
 	data: LyricsResult?,
 	duration: Duration,
 	lyricsOffsetMs: Int,
+	contentPadding: PaddingValues,
 	onRefresh: () -> Unit
 ) {
 	val progress = if (isActive) {
@@ -1233,6 +1139,9 @@ private fun InlineLyricsProgressHost(
 		onRestartAtIndex = {},
 		duration = duration,
 		currentDuration = currentDuration,
-		contentPadding = PaddingValues(top = 12.dp, bottom = 20.dp)
+		contentPadding = PaddingValues(
+			top = contentPadding.calculateTopPadding() + 8.dp,
+			bottom = contentPadding.calculateBottomPadding() + 24.dp
+		)
 	)
 }
