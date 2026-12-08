@@ -64,6 +64,7 @@ import {
   filterVisibleContinueListeningItems,
   formatProgressClock,
   isContinueListeningFeatureEnabled,
+  isSameTrackExplicitResume,
   isSyncableWebTrack,
   isTrackEligibleForWebProgress,
   shouldAutoResumeProgress,
@@ -1932,7 +1933,11 @@ export function App() {
       refreshList: options.refreshList ?? !keepalive,
     });
   }
-  function handleOutgoingTrackBeforePlay(isAutoAdvance: boolean) {
+  function handleOutgoingTrackBeforePlay(options: {
+    isAutoAdvance: boolean;
+    nextTrack: Track;
+    resumeItem?: PlaybackProgressItem;
+  }) {
     if (seekReportTimerRef.current !== null) {
       clearTimeout(seekReportTimerRef.current);
       seekReportTimerRef.current = null;
@@ -1950,6 +1955,15 @@ export function App() {
     ) {
       return;
     }
+    const sameTrackResume = isSameTrackExplicitResume({
+      currentTrack: track,
+      currentTrackKey: sync.trackKey,
+      nextTrack: options.nextTrack,
+      resumeItem: options.resumeItem,
+    });
+    if (sameTrackResume) {
+      return;
+    }
     const prefs = getContinueListeningPrefs();
     const posSec = Number.isFinite(element.currentTime)
       ? element.currentTime
@@ -1959,7 +1973,7 @@ export function App() {
         ? element.duration
         : track.duration || 0;
 
-    if (isAutoAdvance) {
+    if (options.isAutoAdvance) {
       if (element.ended || shouldMarkProgressCompleted(posSec, durSec)) {
         if (
           isContinueListeningFeatureEnabled(prefs) &&
@@ -1990,6 +2004,7 @@ export function App() {
       lastReportedMs: sync.lastReportedMs,
       hadPriorUnfinishedRemote: sync.hadPriorUnfinishedRemote,
       reportedUnfinishedThisSession: sync.reportedUnfinishedThisSession,
+      isSameTrackExplicitResume: sameTrackResume,
       prefs,
     });
 
@@ -2259,7 +2274,11 @@ export function App() {
       resumeItem?: PlaybackProgressItem;
     },
   ) {
-    handleOutgoingTrackBeforePlay(Boolean(options?.autoAdvance));
+    handleOutgoingTrackBeforePlay({
+      isAutoAdvance: Boolean(options?.autoAdvance),
+      nextTrack: track,
+      resumeItem: options?.resumeItem,
+    });
     progressSyncRef.current.completedReported = true;
     audio.current?.pause();
     playbackPreloader.abortInFlight();
