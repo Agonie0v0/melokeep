@@ -41,6 +41,15 @@
   }
 }
 
+@keyframes lg-view-fade {
+  from {
+    opacity: 0.55;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
 @keyframes lg-view-spring {
   0% {
     opacity: 0;
