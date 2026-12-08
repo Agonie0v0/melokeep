@@ -548,6 +548,61 @@ export type TrackSwitchProgressAction =
   | { type: "revoke" }
   | { type: "noop" };
 
+export function isSameTrackExplicitResume(params: {
+  currentTrack:
+    | (Pick<Track, "id"> & {
+        source?: string | null;
+        source_id?: string | null;
+      })
+    | null
+    | undefined;
+  currentTrackKey?: string;
+  nextTrack:
+    | (Pick<Track, "id"> & {
+        source?: string | null;
+        source_id?: string | null;
+      })
+    | null
+    | undefined;
+  resumeItem: PlaybackProgressItem | null | undefined;
+}): boolean {
+  const { currentTrack, currentTrackKey, nextTrack, resumeItem } = params;
+  if (
+    !resumeItem ||
+    resumeItem.completed ||
+    !Number.isFinite(resumeItem.position_ms) ||
+    resumeItem.position_ms <= 0
+  ) {
+    return false;
+  }
+  const curKey = (currentTrackKey || "").trim();
+  const resumeKey = (resumeItem.track_key || "").trim();
+  if (curKey && resumeKey && curKey === resumeKey) {
+    return true;
+  }
+  const curId = (currentTrack?.id || "").trim();
+  const nextId = (nextTrack?.id || "").trim();
+  const resumeId = (resumeItem.track_id || "").trim();
+  if (curId && (curId === nextId || curId === resumeId)) {
+    return true;
+  }
+  const curSrc = (currentTrack?.source || "").trim().toLowerCase();
+  const curSrcId = (currentTrack?.source_id || "").trim();
+  if (curSrc && curSrcId) {
+    const nextSrc = (nextTrack?.source || "").trim().toLowerCase();
+    const nextSrcId = (nextTrack?.source_id || "").trim();
+    if (curSrc === nextSrc && curSrcId === nextSrcId) {
+      return true;
+    }
+    const resumeSrc = (resumeItem.source || "").trim().toLowerCase();
+    const resumeSrcId = (resumeItem.source_id || "").trim();
+    if (curSrc === resumeSrc && curSrcId === resumeSrcId) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function decideManualSwitchProgressAction(params: {
   positionSec: number;
   durationSec: number;
@@ -555,6 +610,7 @@ export function decideManualSwitchProgressAction(params: {
   lastReportedMs: number;
   hadPriorUnfinishedRemote: boolean;
   reportedUnfinishedThisSession: boolean;
+  isSameTrackExplicitResume?: boolean;
   prefs: ContinueListeningPrefs;
 }): TrackSwitchProgressAction {
   const {
@@ -564,8 +620,12 @@ export function decideManualSwitchProgressAction(params: {
     lastReportedMs,
     hadPriorUnfinishedRemote,
     reportedUnfinishedThisSession,
+    isSameTrackExplicitResume: sameTrackResume = false,
     prefs,
   } = params;
+  if (sameTrackResume) {
+    return { type: "noop" };
+  }
   const completed =
     ended || shouldMarkProgressCompleted(positionSec, durationSec);
 
