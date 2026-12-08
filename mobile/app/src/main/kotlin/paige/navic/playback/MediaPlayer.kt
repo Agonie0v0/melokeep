@@ -23,6 +23,7 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionCommand
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.MoreExecutors
+import io.github.agonie0v0.melokeep.shared.MeloPlaybackProgressPolicy
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -115,6 +116,29 @@ class MediaPlayer(
 		playNowInternal(listOf(song), 0)
 	}
 
+	fun playNowFromResume(
+		song: DomainSong,
+		startPositionMs: Long,
+		fallbackDurationMs: Long = 0L
+	) {
+		val effectiveDurationMs = song.duration.inWholeMilliseconds
+			.takeIf { it > 0L }
+			?: fallbackDurationMs.coerceAtLeast(0L)
+		val rawPosMs = startPositionMs.coerceAtLeast(0L)
+		val clampedPosMs = if (effectiveDurationMs > 0L) {
+			rawPosMs.coerceIn(0L, (effectiveDurationMs - 1_000L).coerceAtLeast(0L))
+		} else {
+			rawPosMs
+		}
+		playNowInternal(
+			songs = listOf(song),
+			startIndex = 0,
+			startPositionMs = clampedPosMs,
+			explicitContinueResume = true,
+			fallbackDurationMs = effectiveDurationMs
+		)
+	}
+
 	fun playNow(collection: DomainSongCollection, startIndex: Int = 0) {
 		playNowInternal(collection.sortedSongs(), startIndex)
 	}
@@ -128,16 +152,46 @@ class MediaPlayer(
 			compareBy({ it.discNumber }, { it.trackNumber })
 		) else songs
 
-	private fun playNowInternal(songs: List<DomainSong>, startIndex: Int) =
+	private fun playNowInternal(
+		songs: List<DomainSong>,
+		startIndex: Int,
+		startPositionMs: Long = 0L,
+		explicitContinueResume: Boolean = false,
+		fallbackDurationMs: Long = 0L
+	) =
 		this@MediaPlayer.launch {
 			val shuffle = uiState.value.isShuffleEnabled
 			val index = startIndex.coerceIn(0, (songs.size - 1).coerceAtLeast(0))
 			val order =
 				if (shuffle && songs.isNotEmpty()) shuffledOrder(songs.size, index) else emptyList()
-			val items = withContext(Dispatchers.Default) { songs.map { it.toMediaItem() } }
+			val safeStartPosMs = startPositionMs.coerceAtLeast(0L)
+			val items = withContext(Dispatchers.Default) {
+				songs.mapIndexed { idx, song ->
+					if (explicitContinueResume && idx == index) {
+						song.toMediaItem(
+							explicitContinueResume = true,
+							explicitResumePositionMs = safeStartPosMs
+						)
+					} else {
+						song.toMediaItem()
+					}
+				}
+			}
 
-			_progressFlow.value = 0f
+			val targetDurationMs = songs.getOrNull(index)?.duration?.inWholeMilliseconds
+				?.takeIf { it > 0L }
+				?: fallbackDurationMs.coerceAtLeast(0L)
+			val initialProgress = if (safeStartPosMs > 0L && targetDurationMs > 0L) {
+				(safeStartPosMs.toFloat() / targetDurationMs.toFloat()).coerceIn(0f, 1f)
+			} else {
+				0f
+			}
+
+			_progressFlow.value = initialProgress
 			_bufferedProgressFlow.value = 0f
+			if (safeStartPosMs > 0L) {
+				pendingSeekHoldUntilMs = System.nanoTime() / 1_000_000L + 600L
+			}
 			if (songs.isEmpty()) {
 				lastPreloadedSongId = null
 				streamPreloadManager.cancel()
@@ -152,7 +206,7 @@ class MediaPlayer(
 					isPaused = songs.isEmpty(),
 					isActuallyPlaying = if (songs.isEmpty()) false else state.isActuallyPlaying,
 					isLoading = if (songs.isEmpty()) false else state.isLoading,
-					progress = 0f
+					progress = initialProgress
 				)
 			}
 
@@ -160,11 +214,16 @@ class MediaPlayer(
 				if (songs.isEmpty()) {
 					player.clearMediaItems()
 				} else {
-					player.setMediaItems(items, index, 0L)
+					player.setMediaItems(items, index, safeStartPosMs)
 					if (order.isNotEmpty()) pushShuffleOrder(order)
 					player.shuffleModeEnabled = shuffle
 					player.prepare()
 					player.play()
+					if (explicitContinueResume && safeStartPosMs > 0L) {
+						snackBarManager.notifyPlaybackResumed(
+							MeloPlaybackProgressPolicy.formatClock(safeStartPosMs)
+						)
+					}
 				}
 			}
 			checkAndAutoFillQueue()
@@ -1298,7 +1357,10 @@ class MediaPlayer(
 		_uiState.update { it.copy(preservePitch = value) }
 	}
 
-	private fun DomainSong.toMediaItem(): MediaItem {
+	private fun DomainSong.toMediaItem(
+		explicitContinueResume: Boolean = false,
+		explicitResumePositionMs: Long = 0L
+	): MediaItem {
 		val displayArtist = artists.joinToString { it.name }.ifBlank { artistName }
 		val albumArtistName = albumArtists.joinToString { it.name }.ifBlank { artistName }
 
@@ -1325,6 +1387,17 @@ class MediaPlayer(
 					}
 				)
 				setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)
+				if (explicitContinueResume) {
+					setExtras(
+						Bundle().apply {
+							putBoolean(EXTRA_EXPLICIT_CONTINUE_RESUME, true)
+							putLong(
+								EXTRA_EXPLICIT_RESUME_POSITION_MS,
+								explicitResumePositionMs.coerceAtLeast(0L)
+							)
+						}
+					)
+				}
 			}
 
 		val metadata = metadataBuilder.build()
@@ -1344,5 +1417,10 @@ class MediaPlayer(
 		}
 
 		return builder.build()
+	}
+
+	companion object {
+		const val EXTRA_EXPLICIT_CONTINUE_RESUME = "melokeep.explicit_continue_resume"
+		const val EXTRA_EXPLICIT_RESUME_POSITION_MS = "melokeep.explicit_resume_position_ms"
 	}
 }
