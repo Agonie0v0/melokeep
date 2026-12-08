@@ -1092,12 +1092,41 @@ data class MeloPlaybackProgressDeleteResponse(
 	val deleted: Boolean = false,
 	@SerialName("track_key")
 	val trackKey: String = "",
+	@SerialName("deleted_count")
+	val deletedCount: Long = 0L,
 )
 
 @Serializable
-internal data class MeloPlayerPreferencesPatch(
+data class MeloContinueListeningPrefs(
+	val enabled: Boolean = true,
+	val resumeMinDurationSec: Int = MeloPlaybackProgressPolicy.DEFAULT_RESUME_MIN_DURATION_SEC,
+	val lastActiveResumeMinDurationSec: Int = MeloPlaybackProgressPolicy.DEFAULT_RESUME_MIN_DURATION_SEC,
+	val showLibraryEntry: Boolean = true,
+	val autoResumeOnPlay: Boolean = true,
+	val recordOnManualSkip: Boolean = false,
+	val minRecordPositionSec: Int = MeloPlaybackProgressPolicy.DEFAULT_MIN_RECORD_POSITION_SEC,
+) {
+	val isFeatureEnabled: Boolean
+		get() = enabled && resumeMinDurationSec >= 0
+
+	val effectiveResumeMinDurationSec: Int
+		get() = if (isFeatureEnabled) resumeMinDurationSec else -1
+}
+
+@Serializable
+data class MeloPlayerPreferencesPatch(
 	@SerialName("resume_min_duration_sec")
 	val resumeMinDurationSec: Int? = null,
+	@SerialName("continue_listening_enabled")
+	val continueListeningEnabled: Boolean? = null,
+	@SerialName("continue_listening_show_entry")
+	val continueListeningShowEntry: Boolean? = null,
+	@SerialName("continue_listening_auto_resume")
+	val continueListeningAutoResume: Boolean? = null,
+	@SerialName("continue_listening_record_on_skip")
+	val continueListeningRecordOnSkip: Boolean? = null,
+	@SerialName("continue_listening_min_position_sec")
+	val continueListeningMinPositionSec: Int? = null,
 )
 
 @Serializable
@@ -1106,8 +1135,10 @@ internal data class MeloPreferencesDocument(
 )
 
 object MeloPlaybackProgressPolicy {
-	const val DEFAULT_RESUME_MIN_DURATION_SEC: Int = 0
-	val RESUME_DURATION_PRESETS: List<Int> = listOf(0, 180, 300, 600, -1)
+	const val DEFAULT_RESUME_MIN_DURATION_SEC: Int = 600
+	val RESUME_DURATION_PRESETS: List<Int> = listOf(-1, 0, 180, 300, 600, 1800)
+	const val DEFAULT_MIN_RECORD_POSITION_SEC: Int = 30
+	val MIN_RECORD_POSITION_PRESETS: List<Int> = listOf(15, 30, 60)
 	const val MIN_RESUME_POSITION_MS: Long = 5_000L
 	const val MIN_REMAINING_MS: Long = 5_000L
 	const val COMPLETED_RATIO: Double = 0.98
@@ -1126,12 +1157,22 @@ object MeloPlaybackProgressPolicy {
 		return value.coerceIn(0, 3600)
 	}
 
+	fun sanitizeMinRecordPositionSec(
+		value: Int?,
+		fallback: Int = DEFAULT_MIN_RECORD_POSITION_SEC,
+	): Int {
+		val cleanFallback = fallback.coerceIn(5, 300)
+		if (value == null) return cleanFallback
+		return value.coerceIn(5, 300)
+	}
+
 	fun presetLabel(seconds: Int): String = when (sanitizeResumeMinDurationSec(seconds)) {
 		-1 -> "关闭"
 		0 -> "全部音频"
 		180 -> "≥3 分钟"
 		300 -> "≥5 分钟"
 		600 -> "≥10 分钟"
+		1800 -> "≥30 分钟"
 		else -> {
 			val clean = sanitizeResumeMinDurationSec(seconds)
 			if (clean % 60 == 0) "≥${clean / 60} 分钟" else "≥${clean} 秒"
@@ -1144,6 +1185,7 @@ object MeloPlaybackProgressPolicy {
 		180 -> "≥3分"
 		300 -> "≥5分"
 		600 -> "≥10分"
+		1800 -> "≥30分"
 		else -> {
 			val clean = sanitizeResumeMinDurationSec(seconds)
 			if (clean % 60 == 0) "≥${clean / 60}分" else "≥${clean}秒"
@@ -1158,24 +1200,147 @@ object MeloPlaybackProgressPolicy {
 		return true
 	}
 
+	fun isTrackEligibleForProgress(
+		durationMs: Long,
+		prefs: MeloContinueListeningPrefs = MeloContinueListeningPrefs(),
+	): Boolean {
+		if (!prefs.isFeatureEnabled) return false
+		val minDurationSec = sanitizeResumeMinDurationSec(prefs.resumeMinDurationSec)
+		if (minDurationSec < 0) return false
+		if (minDurationSec == 0) return true
+		if (durationMs <= 0L) return false
+		return durationMs >= minDurationSec.toLong() * 1000L
+	}
+
+	fun shouldRecordProgress(
+		positionMs: Long,
+		durationMs: Long,
+		lastReportedMs: Long,
+		prefs: MeloContinueListeningPrefs = MeloContinueListeningPrefs(),
+		force: Boolean = false,
+	): Boolean {
+		if (!isTrackEligibleForProgress(durationMs, prefs)) return false
+		val pos = positionMs.coerceAtLeast(0L)
+		val minPosMs = sanitizeMinRecordPositionSec(prefs.minRecordPositionSec).toLong() * 1000L
+		if (pos < minPosMs) return false
+		if (force) return true
+		return lastReportedMs < 0L || kotlin.math.abs(pos - lastReportedMs) >= REPORT_MIN_DELTA_MS
+	}
+
 	fun shouldAutoResume(
 		item: MeloPlaybackProgress?,
 		durationMs: Long,
-		resumeMinDurationSec: Int = DEFAULT_RESUME_MIN_DURATION_SEC,
+		prefs: MeloContinueListeningPrefs,
 	): Boolean {
-		if (resumeMinDurationSec < 0) return false
-		if (item == null || item.completed || item.positionMs < MIN_RESUME_POSITION_MS) return false
+		if (!prefs.isFeatureEnabled || !prefs.autoResumeOnPlay) return false
+		if (item == null || item.completed) return false
+		val minResumePosMs = minOf(
+			MIN_RESUME_POSITION_MS,
+			sanitizeMinRecordPositionSec(prefs.minRecordPositionSec).toLong() * 1000L,
+		)
+		if (item.positionMs < minResumePosMs) return false
 		val effectiveDurationMs = maxOf(durationMs.coerceAtLeast(0L), item.durationMs.coerceAtLeast(0L))
-		if (resumeMinDurationSec > 0) {
-			if (effectiveDurationMs <= 0L) return false
-			if (effectiveDurationMs < resumeMinDurationSec.toLong() * 1000L) return false
-		}
+		if (!isTrackEligibleForProgress(effectiveDurationMs, prefs)) return false
 		if (effectiveDurationMs > 0L) {
 			val remainingMs = effectiveDurationMs - item.positionMs
 			if (remainingMs < MIN_REMAINING_MS) return false
 			if (item.positionMs * 100L >= effectiveDurationMs * 98L) return false
 		}
 		return true
+	}
+
+	fun shouldAutoResume(
+		item: MeloPlaybackProgress?,
+		durationMs: Long,
+		resumeMinDurationSec: Int = DEFAULT_RESUME_MIN_DURATION_SEC,
+	): Boolean {
+		val sanitized = sanitizeResumeMinDurationSec(resumeMinDurationSec)
+		if (sanitized < 0) return false
+		return shouldAutoResume(
+			item = item,
+			durationMs = durationMs,
+			prefs = MeloContinueListeningPrefs(
+				enabled = true,
+				resumeMinDurationSec = sanitized,
+				lastActiveResumeMinDurationSec = sanitized,
+				autoResumeOnPlay = true,
+			),
+		)
+	}
+
+	fun matchesDisplayPolicy(
+		item: MeloPlaybackProgress,
+		prefs: MeloContinueListeningPrefs = MeloContinueListeningPrefs(),
+	): Boolean {
+		if (!prefs.isFeatureEnabled) return false
+		if (item.completed || item.positionMs <= 0L) return false
+		return isTrackEligibleForProgress(item.durationMs, prefs)
+	}
+
+	fun mergePreferencesPatch(
+		local: MeloContinueListeningPrefs,
+		patch: MeloPlayerPreferencesPatch?,
+	): MeloContinueListeningPrefs {
+		if (patch == null) return local
+		val sanitizedPatchResume = patch.resumeMinDurationSec?.let { sanitizeResumeMinDurationSec(it) }
+		val showLibraryEntry = patch.continueListeningShowEntry ?: local.showLibraryEntry
+		val autoResumeOnPlay = patch.continueListeningAutoResume ?: local.autoResumeOnPlay
+		val recordOnManualSkip = patch.continueListeningRecordOnSkip ?: local.recordOnManualSkip
+		val minRecordPositionSec = patch.continueListeningMinPositionSec?.let {
+			sanitizeMinRecordPositionSec(it)
+		} ?: sanitizeMinRecordPositionSec(local.minRecordPositionSec)
+
+		val fallbackLastActive = sanitizedPatchResume?.takeIf { it >= 0 }
+			?: local.resumeMinDurationSec.takeIf { it >= 0 }?.let { sanitizeResumeMinDurationSec(it) }
+			?: local.lastActiveResumeMinDurationSec.takeIf { it >= 0 }?.let { sanitizeResumeMinDurationSec(it) }
+			?: DEFAULT_RESUME_MIN_DURATION_SEC
+
+		val explicitlyDisabled = patch.continueListeningEnabled == false ||
+			(sanitizedPatchResume != null && sanitizedPatchResume < 0)
+
+		if (explicitlyDisabled) {
+			return MeloContinueListeningPrefs(
+				enabled = false,
+				resumeMinDurationSec = -1,
+				lastActiveResumeMinDurationSec = fallbackLastActive,
+				showLibraryEntry = showLibraryEntry,
+				autoResumeOnPlay = autoResumeOnPlay,
+				recordOnManualSkip = recordOnManualSkip,
+				minRecordPositionSec = minRecordPositionSec,
+			)
+		}
+
+		val resolvedEnabled = when {
+			patch.continueListeningEnabled == true -> true
+			sanitizedPatchResume != null -> sanitizedPatchResume >= 0
+			else -> local.isFeatureEnabled
+		}
+
+		return if (resolvedEnabled) {
+			val resolvedResume = sanitizedPatchResume
+				?: local.resumeMinDurationSec.takeIf { it >= 0 }?.let { sanitizeResumeMinDurationSec(it) }
+				?: local.lastActiveResumeMinDurationSec.takeIf { it >= 0 }?.let { sanitizeResumeMinDurationSec(it) }
+				?: DEFAULT_RESUME_MIN_DURATION_SEC
+			MeloContinueListeningPrefs(
+				enabled = true,
+				resumeMinDurationSec = resolvedResume,
+				lastActiveResumeMinDurationSec = resolvedResume,
+				showLibraryEntry = showLibraryEntry,
+				autoResumeOnPlay = autoResumeOnPlay,
+				recordOnManualSkip = recordOnManualSkip,
+				minRecordPositionSec = minRecordPositionSec,
+			)
+		} else {
+			MeloContinueListeningPrefs(
+				enabled = false,
+				resumeMinDurationSec = -1,
+				lastActiveResumeMinDurationSec = fallbackLastActive,
+				showLibraryEntry = showLibraryEntry,
+				autoResumeOnPlay = autoResumeOnPlay,
+				recordOnManualSkip = recordOnManualSkip,
+				minRecordPositionSec = minRecordPositionSec,
+			)
+		}
 	}
 
 	fun shouldMarkCompleted(
@@ -1192,12 +1357,18 @@ object MeloPlaybackProgressPolicy {
 		positionMs: Long,
 		lastReportedMs: Long,
 		force: Boolean = false,
-	): Boolean {
-		val pos = positionMs.coerceAtLeast(0L)
-		if (force) return pos >= 1_000L
-		if (pos < MIN_RESUME_POSITION_MS) return false
-		return lastReportedMs < 0L || kotlin.math.abs(pos - lastReportedMs) >= REPORT_MIN_DELTA_MS
-	}
+	): Boolean = shouldRecordProgress(
+		positionMs = positionMs,
+		durationMs = 0L,
+		lastReportedMs = lastReportedMs,
+		prefs = MeloContinueListeningPrefs(
+			enabled = true,
+			resumeMinDurationSec = 0,
+			lastActiveResumeMinDurationSec = 0,
+			minRecordPositionSec = DEFAULT_MIN_RECORD_POSITION_SEC,
+		),
+		force = force,
+	)
 
 	fun formatClock(ms: Long): String {
 		val totalSeconds = (ms.coerceAtLeast(0L) / 1000L)

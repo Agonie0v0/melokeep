@@ -3268,8 +3268,10 @@ class MeloDailyRecommendController(
 
 data class MeloPlaybackProgressUiState(
 	val items: List<MeloPlaybackProgress> = emptyList(),
+	val rawItems: List<MeloPlaybackProgress> = emptyList(),
 	val loading: Boolean = false,
-	val resumeMinDurationSec: Int = MeloPlaybackProgressPolicy.DEFAULT_RESUME_MIN_DURATION_SEC,
+	val prefs: MeloContinueListeningPrefs = MeloContinueListeningPrefs(),
+	val resumeMinDurationSec: Int = prefs.effectiveResumeMinDurationSec,
 	val errorMessage: String? = null,
 	val noticeMessage: String? = null,
 )
@@ -3279,34 +3281,49 @@ class MeloPlaybackProgressController(
 	private val settingsStore: MeloSettingsStore = apiClient.settingsStore,
 	private val scope: CoroutineScope,
 ) {
+	private val initialPrefs = settingsStore.continueListeningPrefs.value
 	private val _state = MutableStateFlow(
 		MeloPlaybackProgressUiState(
-			resumeMinDurationSec = settingsStore.resumeMinDurationSec.value,
+			prefs = initialPrefs,
+			resumeMinDurationSec = initialPrefs.effectiveResumeMinDurationSec,
 		)
 	)
 	val state: StateFlow<MeloPlaybackProgressUiState> = _state.asStateFlow()
 
 	private var refreshJob: Job? = null
+	private var prefSyncJob: Job? = null
+	private var lastRefreshLimit: Int = DEFAULT_REFRESH_LIMIT
 
 	init {
 		scope.launch {
-			settingsStore.resumeMinDurationSec.collect { sec ->
-				_state.update { it.copy(resumeMinDurationSec = sec) }
+			settingsStore.continueListeningPrefs.collect { nextPrefs ->
+				applyPrefsUpdate(nextPrefs)
 			}
 		}
 		scope.launch {
 			settingsStore.config.collect { cfg ->
 				if (!cfg.isAuthenticated) {
 					refreshJob?.cancel()
-					_state.update { it.copy(items = emptyList(), loading = false) }
+					_state.update { it.copy(rawItems = emptyList(), items = emptyList(), loading = false) }
 				}
 			}
 		}
 	}
 
-	fun refresh(silent: Boolean = false, limit: Int = 20) {
-		if (!settingsStore.currentConfig().isAuthenticated) {
-			_state.update { it.copy(items = emptyList(), loading = false) }
+	fun refresh(silent: Boolean = false, limit: Int = DEFAULT_REFRESH_LIMIT) {
+		lastRefreshLimit = limit
+		val activePrefs = settingsStore.continueListeningPrefs.value
+		if (!settingsStore.currentConfig().isAuthenticated || !activePrefs.isFeatureEnabled) {
+			refreshJob?.cancel()
+			_state.update {
+				it.copy(
+					prefs = activePrefs,
+					resumeMinDurationSec = activePrefs.effectiveResumeMinDurationSec,
+					rawItems = emptyList(),
+					items = emptyList(),
+					loading = false,
+				)
+			}
 			return
 		}
 		refreshJob?.cancel()
@@ -3316,7 +3333,26 @@ class MeloPlaybackProgressController(
 			}
 			try {
 				val list = apiClient.listPlaybackProgress(limit = limit, unfinishedOnly = true)
-				_state.update { it.copy(items = list, loading = false) }
+				_state.update { current ->
+					val latestPrefs = settingsStore.continueListeningPrefs.value
+					if (!latestPrefs.isFeatureEnabled) {
+						current.copy(
+							prefs = latestPrefs,
+							resumeMinDurationSec = latestPrefs.effectiveResumeMinDurationSec,
+							rawItems = emptyList(),
+							items = emptyList(),
+							loading = false,
+						)
+					} else {
+						current.copy(
+							prefs = latestPrefs,
+							resumeMinDurationSec = latestPrefs.effectiveResumeMinDurationSec,
+							rawItems = list,
+							items = filterItems(list, latestPrefs),
+							loading = false,
+						)
+					}
+				}
 			} catch (e: CancellationException) {
 				_state.update { it.copy(loading = false) }
 				throw e
@@ -3335,16 +3371,18 @@ class MeloPlaybackProgressController(
 		val targetKey = item.trackKey
 		val targetId = item.trackId.ifBlank { targetKey }
 		if (targetId.isBlank()) return
-		val previousItems = _state.value.items
+		val previousRawItems = _state.value.rawItems
 		_state.update { current ->
-			current.copy(
-				items = current.items.filterNot { candidate ->
-					if (targetKey.isNotBlank() && candidate.trackKey.isNotBlank()) {
-						candidate.trackKey == targetKey
-					} else {
-						candidate.trackId == item.trackId
-					}
+			val nextRaw = current.rawItems.filterNot { candidate ->
+				if (targetKey.isNotBlank() && candidate.trackKey.isNotBlank()) {
+					candidate.trackKey == targetKey
+				} else {
+					candidate.trackId == item.trackId
 				}
+			}
+			current.copy(
+				rawItems = nextRaw,
+				items = filterItems(nextRaw, current.prefs),
 			)
 		}
 		if (!settingsStore.currentConfig().isAuthenticated) return
@@ -3358,9 +3396,11 @@ class MeloPlaybackProgressController(
 			} catch (e: CancellationException) {
 				throw e
 			} catch (e: Throwable) {
-				_state.update {
-					it.copy(
-						items = previousItems,
+				_state.update { current ->
+					val restoredRaw = if (current.prefs.isFeatureEnabled) previousRawItems else emptyList()
+					current.copy(
+						rawItems = restoredRaw,
+						items = filterItems(restoredRaw, current.prefs),
 						errorMessage = e.message ?: "清除播放进度失败",
 					)
 				}
@@ -3368,30 +3408,109 @@ class MeloPlaybackProgressController(
 		}
 	}
 
-	fun setResumeMinDurationSec(seconds: Int) {
-		val sanitized = MeloPlaybackProgressPolicy.sanitizeResumeMinDurationSec(seconds)
-		settingsStore.setResumeMinDurationSec(sanitized)
-		_state.update {
-			it.copy(
-				resumeMinDurationSec = sanitized,
-				noticeMessage = if (sanitized < 0) {
-					"已关闭自动续播"
-				} else {
-					"自动续播门槛已设为：${MeloPlaybackProgressPolicy.presetLabel(sanitized)}"
-				},
+	fun clearAll() {
+		val previousRawItems = _state.value.rawItems
+		refreshJob?.cancel()
+		_state.update { current ->
+			current.copy(
+				rawItems = emptyList(),
+				items = emptyList(),
+				loading = false,
+				errorMessage = null,
 			)
 		}
-		if (!settingsStore.currentConfig().isAuthenticated) return
+		if (!settingsStore.currentConfig().isAuthenticated) {
+			_state.update { it.copy(noticeMessage = "已清空继续收听记录") }
+			return
+		}
 		scope.launch {
 			try {
-				val synced = apiClient.updateResumeMinDurationPreference(sanitized)
-				if (synced != settingsStore.resumeMinDurationSec.value) {
-					settingsStore.setResumeMinDurationSec(synced)
+				val res = apiClient.clearAllPlaybackProgress()
+				val notice = if (res.deletedCount > 0L) {
+					"已清空 ${res.deletedCount} 条继续收听记录"
+				} else {
+					"已清空全部继续收听记录"
+				}
+				_state.update { current ->
+					current.copy(
+						rawItems = emptyList(),
+						items = emptyList(),
+						noticeMessage = notice,
+					)
 				}
 			} catch (e: CancellationException) {
 				throw e
-			} catch (_: Throwable) {
-				// Ignore silent preference sync failures; local setting remains active.
+			} catch (e: Throwable) {
+				_state.update { current ->
+					val restoredRaw = if (current.prefs.isFeatureEnabled) previousRawItems else emptyList()
+					current.copy(
+						rawItems = restoredRaw,
+						items = filterItems(restoredRaw, current.prefs),
+						errorMessage = e.message ?: "清空继续收听记录失败",
+					)
+				}
+			}
+		}
+	}
+
+	fun setEnabled(enabled: Boolean) {
+		mutatePrefs(
+			noticeProvider = { prefs ->
+				if (prefs.isFeatureEnabled) {
+					"已开启继续收听（门槛：${MeloPlaybackProgressPolicy.presetLabel(prefs.resumeMinDurationSec)}）"
+				} else {
+					"已关闭继续收听与进度同步"
+				}
+			},
+		) { current ->
+			if (enabled) {
+				current.copy(enabled = true)
+			} else {
+				current.copy(enabled = false, resumeMinDurationSec = -1)
+			}
+		}
+	}
+
+	fun setShowLibraryEntry(show: Boolean) {
+		mutatePrefs(noticeProvider = { null }) { current ->
+			current.copy(showLibraryEntry = show)
+		}
+	}
+
+	fun setAutoResumeOnPlay(enabled: Boolean) {
+		mutatePrefs(noticeProvider = { null }) { current ->
+			current.copy(autoResumeOnPlay = enabled)
+		}
+	}
+
+	fun setRecordOnManualSkip(enabled: Boolean) {
+		mutatePrefs(noticeProvider = { null }) { current ->
+			current.copy(recordOnManualSkip = enabled)
+		}
+	}
+
+	fun setMinRecordPositionSec(seconds: Int) {
+		val sanitized = MeloPlaybackProgressPolicy.sanitizeMinRecordPositionSec(seconds)
+		mutatePrefs(noticeProvider = { null }) { current ->
+			current.copy(minRecordPositionSec = sanitized)
+		}
+	}
+
+	fun setResumeMinDurationSec(seconds: Int) {
+		val sanitized = MeloPlaybackProgressPolicy.sanitizeResumeMinDurationSec(seconds)
+		mutatePrefs(
+			noticeProvider = { prefs ->
+				if (!prefs.isFeatureEnabled) {
+					"已关闭继续收听与进度同步"
+				} else {
+					"继续收听门槛已设为：${MeloPlaybackProgressPolicy.presetLabel(prefs.resumeMinDurationSec)}"
+				}
+			},
+		) { current ->
+			if (sanitized < 0) {
+				current.copy(enabled = false, resumeMinDurationSec = -1)
+			} else {
+				current.copy(enabled = true, resumeMinDurationSec = sanitized)
 			}
 		}
 	}
@@ -3400,9 +3519,14 @@ class MeloPlaybackProgressController(
 		if (!settingsStore.currentConfig().isAuthenticated) return
 		scope.launch {
 			try {
-				val remote = apiClient.fetchResumeMinDurationPreference()
-				if (remote != null && remote != settingsStore.resumeMinDurationSec.value) {
-					settingsStore.setResumeMinDurationSec(remote)
+				val remote = apiClient.fetchContinueListeningPreferences()
+				if (remote != null) {
+					val current = settingsStore.continueListeningPrefs.value
+					val merged = MeloPlaybackProgressPolicy.mergePreferencesPatch(current, remote)
+					if (merged != current) {
+						val persisted = settingsStore.applyServerContinueListeningPreferences(remote)
+						applyPrefsUpdate(persisted)
+					}
 				}
 			} catch (e: CancellationException) {
 				throw e
@@ -3418,5 +3542,75 @@ class MeloPlaybackProgressController(
 
 	fun clearNotice() {
 		_state.update { it.copy(noticeMessage = null) }
+	}
+
+	private fun mutatePrefs(
+		noticeProvider: (MeloContinueListeningPrefs) -> String?,
+		transform: (MeloContinueListeningPrefs) -> MeloContinueListeningPrefs,
+	) {
+		val updated = settingsStore.updateContinueListeningPrefs(transform)
+		applyPrefsUpdate(updated, noticeMessage = noticeProvider(updated))
+		syncPreferencesToServer(updated)
+	}
+
+	private fun syncPreferencesToServer(target: MeloContinueListeningPrefs) {
+		if (!settingsStore.currentConfig().isAuthenticated) return
+		prefSyncJob?.cancel()
+		prefSyncJob = scope.launch {
+			try {
+				val remotePatch = apiClient.updateContinueListeningPreferences(target)
+				if (remotePatch != null && settingsStore.continueListeningPrefs.value == target) {
+					val merged = MeloPlaybackProgressPolicy.mergePreferencesPatch(target, remotePatch)
+					if (merged != target) {
+						val persisted = settingsStore.applyServerContinueListeningPreferences(remotePatch)
+						applyPrefsUpdate(persisted)
+					}
+				}
+			} catch (e: CancellationException) {
+				throw e
+			} catch (_: Throwable) {
+				// Ignore silent preference sync failures; local setting remains active.
+			}
+		}
+	}
+
+	private fun applyPrefsUpdate(
+		nextPrefs: MeloContinueListeningPrefs,
+		noticeMessage: String? = null,
+	) {
+		var becameEnabled = false
+		var becameDisabled = false
+		_state.update { current ->
+			val prevEnabled = current.prefs.isFeatureEnabled
+			val nextEnabled = nextPrefs.isFeatureEnabled
+			becameEnabled = !prevEnabled && nextEnabled
+			becameDisabled = prevEnabled && !nextEnabled
+			val nextRawItems = if (nextEnabled) current.rawItems else emptyList()
+			val nextItems = if (nextEnabled) filterItems(nextRawItems, nextPrefs) else emptyList()
+			current.copy(
+				prefs = nextPrefs,
+				resumeMinDurationSec = nextPrefs.effectiveResumeMinDurationSec,
+				rawItems = nextRawItems,
+				items = nextItems,
+				loading = if (nextEnabled) current.loading else false,
+				noticeMessage = noticeMessage ?: current.noticeMessage,
+			)
+		}
+		if (becameDisabled) {
+			refreshJob?.cancel()
+		} else if (becameEnabled) {
+			refresh(silent = true, limit = lastRefreshLimit)
+		}
+	}
+
+	private fun filterItems(
+		rawItems: List<MeloPlaybackProgress>,
+		prefs: MeloContinueListeningPrefs,
+	): List<MeloPlaybackProgress> = rawItems.filter {
+		MeloPlaybackProgressPolicy.matchesDisplayPolicy(it, prefs)
+	}
+
+	companion object {
+		private const val DEFAULT_REFRESH_LIMIT = 20
 	}
 }

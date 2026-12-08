@@ -1650,6 +1650,41 @@ class MeloKeepApiClient(
 		)
 	)
 
+	suspend fun fetchContinueListeningPreferences(): MeloPlayerPreferencesPatch? {
+		val response = httpClient.get(buildUrl("/api/preferences")) {
+			applyMeloHeaders()
+		}
+		val prefs: MeloPreferencesDocument = decodeResponse(response)
+		return prefs.player?.sanitized()
+	}
+
+	suspend fun updateContinueListeningPreferences(
+		prefs: MeloContinueListeningPrefs,
+	): MeloPlayerPreferencesPatch? {
+		val isEnabled = prefs.isFeatureEnabled
+		val effectiveResumeSec = if (isEnabled) {
+			MeloPlaybackProgressPolicy.sanitizeResumeMinDurationSec(prefs.resumeMinDurationSec)
+		} else {
+			-1
+		}
+		val sanitizedMinPos = MeloPlaybackProgressPolicy.sanitizeMinRecordPositionSec(prefs.minRecordPositionSec)
+		val patch = MeloPlayerPreferencesPatch(
+			resumeMinDurationSec = effectiveResumeSec,
+			continueListeningEnabled = isEnabled,
+			continueListeningShowEntry = prefs.showLibraryEntry,
+			continueListeningAutoResume = prefs.autoResumeOnPlay,
+			continueListeningRecordOnSkip = prefs.recordOnManualSkip,
+			continueListeningMinPositionSec = sanitizedMinPos,
+		)
+		val response = httpClient.put(buildUrl("/api/preferences")) {
+			applyMeloHeaders()
+			contentType(ContentType.Application.Json)
+			setBody(MeloPreferencesDocument(player = patch))
+		}
+		val updated: MeloPreferencesDocument = decodeResponse(response)
+		return updated.player?.sanitized() ?: patch
+	}
+
 	suspend fun fetchResumeMinDurationPreference(): Int? {
 		val response = httpClient.get(buildUrl("/api/preferences")) {
 			applyMeloHeaders()
@@ -1678,6 +1713,15 @@ class MeloKeepApiClient(
 			MeloPlaybackProgressPolicy.sanitizeResumeMinDurationSec(it)
 		} ?: sanitized
 	}
+
+	private fun MeloPlayerPreferencesPatch.sanitized(): MeloPlayerPreferencesPatch = copy(
+		resumeMinDurationSec = resumeMinDurationSec?.let {
+			MeloPlaybackProgressPolicy.sanitizeResumeMinDurationSec(it)
+		},
+		continueListeningMinPositionSec = continueListeningMinPositionSec?.let {
+			MeloPlaybackProgressPolicy.sanitizeMinRecordPositionSec(it)
+		},
+	)
 
 	suspend fun lookupPlaybackProgress(
 		trackId: String,
@@ -1762,6 +1806,14 @@ class MeloKeepApiClient(
 			parameter("track_id", cleanTrackId)
 			source?.trim()?.takeIf { it.isNotEmpty() }?.let { parameter("source", it) }
 			sourceId?.trim()?.takeIf { it.isNotEmpty() }?.let { parameter("source_id", it) }
+		}
+		return decodeResponse(response)
+	}
+
+	suspend fun clearAllPlaybackProgress(): MeloPlaybackProgressDeleteResponse {
+		val response = httpClient.delete(buildUrl("/api/playback/progress")) {
+			applyMeloHeaders()
+			parameter("all", "true")
 		}
 		return decodeResponse(response)
 	}
