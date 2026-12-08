@@ -103,6 +103,9 @@ import coil3.ImageLoader
 import io.github.agonie0v0.melokeep.shared.MeloKeepApiClient
 import io.github.agonie0v0.melokeep.shared.MeloLocalLibraryController
 import io.github.agonie0v0.melokeep.shared.MeloPlaybackBufferMetrics
+import io.github.agonie0v0.melokeep.shared.MeloPlaybackProgressController
+import io.github.agonie0v0.melokeep.shared.MeloPlaybackProgressPolicy
+import io.github.agonie0v0.melokeep.shared.MeloPlaybackProgressUiState
 import io.github.agonie0v0.melokeep.shared.MeloPreloadMode
 import io.github.agonie0v0.melokeep.shared.MeloSearchController
 import io.github.agonie0v0.melokeep.shared.MeloServerProfile
@@ -1918,6 +1921,20 @@ internal fun SettingsPlaybackAndQualityPanel(
 ) {
 	val preferenceManager = koinInject<PreferenceManager>()
 	val player = koinInject<MediaPlayer>()
+	val progressController = koinInject<MeloPlaybackProgressController>()
+	val progressState by progressController.state.collectAsStateWithLifecycle()
+
+	LaunchedEffect(Unit) {
+		progressController.syncPreferencesFromServer()
+		progressController.refresh(silent = true)
+	}
+
+	MeloFeedbackObserver(
+		errorMessage = progressState.errorMessage,
+		noticeMessage = progressState.noticeMessage,
+		onClearError = progressController::clearError,
+		onClearNotice = progressController::clearNotice
+	)
 
 	LazyColumn(
 		modifier = modifier.background(MaterialTheme.colorScheme.meloScreenCanvasColor),
@@ -1961,6 +1978,19 @@ internal fun SettingsPlaybackAndQualityPanel(
 			AudioPreloadSettingsCard(
 				preferenceManager = preferenceManager,
 				player = player
+			)
+		}
+
+		item(key = "playback-continue-listening") {
+			ContinueListeningSettingsSection(
+				progressState = progressState,
+				onSetEnabled = progressController::setEnabled,
+				onSetResumeMinDurationSec = progressController::setResumeMinDurationSec,
+				onSetShowLibraryEntry = progressController::setShowLibraryEntry,
+				onSetAutoResumeOnPlay = progressController::setAutoResumeOnPlay,
+				onSetRecordOnManualSkip = progressController::setRecordOnManualSkip,
+				onSetMinRecordPositionSec = progressController::setMinRecordPositionSec,
+				onClearAll = progressController::clearAll
 			)
 		}
 
@@ -2019,6 +2049,265 @@ internal fun SettingsPlaybackAndQualityPanel(
 				}
 			}
 		}
+	}
+}
+
+@Composable
+private fun ContinueListeningSettingsSection(
+	progressState: MeloPlaybackProgressUiState,
+	onSetEnabled: (Boolean) -> Unit,
+	onSetResumeMinDurationSec: (Int) -> Unit,
+	onSetShowLibraryEntry: (Boolean) -> Unit,
+	onSetAutoResumeOnPlay: (Boolean) -> Unit,
+	onSetRecordOnManualSkip: (Boolean) -> Unit,
+	onSetMinRecordPositionSec: (Int) -> Unit,
+	onClearAll: () -> Unit,
+) {
+	val prefs = progressState.prefs
+	var clearConfirmOpen by rememberSaveable { mutableStateOf(false) }
+	val presetRows = remember {
+		MeloPlaybackProgressPolicy.RESUME_DURATION_PRESETS.chunked(3)
+	}
+
+	Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+		MeloSectionLabel(
+			title = "继续收听与断点续播",
+			trailing = {
+				Text(
+					text = MeloPlaybackProgressPolicy.shortPresetLabel(prefs.effectiveResumeMinDurationSec),
+					style = MaterialTheme.typography.labelSmall.tabularNums(),
+					fontWeight = FontWeight.Medium,
+					color = if (prefs.isFeatureEnabled) {
+						MaterialTheme.colorScheme.primary
+					} else {
+						MaterialTheme.colorScheme.onSurfaceVariant
+					}
+				)
+			}
+		)
+
+		MeloGroupedCard {
+			// 1. 总开关
+			SettingsToggleRow(
+				title = "启用继续收听与进度同步",
+				subtitle = "关闭后停止记录、续播并隐藏入口",
+				checked = prefs.isFeatureEnabled,
+				onCheckedChange = onSetEnabled
+			)
+
+			MeloHairlineDivider(startIndent = 16.dp)
+
+			// 2. 生效音频时长门槛（始终显示，关闭时高亮「关闭」，单一真相联动）
+			Column(
+				modifier = Modifier
+					.fillMaxWidth()
+					.padding(horizontal = 16.dp, vertical = 12.dp),
+				verticalArrangement = Arrangement.spacedBy(8.dp)
+			) {
+				Row(
+					modifier = Modifier.fillMaxWidth(),
+					horizontalArrangement = Arrangement.SpaceBetween,
+					verticalAlignment = Alignment.CenterVertically
+				) {
+					Text(
+						text = "生效音频时长门槛",
+						style = MaterialTheme.typography.bodyMedium,
+						fontWeight = FontWeight.Medium,
+						color = MaterialTheme.colorScheme.onSurface
+					)
+					Text(
+						text = MeloPlaybackProgressPolicy.presetLabel(prefs.effectiveResumeMinDurationSec),
+						style = MaterialTheme.typography.labelSmall.tabularNums(),
+						color = if (prefs.isFeatureEnabled) {
+							MaterialTheme.colorScheme.primary
+						} else {
+							MaterialTheme.colorScheme.onSurfaceVariant
+						}
+					)
+				}
+				Text(
+					text = "仅对达到该总时长的音频记录和恢复断点；选择「关闭」将同步关闭总开关",
+					style = MaterialTheme.typography.bodySmall,
+					color = MaterialTheme.colorScheme.onSurfaceVariant
+				)
+				Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+					presetRows.forEach { rowPresets ->
+						Row(
+							modifier = Modifier.fillMaxWidth(),
+							horizontalArrangement = Arrangement.spacedBy(6.dp)
+						) {
+							rowPresets.forEach { preset ->
+								SettingsChoicePill(
+									label = MeloPlaybackProgressPolicy.shortPresetLabel(preset),
+									selected = preset == prefs.effectiveResumeMinDurationSec,
+									onClick = { onSetResumeMinDurationSec(preset) },
+									modifier = Modifier.weight(1f)
+								)
+							}
+							repeat((3 - rowPresets.size).coerceAtLeast(0)) {
+								Spacer(modifier = Modifier.weight(1f))
+							}
+						}
+					}
+				}
+			}
+
+			// 3. 详细子项（仅总开关启用时显示，关闭时自动收起）
+			AnimatedVisibility(
+				visible = prefs.isFeatureEnabled,
+				enter = expandVertically(tween(200, easing = EaseOut)) + fadeIn(tween(180)),
+				exit = shrinkVertically(tween(180)) + fadeOut(tween(140))
+			) {
+				Column(modifier = Modifier.fillMaxWidth()) {
+					MeloHairlineDivider(startIndent = 16.dp)
+					SettingsToggleRow(
+						title = "曲库页显示入口徽标",
+						subtitle = "关闭仅隐藏顶栏按钮，仍按规则续播",
+						checked = prefs.showLibraryEntry,
+						onCheckedChange = onSetShowLibraryEntry
+					)
+
+					MeloHairlineDivider(startIndent = 16.dp)
+					SettingsToggleRow(
+						title = "普通点播自动跳转断点",
+						subtitle = "关闭后仅从继续收听点入才续播",
+						checked = prefs.autoResumeOnPlay,
+						onCheckedChange = onSetAutoResumeOnPlay
+					)
+
+					MeloHairlineDivider(startIndent = 16.dp)
+					SettingsToggleRow(
+						title = "手动切歌时保存进度",
+						subtitle = "关闭可防止不好听提前切歌污染列表",
+						checked = prefs.recordOnManualSkip,
+						onCheckedChange = onSetRecordOnManualSkip
+					)
+
+					MeloHairlineDivider(startIndent = 16.dp)
+					Column(
+						modifier = Modifier
+							.fillMaxWidth()
+							.padding(horizontal = 16.dp, vertical = 12.dp),
+						verticalArrangement = Arrangement.spacedBy(8.dp)
+					) {
+						Row(
+							modifier = Modifier.fillMaxWidth(),
+							horizontalArrangement = Arrangement.SpaceBetween,
+							verticalAlignment = Alignment.CenterVertically
+						) {
+							Text(
+								text = "最短有效收听时长",
+								style = MaterialTheme.typography.bodyMedium,
+								fontWeight = FontWeight.Medium,
+								color = MaterialTheme.colorScheme.onSurface
+							)
+							Text(
+								text = "${prefs.minRecordPositionSec} 秒",
+								style = MaterialTheme.typography.labelSmall.tabularNums(),
+								color = MaterialTheme.colorScheme.primary
+							)
+						}
+						Text(
+							text = "播放超过该时长后才写入未播完断点记录",
+							style = MaterialTheme.typography.bodySmall,
+							color = MaterialTheme.colorScheme.onSurfaceVariant
+						)
+						Row(
+							modifier = Modifier.fillMaxWidth(),
+							horizontalArrangement = Arrangement.spacedBy(6.dp)
+						) {
+							MeloPlaybackProgressPolicy.MIN_RECORD_POSITION_PRESETS.forEach { sec ->
+								SettingsChoicePill(
+									label = "$sec 秒",
+									selected = sec == prefs.minRecordPositionSec,
+									onClick = { onSetMinRecordPositionSec(sec) },
+									modifier = Modifier.weight(1f)
+								)
+							}
+						}
+					}
+				}
+			}
+
+			// 4. 清空操作行（带二次确认弹窗）
+			MeloHairlineDivider(startIndent = 16.dp)
+			Row(
+				modifier = Modifier
+					.fillMaxWidth()
+					.clickable { clearConfirmOpen = true }
+					.padding(horizontal = 16.dp, vertical = 13.dp),
+				verticalAlignment = Alignment.CenterVertically,
+				horizontalArrangement = Arrangement.spacedBy(10.dp)
+			) {
+				Column(
+					modifier = Modifier.weight(1f),
+					verticalArrangement = Arrangement.spacedBy(2.dp)
+				) {
+					Text(
+						text = "清空全部继续收听记录",
+						style = MaterialTheme.typography.bodyMedium,
+						fontWeight = FontWeight.Medium,
+						color = MaterialTheme.colorScheme.error,
+						maxLines = 1,
+						overflow = TextOverflow.Ellipsis
+					)
+					Text(
+						text = "删除服务端保存的所有未播完播放进度",
+						style = MaterialTheme.typography.bodySmall,
+						color = MaterialTheme.colorScheme.onSurfaceVariant,
+						maxLines = 1,
+						overflow = TextOverflow.Ellipsis
+					)
+				}
+				Text(
+					text = "${progressState.items.size} 条",
+					style = MaterialTheme.typography.labelMedium.tabularNums(),
+					color = MaterialTheme.colorScheme.onSurfaceVariant
+				)
+				Icon(
+					imageVector = Icons.Outlined.Delete,
+					contentDescription = "清空全部继续收听记录",
+					tint = MaterialTheme.colorScheme.error.copy(alpha = 0.85f),
+					modifier = Modifier.size(18.dp)
+				)
+			}
+		}
+	}
+
+	if (clearConfirmOpen) {
+		AlertDialog(
+			onDismissRequest = { clearConfirmOpen = false },
+			icon = {
+				Icon(
+					imageVector = Icons.Outlined.Delete,
+					contentDescription = null,
+					tint = MaterialTheme.colorScheme.error
+				)
+			},
+			title = { Text("清空全部继续收听记录") },
+			text = {
+				Text("将清除所有设备共享的未播完播放进度记录，此操作不可恢复。确定继续吗？")
+			},
+			confirmButton = {
+				Button(
+					onClick = {
+						clearConfirmOpen = false
+						onClearAll()
+					},
+					colors = ButtonDefaults.buttonColors(
+						containerColor = MaterialTheme.colorScheme.error,
+						contentColor = MaterialTheme.colorScheme.onError
+					)
+				) {
+					Text("清空")
+				}
+			},
+			dismissButton = {
+				TextButton(onClick = { clearConfirmOpen = false }) {
+					Text("取消")
+				}
+			}
+		)
 	}
 }
 
