@@ -1,7 +1,8 @@
 import { api } from "./api.ts";
 import {
-  DEFAULT_RESUME_MIN_DURATION_SEC,
-  sanitizeResumeMinDurationSec,
+  DEFAULT_CONTINUE_LISTENING_PREFS,
+  normalizeContinueListeningPrefs,
+  type ContinueListeningPrefs,
 } from "./playback-progress.ts";
 import {
   DEFAULT_APPEARANCE,
@@ -68,6 +69,11 @@ export interface PlayerPreferences {
   repeat?: boolean;
   playback_rate?: number;
   resume_min_duration_sec?: number;
+  continue_listening_enabled?: boolean;
+  continue_listening_show_entry?: boolean;
+  continue_listening_auto_resume?: boolean;
+  continue_listening_record_on_skip?: boolean;
+  continue_listening_min_position_sec?: number;
   follow_lyrics?: boolean;
   large_lyrics?: boolean;
   lyrics_font_size?: number;
@@ -102,7 +108,13 @@ export interface LocalPlayerState {
   shuffle: boolean;
   repeat: boolean;
   playbackRate: number;
+  continueListeningEnabled: boolean;
   resumeMinDurationSec: number;
+  lastActiveResumeMinDurationSec: number;
+  continueListeningShowEntry: boolean;
+  continueListeningAutoResume: boolean;
+  continueListeningRecordOnSkip: boolean;
+  continueListeningMinPositionSec: number;
   follow: boolean;
   largeLyrics: boolean;
   lyricsFontSize: number;
@@ -114,6 +126,29 @@ export interface LocalPlayerState {
   preloadPercent: number;
 }
 
+export function extractContinueListeningPrefs(
+  state: Pick<
+    LocalPlayerState,
+    | "continueListeningEnabled"
+    | "resumeMinDurationSec"
+    | "lastActiveResumeMinDurationSec"
+    | "continueListeningShowEntry"
+    | "continueListeningAutoResume"
+    | "continueListeningRecordOnSkip"
+    | "continueListeningMinPositionSec"
+  >,
+): ContinueListeningPrefs {
+  return normalizeContinueListeningPrefs({
+    enabled: state.continueListeningEnabled,
+    resumeMinDurationSec: state.resumeMinDurationSec,
+    lastActiveResumeMinDurationSec: state.lastActiveResumeMinDurationSec,
+    showEntry: state.continueListeningShowEntry,
+    autoResumeOnPlay: state.continueListeningAutoResume,
+    recordOnManualSkip: state.continueListeningRecordOnSkip,
+    minRecordPositionSec: state.continueListeningMinPositionSec,
+  });
+}
+
 const PLAYER_STORAGE_KEY = "melokeep-player";
 const DIRTY_STORAGE_KEY = "melokeep-prefs-dirty";
 export const DEFAULT_PLAYER_PREFS: LocalPlayerState = {
@@ -121,7 +156,17 @@ export const DEFAULT_PLAYER_PREFS: LocalPlayerState = {
   shuffle: false,
   repeat: true,
   playbackRate: DEFAULT_PLAYBACK_RATE,
-  resumeMinDurationSec: DEFAULT_RESUME_MIN_DURATION_SEC,
+  continueListeningEnabled: DEFAULT_CONTINUE_LISTENING_PREFS.enabled,
+  resumeMinDurationSec: DEFAULT_CONTINUE_LISTENING_PREFS.resumeMinDurationSec,
+  lastActiveResumeMinDurationSec:
+    DEFAULT_CONTINUE_LISTENING_PREFS.lastActiveResumeMinDurationSec,
+  continueListeningShowEntry: DEFAULT_CONTINUE_LISTENING_PREFS.showEntry,
+  continueListeningAutoResume:
+    DEFAULT_CONTINUE_LISTENING_PREFS.autoResumeOnPlay,
+  continueListeningRecordOnSkip:
+    DEFAULT_CONTINUE_LISTENING_PREFS.recordOnManualSkip,
+  continueListeningMinPositionSec:
+    DEFAULT_CONTINUE_LISTENING_PREFS.minRecordPositionSec,
   follow: true,
   largeLyrics: false,
   lyricsFontSize: DEFAULT_LYRICS_FONT_SIZE,
@@ -295,6 +340,20 @@ export function normalizePlayerPrefs(
     ? lyricsFontSize >= LARGE_LYRICS_FONT_SIZE
     : (rawLargeLyrics ?? fallback.largeLyrics);
 
+  const fallbackContinue = extractContinueListeningPrefs(fallback);
+  const nextContinue = normalizeContinueListeningPrefs(
+    {
+      enabled: raw.continueListeningEnabled,
+      resumeMinDurationSec: raw.resumeMinDurationSec,
+      lastActiveResumeMinDurationSec: raw.lastActiveResumeMinDurationSec,
+      showEntry: raw.continueListeningShowEntry,
+      autoResumeOnPlay: raw.continueListeningAutoResume,
+      recordOnManualSkip: raw.continueListeningRecordOnSkip,
+      minRecordPositionSec: raw.continueListeningMinPositionSec,
+    },
+    fallbackContinue,
+  );
+
   return {
     volume:
       typeof raw.volume !== "boolean" &&
@@ -308,10 +367,13 @@ export function normalizePlayerPrefs(
     shuffle: typeof raw.shuffle === "boolean" ? raw.shuffle : fallback.shuffle,
     repeat: typeof raw.repeat === "boolean" ? raw.repeat : fallback.repeat,
     playbackRate: sanitizePlaybackRate(raw.playbackRate, fallback.playbackRate),
-    resumeMinDurationSec: sanitizeResumeMinDurationSec(
-      raw.resumeMinDurationSec,
-      fallback.resumeMinDurationSec,
-    ),
+    continueListeningEnabled: nextContinue.enabled,
+    resumeMinDurationSec: nextContinue.resumeMinDurationSec,
+    lastActiveResumeMinDurationSec: nextContinue.lastActiveResumeMinDurationSec,
+    continueListeningShowEntry: nextContinue.showEntry,
+    continueListeningAutoResume: nextContinue.autoResumeOnPlay,
+    continueListeningRecordOnSkip: nextContinue.recordOnManualSkip,
+    continueListeningMinPositionSec: nextContinue.minRecordPositionSec,
     follow: typeof raw.follow === "boolean" ? raw.follow : fallback.follow,
     largeLyrics,
     lyricsFontSize,
@@ -347,7 +409,12 @@ export function parsePlayerPreferences(
       shuffle: dto.shuffle,
       repeat: dto.repeat,
       playbackRate: dto.playback_rate,
+      continueListeningEnabled: dto.continue_listening_enabled,
       resumeMinDurationSec: dto.resume_min_duration_sec,
+      continueListeningShowEntry: dto.continue_listening_show_entry,
+      continueListeningAutoResume: dto.continue_listening_auto_resume,
+      continueListeningRecordOnSkip: dto.continue_listening_record_on_skip,
+      continueListeningMinPositionSec: dto.continue_listening_min_position_sec,
       follow: dto.follow_lyrics,
       largeLyrics: dto.large_lyrics,
       lyricsFontSize: dto.lyrics_font_size,
@@ -371,7 +438,14 @@ export function toPlayerPreferences(
     shuffle: clean.shuffle,
     repeat: clean.repeat,
     playback_rate: clean.playbackRate,
-    resume_min_duration_sec: clean.resumeMinDurationSec,
+    resume_min_duration_sec: clean.continueListeningEnabled
+      ? clean.resumeMinDurationSec
+      : -1,
+    continue_listening_enabled: clean.continueListeningEnabled,
+    continue_listening_show_entry: clean.continueListeningShowEntry,
+    continue_listening_auto_resume: clean.continueListeningAutoResume,
+    continue_listening_record_on_skip: clean.continueListeningRecordOnSkip,
+    continue_listening_min_position_sec: clean.continueListeningMinPositionSec,
     follow_lyrics: clean.follow,
     large_lyrics: clean.largeLyrics,
     lyrics_font_size: clean.lyricsFontSize,

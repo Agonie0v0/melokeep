@@ -40,7 +40,13 @@ test("player preferences defaults and lyric color presets match specification", 
   assert.equal(DEFAULT_PLAYER_PREFS.lyricsInactiveOpacity, 0.45);
   assert.equal(DEFAULT_PLAYER_PREFS.lyricsAlign, "center");
   assert.equal(DEFAULT_PLAYER_PREFS.playbackRate, 1);
-  assert.equal(DEFAULT_PLAYER_PREFS.resumeMinDurationSec, 0);
+  assert.equal(DEFAULT_PLAYER_PREFS.continueListeningEnabled, true);
+  assert.equal(DEFAULT_PLAYER_PREFS.resumeMinDurationSec, 600);
+  assert.equal(DEFAULT_PLAYER_PREFS.lastActiveResumeMinDurationSec, 600);
+  assert.equal(DEFAULT_PLAYER_PREFS.continueListeningShowEntry, true);
+  assert.equal(DEFAULT_PLAYER_PREFS.continueListeningAutoResume, true);
+  assert.equal(DEFAULT_PLAYER_PREFS.continueListeningRecordOnSkip, false);
+  assert.equal(DEFAULT_PLAYER_PREFS.continueListeningMinPositionSec, 30);
   assert.equal(DEFAULT_PLAYER_PREFS.preloadMode, "auto");
   assert.equal(DEFAULT_PLAYER_PREFS.preloadSizeMb, 20);
   assert.equal(DEFAULT_PLAYER_PREFS.preloadPercent, 30);
@@ -112,7 +118,13 @@ test("parsePlayerPreferences and toPlayerPreferences handle DTO round-trip and l
     shuffle: true,
     repeat: false,
     playbackRate: 1,
-    resumeMinDurationSec: 0,
+    continueListeningEnabled: true,
+    resumeMinDurationSec: 600,
+    lastActiveResumeMinDurationSec: 600,
+    continueListeningShowEntry: true,
+    continueListeningAutoResume: true,
+    continueListeningRecordOnSkip: false,
+    continueListeningMinPositionSec: 30,
     follow: false,
     largeLyrics: true,
     lyricsFontSize: 30,
@@ -129,7 +141,12 @@ test("parsePlayerPreferences and toPlayerPreferences handle DTO round-trip and l
     shuffle: true,
     repeat: false,
     playback_rate: 1,
-    resume_min_duration_sec: 0,
+    resume_min_duration_sec: 600,
+    continue_listening_enabled: true,
+    continue_listening_show_entry: true,
+    continue_listening_auto_resume: true,
+    continue_listening_record_on_skip: false,
+    continue_listening_min_position_sec: 30,
     follow_lyrics: false,
     large_lyrics: true,
     lyrics_font_size: 30,
@@ -147,6 +164,11 @@ test("parsePlayerPreferences and toPlayerPreferences handle DTO round-trip and l
     repeat: false,
     playback_rate: 1.75,
     resume_min_duration_sec: 300,
+    continue_listening_enabled: true,
+    continue_listening_show_entry: false,
+    continue_listening_auto_resume: false,
+    continue_listening_record_on_skip: true,
+    continue_listening_min_position_sec: 60,
     follow_lyrics: false,
     lyrics_font_size: 30,
     lyrics_active_color: " #F59E0B ",
@@ -161,7 +183,13 @@ test("parsePlayerPreferences and toPlayerPreferences handle DTO round-trip and l
     shuffle: true,
     repeat: false,
     playbackRate: 1.75,
+    continueListeningEnabled: true,
     resumeMinDurationSec: 300,
+    lastActiveResumeMinDurationSec: 300,
+    continueListeningShowEntry: false,
+    continueListeningAutoResume: false,
+    continueListeningRecordOnSkip: true,
+    continueListeningMinPositionSec: 60,
     follow: false,
     largeLyrics: true,
     lyricsFontSize: 30,
@@ -178,6 +206,11 @@ test("parsePlayerPreferences and toPlayerPreferences handle DTO round-trip and l
     repeat: false,
     playback_rate: 1.75,
     resume_min_duration_sec: 300,
+    continue_listening_enabled: true,
+    continue_listening_show_entry: false,
+    continue_listening_auto_resume: false,
+    continue_listening_record_on_skip: true,
+    continue_listening_min_position_sec: 60,
     follow_lyrics: false,
     large_lyrics: true,
     lyrics_font_size: 30,
@@ -331,18 +364,60 @@ test("localStorage player preferences sanitize legacy and corrupted payloads", (
   }
 });
 
-test("resume_min_duration_sec DTO round-trip preserves -1 and clamps out-of-range values", () => {
+test("resume_min_duration_sec and continue listening DTO round-trip preserve linkage and clamp bounds", () => {
   const disabled = parsePlayerPreferences({ resume_min_duration_sec: -1 });
+  assert.equal(disabled.continueListeningEnabled, false);
   assert.equal(disabled.resumeMinDurationSec, -1);
-  assert.equal(toPlayerPreferences(disabled).resume_min_duration_sec, -1);
+  assert.equal(disabled.lastActiveResumeMinDurationSec, 600);
+  const disabledDto = toPlayerPreferences(disabled);
+  assert.equal(disabledDto.continue_listening_enabled, false);
+  assert.equal(disabledDto.resume_min_duration_sec, -1);
 
-  const clampedLow = parsePlayerPreferences({ resume_min_duration_sec: -20 });
+  const disabledByFlag = parsePlayerPreferences({
+    continue_listening_enabled: false,
+    resume_min_duration_sec: 300,
+  });
+  assert.equal(disabledByFlag.continueListeningEnabled, false);
+  assert.equal(disabledByFlag.resumeMinDurationSec, -1);
+  assert.equal(disabledByFlag.lastActiveResumeMinDurationSec, 300);
+  assert.equal(toPlayerPreferences(disabledByFlag).resume_min_duration_sec, -1);
+  assert.equal(
+    toPlayerPreferences(disabledByFlag).continue_listening_enabled,
+    false,
+  );
+
+  const restoredByFlag = parsePlayerPreferences(
+    { continue_listening_enabled: true },
+    disabledByFlag,
+  );
+  assert.equal(restoredByFlag.continueListeningEnabled, true);
+  assert.equal(restoredByFlag.resumeMinDurationSec, 300);
+
+  const clampedLow = parsePlayerPreferences({
+    resume_min_duration_sec: -20,
+    continue_listening_min_position_sec: 1,
+  });
+  assert.equal(clampedLow.continueListeningEnabled, false);
   assert.equal(clampedLow.resumeMinDurationSec, -1);
+  assert.equal(clampedLow.continueListeningMinPositionSec, 5);
   assert.equal(toPlayerPreferences(clampedLow).resume_min_duration_sec, -1);
+  assert.equal(
+    toPlayerPreferences(clampedLow).continue_listening_min_position_sec,
+    5,
+  );
 
-  const clampedHigh = parsePlayerPreferences({ resume_min_duration_sec: 9999 });
+  const clampedHigh = parsePlayerPreferences({
+    resume_min_duration_sec: 9999,
+    continue_listening_min_position_sec: 999,
+  });
+  assert.equal(clampedHigh.continueListeningEnabled, true);
   assert.equal(clampedHigh.resumeMinDurationSec, 3600);
+  assert.equal(clampedHigh.continueListeningMinPositionSec, 300);
   assert.equal(toPlayerPreferences(clampedHigh).resume_min_duration_sec, 3600);
+  assert.equal(
+    toPlayerPreferences(clampedHigh).continue_listening_min_position_sec,
+    300,
+  );
 });
 
 test("preload preference sanitizers and DTO helpers clamp, normalize, and handle legacy payloads", () => {

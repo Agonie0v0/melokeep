@@ -5012,6 +5012,13 @@
   font-variant-numeric: tabular-nums;
 }
 
+.continue-listening-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
 .continue-listening-threshold {
   display: inline-flex;
   align-items: center;
@@ -5034,6 +5041,42 @@
 
 .continue-listening-threshold select:hover {
   border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+}
+
+.continue-listening-action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 28px;
+  padding: 3px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--subtle);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 550;
+  cursor: pointer;
+  transition:
+    border-color 140ms ease,
+    background 140ms ease,
+    color 140ms ease;
+}
+
+.continue-listening-action-btn svg {
+  width: 13px;
+  height: 13px;
+  flex: none;
+}
+
+.continue-listening-action-btn:hover {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+  color: var(--ink);
+}
+
+.continue-listening-action-btn.is-danger:hover {
+  border-color: color-mix(in srgb, var(--danger) 48%, var(--line));
+  color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 10%, var(--subtle));
 }
 
 .continue-listening-list {
@@ -5556,4 +5599,101 @@
 
 .preload-mode-note {
   margin: 12px 0 0 !important;
+}
+
+/* ==================== 继续收听与断点续播设置 ==================== */
+.settings-continue-listening h2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.settings-continue-listening h2 svg {
+  color: var(--accent);
+}
+
+.continue-settings-list {
+  display: grid;
+  gap: 10px;
+  margin-top: 14px;
+}
+
+.continue-setting-row,
+.continue-setting-block,
+.continue-setting-footer {
+  padding: 12px 14px;
+  border-radius: 13px;
+  border: 1px solid var(--line-soft);
+  background: color-mix(in srgb, var(--subtle) 58%, var(--surface) 42%);
+}
+
+.continue-setting-row,
+.continue-setting-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.continue-setting-row {
+  cursor: pointer;
+  margin: 0 !important;
+}
+
+.continue-setting-block {
+  display: grid;
+  gap: 10px;
+}
+
+.continue-setting-block-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.continue-setting-copy {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.continue-setting-copy strong {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.continue-setting-copy small {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--muted);
+  font-weight: 400;
+}
+
+.continue-setting-value {
+  flex: none;
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--soft);
+}
+
+.continue-setting-footer {
+  flex-wrap: wrap;
+}
+
+.continue-clear-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.continue-clear-btn:hover:not(:disabled) {
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 48%, var(--line));
 }

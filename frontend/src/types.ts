@@ -484,3 +484,5 @@ export interface ListeningHistoryPayload {
   played_ms?: number;
   played_at?: number;
 }
+
+export type { PlayerPreferences, PlayerPreferencesDTO } from "./preferences.ts";
