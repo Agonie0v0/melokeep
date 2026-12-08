@@ -108,6 +108,8 @@ import io.github.agonie0v0.melokeep.shared.MeloConnectionHealth
 import io.github.agonie0v0.melokeep.shared.MeloGitHubRelease
 import io.github.agonie0v0.melokeep.shared.MeloPipLyricsResolver
 import io.github.agonie0v0.melokeep.shared.MeloPlaybackBufferMetrics
+import io.github.agonie0v0.melokeep.shared.MeloPlaybackProgressController
+import io.github.agonie0v0.melokeep.shared.MeloPlaybackProgressPolicy
 import io.github.agonie0v0.melokeep.shared.MeloPreloadMode
 import io.github.agonie0v0.melokeep.shared.MeloSettingsController
 import io.github.agonie0v0.melokeep.shared.MeloSettingsStore
@@ -303,11 +305,35 @@ fun IosAudioEngineSheet(
 	subsonicManager: IosSubsonicManager,
 	presented: Boolean,
 	onDismissRequest: () -> Unit,
+	progressController: MeloPlaybackProgressController? = null,
 ) {
 	if (!presented) return
 
 	val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 	val prefs by subsonicManager.prefs.collectAsState()
+	val scope = rememberCoroutineScope()
+	val fallbackProgressController = remember(progressController, subsonicManager, scope) {
+		if (progressController == null) {
+			MeloPlaybackProgressController(
+				apiClient = subsonicManager.meloApiClient,
+				settingsStore = subsonicManager.meloApiClient.settingsStore,
+				scope = scope,
+			)
+		} else {
+			null
+		}
+	}
+	val activeProgressController = progressController ?: fallbackProgressController!!
+
+	LaunchedEffect(presented, fallbackProgressController) {
+		if (presented &&
+			fallbackProgressController != null &&
+			subsonicManager.meloApiClient.settingsStore.currentConfig().isAuthenticated
+		) {
+			fallbackProgressController.syncPreferencesFromServer()
+			fallbackProgressController.refresh(silent = true)
+		}
+	}
 
 	ModalBottomSheet(
 		onDismissRequest = onDismissRequest,
@@ -501,8 +527,310 @@ fun IosAudioEngineSheet(
 						audioPlayer.refreshPreloadSettings()
 					},
 				)
+
+				IosContinueListeningSettingsSection(
+					progressController = activeProgressController,
+				)
 			}
 		}
+	}
+}
+
+@Composable
+private fun IosContinueListeningSettingsSection(
+	progressController: MeloPlaybackProgressController,
+) {
+	val progressState by progressController.state.collectAsState()
+	val continuePrefs = progressState.prefs
+	val isFeatureEnabled = continuePrefs.isFeatureEnabled
+	val effectiveThreshold = continuePrefs.effectiveResumeMinDurationSec
+	var confirmClearAllOpen by remember { mutableStateOf(false) }
+
+	Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+		IosSectionLabel(title = "继续收听与断点续播")
+		IosGroupedCard {
+			Column(modifier = Modifier.fillMaxWidth()) {
+				// 1. 总开关
+				IosContinueToggleRow(
+					title = "启用继续收听与进度同步",
+					subtitle = "关闭后停止记录播放进度、自动续播，并隐藏曲库入口",
+					checked = isFeatureEnabled,
+					onCheckedChange = { progressController.setEnabled(it) },
+				)
+
+				IosHairlineDivider(startIndent = 16.dp)
+
+				// 2. 生效音频时长门槛（始终显示，关闭时高亮「关闭」）
+				Column(
+					modifier = Modifier
+						.fillMaxWidth()
+						.padding(horizontal = 16.dp, vertical = 12.dp),
+					verticalArrangement = Arrangement.spacedBy(8.dp),
+				) {
+					Row(
+						modifier = Modifier.fillMaxWidth(),
+						horizontalArrangement = Arrangement.SpaceBetween,
+						verticalAlignment = Alignment.CenterVertically,
+					) {
+						Text(
+							text = "生效音频时长门槛",
+							style = MaterialTheme.typography.bodyMedium,
+							fontWeight = FontWeight.Medium,
+							color = MaterialTheme.colorScheme.onSurface,
+						)
+						Text(
+							text = MeloPlaybackProgressPolicy.presetLabel(effectiveThreshold),
+							style = MaterialTheme.typography.labelMedium.tabularNums(),
+							fontWeight = FontWeight.SemiBold,
+							color = if (isFeatureEnabled) {
+								MaterialTheme.colorScheme.primary
+							} else {
+								MaterialTheme.colorScheme.onSurfaceVariant
+							},
+						)
+					}
+
+					val presetRows = remember {
+						MeloPlaybackProgressPolicy.RESUME_DURATION_PRESETS.chunked(3)
+					}
+					Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+						presetRows.forEach { rowPresets ->
+							Row(
+								modifier = Modifier.fillMaxWidth(),
+								horizontalArrangement = Arrangement.spacedBy(6.dp),
+							) {
+								rowPresets.forEach { preset ->
+									IosSettingsChoicePill(
+										label = MeloPlaybackProgressPolicy.shortPresetLabel(preset),
+										selected = preset == effectiveThreshold,
+										onClick = { progressController.setResumeMinDurationSec(preset) },
+										modifier = Modifier.weight(1f),
+									)
+								}
+								repeat(3 - rowPresets.size) {
+									Spacer(modifier = Modifier.weight(1f))
+								}
+							}
+						}
+					}
+
+					Text(
+						text = when {
+							!isFeatureEnabled ->
+								"当前已关闭继续收听；任选上方时长门槛或打开总开关即可重新启用。"
+							effectiveThreshold == 0 ->
+								"对全部时长音频记录并恢复播放进度。"
+							else ->
+								"仅对时长达到 ${MeloPlaybackProgressPolicy.presetLabel(effectiveThreshold)} 的音频记录断点与续播。"
+						},
+						style = MaterialTheme.typography.bodySmall,
+						color = MaterialTheme.colorScheme.onSurfaceVariant,
+					)
+				}
+
+				// 3. 详细子项（仅在启用时展开，关闭时收起）
+				AnimatedVisibility(visible = isFeatureEnabled) {
+					Column(modifier = Modifier.fillMaxWidth()) {
+						IosHairlineDivider(startIndent = 16.dp)
+						IosContinueToggleRow(
+							title = "曲库页显示入口徽标",
+							subtitle = "有未播完记录时，在曲库顶栏显示继续收听图标与角标",
+							checked = continuePrefs.showLibraryEntry,
+							onCheckedChange = { progressController.setShowLibraryEntry(it) },
+						)
+
+						IosHairlineDivider(startIndent = 16.dp)
+						IosContinueToggleRow(
+							title = "普通点播自动跳转断点",
+							subtitle = "关闭后仅从「继续收听」点播时续播，普通点歌从头播放",
+							checked = continuePrefs.autoResumeOnPlay,
+							onCheckedChange = { progressController.setAutoResumeOnPlay(it) },
+						)
+
+						IosHairlineDivider(startIndent = 16.dp)
+						IosContinueToggleRow(
+							title = "手动切歌时保存进度",
+							subtitle = "关闭时手动切歌不会保存断点，并撤销本次临时进度记录",
+							checked = continuePrefs.recordOnManualSkip,
+							onCheckedChange = { progressController.setRecordOnManualSkip(it) },
+						)
+
+						IosHairlineDivider(startIndent = 16.dp)
+						Column(
+							modifier = Modifier
+								.fillMaxWidth()
+								.padding(horizontal = 16.dp, vertical = 12.dp),
+							verticalArrangement = Arrangement.spacedBy(8.dp),
+						) {
+							Row(
+								modifier = Modifier.fillMaxWidth(),
+								horizontalArrangement = Arrangement.SpaceBetween,
+								verticalAlignment = Alignment.CenterVertically,
+							) {
+								Text(
+									text = "最短有效收听时长",
+									style = MaterialTheme.typography.bodyMedium,
+									fontWeight = FontWeight.Medium,
+									color = MaterialTheme.colorScheme.onSurface,
+								)
+								Text(
+									text = "${continuePrefs.minRecordPositionSec} 秒",
+									style = MaterialTheme.typography.labelMedium.tabularNums(),
+									fontWeight = FontWeight.SemiBold,
+									color = MaterialTheme.colorScheme.primary,
+								)
+							}
+							Row(
+								modifier = Modifier.fillMaxWidth(),
+								horizontalArrangement = Arrangement.spacedBy(6.dp),
+							) {
+								MeloPlaybackProgressPolicy.MIN_RECORD_POSITION_PRESETS.forEach { sec ->
+									IosSettingsChoicePill(
+										label = "${sec} 秒",
+										selected = sec == continuePrefs.minRecordPositionSec,
+										onClick = { progressController.setMinRecordPositionSec(sec) },
+										modifier = Modifier.weight(1f),
+									)
+								}
+							}
+							Text(
+								text = "单曲播放位置超过该时长后才开始记录进度，避免误点快速切歌产生杂项记录。",
+								style = MaterialTheme.typography.bodySmall,
+								color = MaterialTheme.colorScheme.onSurfaceVariant,
+							)
+						}
+					}
+				}
+
+				// 4. 清空操作行
+				IosHairlineDivider(startIndent = 16.dp)
+				Row(
+					modifier = Modifier
+						.fillMaxWidth()
+						.clickable { confirmClearAllOpen = true }
+						.padding(horizontal = 16.dp, vertical = 13.dp),
+					verticalAlignment = Alignment.CenterVertically,
+					horizontalArrangement = Arrangement.spacedBy(10.dp),
+				) {
+					Column(
+						modifier = Modifier.weight(1f),
+						verticalArrangement = Arrangement.spacedBy(2.dp),
+					) {
+						Text(
+							text = "清空全部继续收听记录",
+							style = MaterialTheme.typography.bodyMedium,
+							fontWeight = FontWeight.Medium,
+							color = MaterialTheme.colorScheme.error,
+							maxLines = 1,
+							overflow = TextOverflow.Ellipsis,
+						)
+						Text(
+							text = if (progressState.items.isNotEmpty()) {
+								"当前共 ${progressState.items.size} 条未播完记录"
+							} else {
+								"当前暂无展示中的未播完记录"
+							},
+							style = MaterialTheme.typography.bodySmall.tabularNums(),
+							color = MaterialTheme.colorScheme.onSurfaceVariant,
+							maxLines = 1,
+							overflow = TextOverflow.Ellipsis,
+						)
+					}
+					Text(
+						text = "${progressState.items.size} 条",
+						style = MaterialTheme.typography.labelMedium.tabularNums(),
+						color = MaterialTheme.colorScheme.onSurfaceVariant,
+					)
+					Icon(
+						imageVector = Icons.Rounded.Delete,
+						contentDescription = "清空全部继续收听记录",
+						tint = MaterialTheme.colorScheme.error,
+						modifier = Modifier.size(18.dp),
+					)
+				}
+			}
+		}
+	}
+
+	if (confirmClearAllOpen) {
+		AlertDialog(
+			onDismissRequest = { confirmClearAllOpen = false },
+			containerColor = meloModalSheetColor(fallback = MaterialTheme.colorScheme.surfaceContainer),
+			title = { Text("清空继续收听记录") },
+			text = {
+				Text(
+					if (progressState.items.isNotEmpty()) {
+						"确定清空全部 ${progressState.items.size} 条继续收听记录吗？服务端保存的未播完断点将一并移除。"
+					} else {
+						"确定清空服务端保存的全部继续收听记录吗？"
+					}
+				)
+			},
+			confirmButton = {
+				TextButton(
+					onClick = {
+						confirmClearAllOpen = false
+						progressController.clearAll()
+					},
+					colors = ButtonDefaults.textButtonColors(
+						contentColor = MaterialTheme.colorScheme.error,
+					),
+				) {
+					Text("清空")
+				}
+			},
+			dismissButton = {
+				TextButton(onClick = { confirmClearAllOpen = false }) {
+					Text("取消")
+				}
+			},
+		)
+	}
+}
+
+@Composable
+private fun IosContinueToggleRow(
+	title: String,
+	subtitle: String,
+	checked: Boolean,
+	onCheckedChange: (Boolean) -> Unit,
+) {
+	Row(
+		modifier = Modifier
+			.fillMaxWidth()
+			.clickable { onCheckedChange(!checked) }
+			.padding(horizontal = 16.dp, vertical = 10.dp),
+		verticalAlignment = Alignment.CenterVertically,
+		horizontalArrangement = Arrangement.spacedBy(12.dp),
+	) {
+		Column(
+			modifier = Modifier.weight(1f),
+			verticalArrangement = Arrangement.spacedBy(2.dp),
+		) {
+			Text(
+				text = title,
+				style = MaterialTheme.typography.bodyMedium,
+				fontWeight = FontWeight.Medium,
+				color = MaterialTheme.colorScheme.onSurface,
+				maxLines = 1,
+				overflow = TextOverflow.Ellipsis,
+			)
+			Text(
+				text = subtitle,
+				style = MaterialTheme.typography.bodySmall,
+				color = MaterialTheme.colorScheme.onSurfaceVariant,
+				maxLines = 2,
+				overflow = TextOverflow.Ellipsis,
+			)
+		}
+		Switch(
+			checked = checked,
+			onCheckedChange = onCheckedChange,
+			colors = SwitchDefaults.colors(
+				checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+				checkedTrackColor = MaterialTheme.colorScheme.primary,
+			),
+		)
 	}
 }
 
@@ -1992,12 +2320,14 @@ internal fun IosSettingsAudioEngineSheet(
 	subsonicManager: IosSubsonicManager,
 	presented: Boolean,
 	onDismissRequest: () -> Unit,
+	progressController: MeloPlaybackProgressController? = null,
 ) {
 	IosAudioEngineSheet(
 		audioPlayer = audioPlayer,
 		subsonicManager = subsonicManager,
 		presented = presented,
 		onDismissRequest = onDismissRequest,
+		progressController = progressController,
 	)
 }
 
