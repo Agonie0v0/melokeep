@@ -632,9 +632,21 @@ class IosAudioPlayer(
 		initialPositionMs: Long? = null,
 	) {
 		if (tracks.isEmpty()) return
-		flushCurrentProgress(force = true, refreshListAfter = true, manualSkip = true)
 		val clampedIndex = startIndex.coerceIn(0, tracks.lastIndex)
 		val pickedTrack = tracks[clampedIndex]
+		val activeDesc = activeProgressDescriptor
+		val isSameTrackExplicitResume = initialPositionMs != null &&
+			initialPositionMs > 0L &&
+			activeDesc != null &&
+			(
+				activeDesc.itemId == pickedTrack.id ||
+					extractSyncDescriptor(pickedTrack)?.let { incoming ->
+						incoming.trackId == activeDesc.trackId && incoming.source == activeDesc.source
+					} == true
+				)
+		if (!isSameTrackExplicitResume) {
+			flushCurrentProgress(force = true, refreshListAfter = true, manualSkip = true)
+		}
 		unshuffledQueue = tracks
 
 		val activeQueue = if (_state.value.shuffleEnabled && tracks.size > 1) {
