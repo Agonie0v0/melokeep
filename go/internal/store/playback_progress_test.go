@@ -338,3 +338,76 @@ func TestPlaybackProgressZeroOrMissingClientUpdatedAtCannotBypassStaleCheck(t *t
 		t.Fatalf("expected newer timestamped write accepted, got ignored=%v err=%v rec=%+v", ig, err, resp)
 	}
 }
+
+func TestClearPlaybackProgress(t *testing.T) {
+	st := openTestStore(t)
+	ctx := context.Background()
+
+	// Clearing an empty table returns 0 rows deleted without error.
+	n, err := st.ClearPlaybackProgress(ctx)
+	if err != nil || n != 0 {
+		t.Fatalf("ClearPlaybackProgress(empty): n=%d err=%v", n, err)
+	}
+
+	// Seed multiple records (unfinished, completed, zero position across sources).
+	seed := []store.PlaybackProgressRecord{
+		{
+			TrackKey:        "navidrome:song-1",
+			RawTrackID:      "navidrome-song-1",
+			Source:          "navidrome",
+			SourceID:        "song-1",
+			Title:           "Song 1",
+			PositionMS:      45000,
+			DurationMS:      600000,
+			ClientUpdatedAt: 1000,
+			UpdatedAt:       1000,
+		},
+		{
+			TrackKey:        "asset:a1",
+			RawTrackID:      "asset:a1",
+			Source:          "local",
+			SourceID:        "a1",
+			Title:           "Audio Book 1",
+			PositionMS:      120000,
+			DurationMS:      900000,
+			ClientUpdatedAt: 2000,
+			UpdatedAt:       2000,
+		},
+		{
+			TrackKey:        "provider:bilibili:BV1",
+			RawTrackID:      "pub-1",
+			Source:          "bilibili",
+			SourceID:        "BV1",
+			Title:           "Completed Episode",
+			PositionMS:      0,
+			DurationMS:      300000,
+			Completed:       true,
+			ClientUpdatedAt: 3000,
+			UpdatedAt:       3000,
+		},
+	}
+	for _, rec := range seed {
+		if _, ignored, err := st.UpsertPlaybackProgress(ctx, rec); err != nil || ignored {
+			t.Fatalf("seed %s: ignored=%v err=%v", rec.TrackKey, ignored, err)
+		}
+	}
+
+	n, err = st.ClearPlaybackProgress(ctx)
+	if err != nil || n != int64(len(seed)) {
+		t.Fatalf("ClearPlaybackProgress(seeded): n=%d want=%d err=%v", n, len(seed), err)
+	}
+
+	remaining, err := st.ListPlaybackProgress(ctx, store.PlaybackProgressListOptions{Limit: 50})
+	if err != nil || len(remaining) != 0 {
+		t.Fatalf("expected empty list after clear, got len=%d err=%v", len(remaining), err)
+	}
+	if _, found, err := st.GetPlaybackProgress(ctx, "navidrome:song-1"); err != nil || found {
+		t.Fatalf("expected navidrome:song-1 removed, got found=%v err=%v", found, err)
+	}
+
+	// Clearing again is idempotent and returns 0.
+	n, err = st.ClearPlaybackProgress(ctx)
+	if err != nil || n != 0 {
+		t.Fatalf("ClearPlaybackProgress(second): n=%d err=%v", n, err)
+	}
+}

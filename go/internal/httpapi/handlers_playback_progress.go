@@ -485,6 +485,25 @@ func (s *Server) handlePlaybackProgressDelete(w http.ResponseWriter, r *http.Req
 		return
 	}
 	q := r.URL.Query()
+	rawAll := strings.TrimSpace(q.Get("all"))
+	if rawAll == "1" || strings.EqualFold(rawAll, "true") {
+		if s.deps.Store == nil {
+			writeError(w, http.StatusServiceUnavailable, "存储服务未初始化")
+			return
+		}
+		n, err := s.deps.Store.ClearPlaybackProgress(r.Context())
+		if err != nil {
+			writeDomainError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, model.PlaybackProgressDeleteDTO{
+			OK:           true,
+			Deleted:      n > 0,
+			DeletedCount: n,
+			TrackKey:     "",
+		})
+		return
+	}
 	trackID := strings.TrimSpace(q.Get("track_id"))
 	if trackID == "" {
 		writeError(w, http.StatusBadRequest, "track_id 不能为空")
@@ -515,9 +534,14 @@ func (s *Server) handlePlaybackProgressDelete(w http.ResponseWriter, r *http.Req
 		writeDomainError(w, err)
 		return
 	}
+	var deletedCount int64
+	if deleted {
+		deletedCount = 1
+	}
 	writeJSON(w, http.StatusOK, model.PlaybackProgressDeleteDTO{
-		OK:       true,
-		Deleted:  deleted,
-		TrackKey: norm.TrackKey,
+		OK:           true,
+		Deleted:      deleted,
+		DeletedCount: deletedCount,
+		TrackKey:     norm.TrackKey,
 	})
 }

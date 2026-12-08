@@ -383,3 +383,25 @@ func (s *Store) DeletePlaybackProgress(ctx context.Context, trackKey string) (bo
 	}
 	return deleted, nil
 }
+
+// ClearPlaybackProgress removes all playback progress records inside a transaction
+// and returns the number of rows deleted.
+func (s *Store) ClearPlaybackProgress(ctx context.Context) (int64, error) {
+	var deleted int64
+	err := s.WithTx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `DELETE FROM playback_progress`)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		deleted = n
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	return deleted, nil
+}
