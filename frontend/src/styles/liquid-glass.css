@@ -209,7 +209,6 @@
     .theme-picker,
     .navigation-order,
     .song-action-menu,
-    .selection-bar,
     .settings-sticky-bar,
     .settings-form > .settings-save.settings-sticky-bar,
     .studio-drawer,
@@ -220,10 +219,15 @@
     .modal-dialog,
     .login-dialog,
     .plugin-modal,
-    #toast,
     .now-panel
   ) {
   corner-shape: squircle;
+}
+
+:root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
+  :is(.selection-bar, #toast) {
+  border-radius: 999px;
+  corner-shape: round;
 }
 
 :root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
@@ -308,13 +312,11 @@
 :root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
   :is(.sidebar nav, .sidebar .navigation-group nav) {
   position: relative;
-  background: var(--lg-within);
+  background: var(--lg-track-surface);
   border: 0;
   border-radius: 999px;
-  corner-shape: squircle;
-  box-shadow:
-    inset 0 0.5px 0 var(--lg-outer-hairline),
-    inset 0 -0.5px 0 var(--lg-rim-bottom);
+  corner-shape: round;
+  box-shadow: var(--lg-track-shadow);
 }
 
 :root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
@@ -328,36 +330,12 @@
   left: 0;
   z-index: 0;
   border-radius: 999px;
-  corner-shape: squircle;
+  corner-shape: round;
   pointer-events: none;
   transform-origin: center center;
   will-change: transform, width;
-}
-
-:root[data-preset="liquid-glass"] .sidebar nav .nav-glass-pill {
-  background: linear-gradient(
-    180deg,
-    rgba(255, 255, 255, 0.94),
-    rgba(244, 249, 255, 0.84)
-  );
-  box-shadow:
-    inset 0 1px 0.5px var(--lg-rim-top),
-    inset 0 -0.5px 0 var(--lg-rim-bottom),
-    0 0 0 0.5px var(--lg-outer-hairline),
-    0 4px 12px -4px rgba(0, 113, 227, 0.22);
-}
-
-:root[data-preset="liquid-dark"] .sidebar nav .nav-glass-pill {
-  background: linear-gradient(
-    180deg,
-    color-mix(in srgb, var(--accent) 26%, rgba(255, 255, 255, 0.14)),
-    color-mix(in srgb, var(--accent) 16%, rgba(255, 255, 255, 0.06))
-  );
-  box-shadow:
-    inset 0 1px 0.5px var(--lg-rim-top),
-    inset 0 -0.5px 0 var(--lg-rim-bottom),
-    0 0 0 0.5px color-mix(in srgb, var(--accent) 34%, var(--lg-outer-hairline)),
-    0 4px 14px -4px rgba(56, 189, 248, 0.26);
+  background: var(--lg-pill-active-bg);
+  box-shadow: var(--lg-pill-active-shadow);
 }
 
 :root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
@@ -366,7 +344,7 @@
   position: relative;
   z-index: 1;
   border-radius: 999px;
-  corner-shape: squircle;
+  corner-shape: round;
   border-color: transparent;
 }
 
@@ -460,7 +438,7 @@
   background: var(--lg-within);
   border: 0;
   border-radius: 999px;
-  corner-shape: squircle;
+  corner-shape: round;
   box-shadow:
     inset 0 1px 0.5px var(--lg-rim-top),
     0 0 0 0.5px var(--lg-outer-hairline);
@@ -499,12 +477,9 @@
     .update-banner,
     .daily-hero,
     .daily-error-banner,
-    .daily-filter-bar,
     .daily-skeleton-card,
     .daily-table-card,
     .daily-empty,
-    .library-tabs,
-    .collection-tabs,
     .music-library,
     .navidrome-library,
     .library-jobs,
@@ -527,15 +502,11 @@
   box-shadow: var(--lg-shadow-card);
 }
 
-:root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
-  :is(.searchbox, .library-tabs, .collection-tabs) {
-  border-radius: 999px;
-  corner-shape: squircle;
-}
-
 :root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"]) .searchbox {
   background: var(--lg-sheen), var(--lg-surface-strong);
   backdrop-filter: none;
+  border-radius: 999px;
+  corner-shape: round;
 }
 
 :root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
@@ -564,27 +535,136 @@
   background: var(--lg-within);
   backdrop-filter: none;
   border-radius: 16px;
+  corner-shape: squircle;
   box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.16);
 }
 
-/* 设置左栏内的纵向选项卡由 .settings-nav-rail 承载晶面，自身保持透明 */
+/* 横向分段标签栏（音乐库「本地音乐 | Navidrome | 整理与审核」与歌单分类）：紧凑琉璃胶囊轨道 */
+:root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
+  :is(.library-tabs:not(.library-tabs-vertical), .collection-tabs) {
+  width: fit-content;
+  max-width: 100%;
+  padding: 4px;
+  gap: 4px;
+  border: 0;
+  border-bottom: 0;
+  border-radius: 999px;
+  corner-shape: round;
+  background: var(--lg-track-surface);
+  box-shadow: var(--lg-track-shadow);
+  backdrop-filter: none;
+  overflow-x: auto;
+}
+
+:root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
+  :is(.library-tabs:not(.library-tabs-vertical), .collection-tabs)
+  button {
+  min-height: 34px;
+  padding: 7px 16px;
+  gap: 7px;
+  margin: 0;
+  border: 0;
+  border-bottom: 0;
+  border-radius: 999px;
+  corner-shape: round;
+  background: transparent;
+  color: var(--muted);
+  font-weight: 550;
+  box-shadow: none;
+  transition:
+    background-color 180ms ease,
+    color 180ms ease,
+    box-shadow 180ms ease;
+}
+
+@media (max-width: 700px) {
+  :root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
+    :is(.library-tabs:not(.library-tabs-vertical), .collection-tabs)
+    button {
+    padding: 7px 14px;
+    gap: 6px;
+    margin: 0;
+  }
+}
+
+:root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
+  :is(.library-tabs:not(.library-tabs-vertical), .collection-tabs)
+  button:hover:not([aria-selected="true"]):not([aria-current="page"]) {
+  background: var(--lg-within);
+  color: var(--ink);
+}
+
+:root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
+  :is(.library-tabs:not(.library-tabs-vertical), .collection-tabs)
+  :is(button[aria-selected="true"], button[aria-current="page"]) {
+  background: var(--lg-pill-active-bg);
+  color: var(--ink);
+  font-weight: 650;
+  border: 0;
+  border-bottom: 0;
+  box-shadow: var(--lg-pill-active-shadow);
+}
+
+:root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
+  :is(.library-tabs:not(.library-tabs-vertical), .collection-tabs)
+  :is(button[aria-selected="true"], button[aria-current="page"])
+  svg {
+  color: var(--accent);
+}
+
+/* 设置左栏内的纵向导航：保护圆角矩形与左侧 ::before 指示条不被胶囊样式误伤 */
 :root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
   :is(.settings-nav-rail .library-tabs, .library-tabs.library-tabs-vertical) {
+  width: 100%;
+  max-width: none;
   background: transparent;
   backdrop-filter: none;
   border: 0;
+  border-bottom: 0;
   border-radius: 14px;
+  padding: 0;
   box-shadow: none;
 }
 
 :root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
-  .library-tabs
-  button[aria-selected="true"] {
-  background: color-mix(in srgb, var(--accent) 16%, var(--lg-surface-strong));
+  .library-tabs.library-tabs-vertical
+  button {
+  border-radius: 12px;
+  corner-shape: round;
+  border: 0;
+  border-bottom: 0;
+  padding-block: 8px;
+  padding-left: 12px;
+}
+
+:root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
+  .library-tabs.library-tabs-vertical
+  button:hover:not([aria-selected="true"]) {
+  background: var(--lg-within);
   color: var(--ink);
-  box-shadow:
-    inset 0 1px 0.5px var(--lg-rim-top),
-    0 0 0 0.5px color-mix(in srgb, var(--accent) 42%, var(--lg-outer-hairline));
+}
+
+:root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
+  .library-tabs.library-tabs-vertical
+  button[aria-selected="true"],
+:root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
+  .settings-nav-item[aria-current="page"] {
+  background: var(--lg-pill-active-bg);
+  box-shadow: var(--lg-pill-active-shadow);
+  color: var(--ink);
+  font-weight: 650;
+  border: 0;
+  border-bottom: 0;
+}
+
+:root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
+  .library-tabs.library-tabs-vertical
+  button[aria-selected="true"]
+  svg,
+:root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
+  .settings-nav-item[aria-current="page"]
+  svg {
+  color: var(--accent);
 }
 
 :root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
@@ -592,6 +672,111 @@
   background: var(--lg-within-active);
   border: 0;
   box-shadow: 0 0 0 0.5px var(--lg-outer-hairline);
+}
+
+/* 每日推荐筛选轨道：轻盈胶囊轨道，不再套入大卡片白框 */
+:root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
+  .daily-filter-bar {
+  width: fit-content;
+  max-width: 100%;
+  padding: 4px;
+  gap: 4px;
+  border: 0;
+  border-radius: 999px;
+  corner-shape: round;
+  background: var(--lg-track-surface);
+  box-shadow: var(--lg-track-shadow);
+  backdrop-filter: none;
+}
+
+:root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
+  .daily-filter-bar
+  :is(.plugin-archive-chip, button) {
+  min-height: 30px;
+  padding: 5px 14px;
+  border: 0;
+  border-radius: 999px;
+  corner-shape: round;
+  background: transparent;
+  color: var(--muted);
+  font-weight: 550;
+  box-shadow: none;
+}
+
+:root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
+  .daily-filter-bar
+  :is(.plugin-archive-chip, button):hover:not(.is-active):not(
+    [aria-pressed="true"]
+  ) {
+  background: var(--lg-within);
+  color: var(--ink);
+}
+
+:root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
+  .daily-filter-bar
+  :is(.plugin-archive-chip, button):is(.is-active, [aria-pressed="true"]) {
+  background: var(--lg-pill-active-bg);
+  box-shadow: var(--lg-pill-active-shadow);
+  color: var(--ink);
+  font-weight: 650;
+}
+
+/* 搜索/抽屉/插件分段控件 .filter-group 与 Navidrome 视图切换 .library-modes */
+:root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
+  :is(.filter-group, .library-modes) {
+  padding: 3px;
+  gap: 2px;
+  border: 0;
+  border-radius: 999px;
+  corner-shape: round;
+  background: var(--lg-within);
+}
+
+:root[data-preset="liquid-glass"] :is(.filter-group, .library-modes) {
+  box-shadow:
+    inset 0 1px 1.5px rgba(11, 22, 40, 0.05),
+    0 0 0 0.5px var(--lg-outer-hairline);
+}
+
+:root[data-preset="liquid-dark"] :is(.filter-group, .library-modes) {
+  box-shadow:
+    inset 0 1px 2px rgba(2, 6, 18, 0.36),
+    0 0 0 0.5px var(--lg-outer-hairline);
+}
+
+:root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
+  :is(.filter-group, .library-modes)
+  button {
+  border: 0;
+  border-radius: 999px;
+  corner-shape: round;
+  padding-inline: 12px;
+  background: transparent;
+  color: var(--muted);
+  box-shadow: none;
+}
+
+:root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
+  :is(.filter-group, .library-modes)
+  button:hover:not(.active):not([aria-pressed="true"]) {
+  background: var(--lg-within);
+  color: var(--ink);
+}
+
+:root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
+  :is(.filter-group, .library-modes, .navidrome-library .library-modes)
+  :is(button.active, [aria-pressed="true"]) {
+  background: var(--lg-pill-active-bg);
+  box-shadow: var(--lg-pill-active-shadow);
+  color: var(--ink);
+  font-weight: 650;
+}
+
+:root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
+  :is(.filter-group, .library-modes, .navidrome-library .library-modes)
+  :is(button.active, [aria-pressed="true"])
+  svg {
+  color: var(--accent);
 }
 
 /* 搜索页独立的音源筛选栏使用轻量琉璃面，无实时 blur */
@@ -668,9 +853,6 @@
   :is(
     .continue-listening-card,
     .daily-calendar,
-    .daily-tag-chip,
-    .daily-mode-badge,
-    .daily-batch-badge,
     .daily-progress,
     .source-note,
     .source-errors,
@@ -801,32 +983,18 @@
 }
 
 :root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
+  :is(.daily-tag-chip, .daily-mode-badge, .daily-batch-badge) {
+  background: var(--lg-within);
+  border-color: transparent;
+  border-radius: 999px;
+  corner-shape: round;
+  box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.14);
+}
+
+:root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
   .daily-calendar-head {
   background: var(--accent);
   color: var(--on-accent);
-}
-
-:root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
-  .settings-nav-item[aria-current="page"],
-:root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
-  .collection-tabs
-  button[aria-current="page"] {
-  background: color-mix(in srgb, var(--accent) 16%, var(--lg-surface-strong));
-  color: var(--ink);
-  border-color: transparent;
-  box-shadow:
-    inset 0 1px 0.5px var(--lg-rim-top),
-    0 0 0 0.5px color-mix(in srgb, var(--accent) 42%, var(--lg-outer-hairline));
-}
-
-:root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
-  .collection-tabs
-  button[aria-current="page"]
-  svg,
-:root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
-  .settings-nav-item[aria-current="page"]
-  svg {
-  color: var(--accent);
 }
 
 /* ==================== 4. Tier 3 控件、胶囊、光标追光、弹性按压与下拉可读性 ==================== */
@@ -841,7 +1009,7 @@
   color: var(--on-accent);
   border: 0;
   border-radius: 999px;
-  corner-shape: squircle;
+  corner-shape: round;
   box-shadow:
     inset 0 1px 0.5px rgba(255, 255, 255, 0.56),
     inset 0 -0.5px 0 rgba(0, 0, 0, 0.16),
@@ -866,9 +1034,6 @@
     .secondary,
     button.secondary,
     .daily-filter-btn,
-    .daily-filter-bar button,
-    .library-tabs button,
-    .collection-tabs button,
     .playback-list-toolbar button,
     .library-shortcuts button,
     .ai-shortcut-btn,
@@ -884,30 +1049,10 @@
     .continue-listening-dismiss
   ) {
   border-radius: 999px;
-  corner-shape: squircle;
-}
-
-:root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
-  :is(
-    .secondary,
-    button.secondary,
-    .daily-filter-btn,
-    .playback-list-toolbar button,
-    .library-shortcuts button,
-    .ai-shortcut-btn,
-    .ai-example-chip,
-    .ai-settings-trigger,
-    .np-tool-btn:not(.np-ghost-tool),
-    .theme-picker button.theme-toggle-pill,
-    .theme-picker button.theme-picker-more,
-    .appearance-preset-follow-btn,
-    .preload-preset-chip,
-    .plugin-archive-chip,
-    .continue-listening-action-btn,
-    .continue-listening-dismiss
-  ) {
+  corner-shape: round;
   background: var(--lg-within);
   color: var(--ink);
+  border: 0;
   border-color: transparent;
   box-shadow:
     inset 0 0.5px 0 var(--lg-rim-top),
@@ -935,7 +1080,7 @@
   background: var(--lg-within-active);
   box-shadow:
     inset 0 1px 0.5px var(--lg-rim-top),
-    0 0 0 0.5px color-mix(in srgb, var(--accent) 36%, var(--lg-outer-hairline));
+    0 0 0 0.5px var(--lg-outer-hairline);
 }
 
 :root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
@@ -945,11 +1090,29 @@
     .preload-preset-chip.active,
     .plugin-archive-chip.is-active
   ) {
-  background: color-mix(in srgb, var(--accent) 18%, var(--lg-within-active));
+  background: var(--lg-pill-active-bg);
   color: var(--ink);
+  font-weight: 650;
+  box-shadow:
+    var(--lg-pill-active-shadow),
+    inset 0 0 0 0.5px color-mix(in srgb, var(--accent) 26%, transparent);
+}
+
+:root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
+  .plugin-archive-chip.is-invalid {
+  color: var(--danger);
+  box-shadow:
+    inset 0 0.5px 0 var(--lg-rim-top),
+    0 0 0 0.5px color-mix(in srgb, var(--danger) 36%, var(--lg-outer-hairline));
+}
+
+:root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
+  .plugin-archive-chip.is-invalid.is-active {
+  background: color-mix(in srgb, var(--danger) 14%, var(--lg-surface-strong));
+  color: var(--danger);
   box-shadow:
     inset 0 1px 0.5px var(--lg-rim-top),
-    0 0 0 0.5px color-mix(in srgb, var(--accent) 46%, var(--lg-outer-hairline));
+    0 0 0 0.5px color-mix(in srgb, var(--danger) 48%, transparent);
 }
 
 /* 光标镜面追光 + 弹簧按压微膨（仅激活态启用 will-change，避免大列表 GPU 纹理膨胀） */
@@ -964,8 +1127,12 @@
     .theme-swatch-card,
     .appearance-mode-card,
     .appearance-theme-card,
-    .library-tabs button,
+    .library-tabs:not(.library-tabs-vertical) button,
     .collection-tabs button,
+    .filter-group button,
+    .library-modes button,
+    .plugin-archive-chip,
+    .preload-preset-chip,
     .theme-mode-group button,
     .theme-density-switch button,
     .np-tool-btn,
@@ -991,8 +1158,12 @@
     .theme-swatch-card,
     .appearance-mode-card,
     .appearance-theme-card,
-    .library-tabs button,
+    .library-tabs:not(.library-tabs-vertical) button,
     .collection-tabs button,
+    .filter-group button,
+    .library-modes button,
+    .plugin-archive-chip,
+    .preload-preset-chip,
     .theme-mode-group button,
     .theme-density-switch button,
     .np-tool-btn,
@@ -1015,8 +1186,12 @@
     .theme-swatch-card,
     .appearance-mode-card,
     .appearance-theme-card,
-    .library-tabs button,
+    .library-tabs:not(.library-tabs-vertical) button,
     .collection-tabs button,
+    .filter-group button,
+    .library-modes button,
+    .plugin-archive-chip,
+    .preload-preset-chip,
     .theme-mode-group button,
     .theme-density-switch button,
     .np-tool-btn,
@@ -1045,8 +1220,12 @@
     .theme-swatch-card,
     .appearance-mode-card,
     .appearance-theme-card,
-    .library-tabs button,
+    .library-tabs:not(.library-tabs-vertical) button,
     .collection-tabs button,
+    .filter-group button,
+    .library-modes button,
+    .plugin-archive-chip,
+    .preload-preset-chip,
     .theme-mode-group button,
     .theme-density-switch button,
     .np-tool-btn,
@@ -1074,8 +1253,12 @@
     .theme-swatch-card,
     .appearance-mode-card,
     .appearance-theme-card,
-    .library-tabs button,
+    .library-tabs:not(.library-tabs-vertical) button,
     .collection-tabs button,
+    .filter-group button,
+    .library-modes button,
+    .plugin-archive-chip,
+    .preload-preset-chip,
     .theme-mode-group button,
     .theme-density-switch button,
     .np-tool-btn,
@@ -1103,8 +1286,12 @@
     .theme-swatch-card,
     .appearance-mode-card,
     .appearance-theme-card,
-    .library-tabs button,
+    .library-tabs:not(.library-tabs-vertical) button,
     .collection-tabs button,
+    .filter-group button,
+    .library-modes button,
+    .plugin-archive-chip,
+    .preload-preset-chip,
     .theme-mode-group button,
     .theme-density-switch button,
     .np-tool-btn,
@@ -1127,8 +1314,12 @@
     .theme-swatch-card,
     .appearance-mode-card,
     .appearance-theme-card,
-    .library-tabs button,
+    .library-tabs:not(.library-tabs-vertical) button,
     .collection-tabs button,
+    .filter-group button,
+    .library-modes button,
+    .plugin-archive-chip,
+    .preload-preset-chip,
     .theme-mode-group button,
     .theme-density-switch button,
     .np-tool-btn,
@@ -1152,6 +1343,7 @@
     .continue-listening-progress-track
   ) {
   background: var(--lg-within);
+  border: 0;
   border-color: transparent;
   box-shadow: 0 0 0 0.5px var(--lg-outer-hairline);
 }
@@ -1165,8 +1357,19 @@
     .theme-mode-group button,
     .theme-density-switch button
   ) {
+  border: 0;
   border-radius: 999px;
-  corner-shape: squircle;
+  corner-shape: round;
+}
+
+:root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
+  :is(
+    .theme-picker .theme-mode-group button:hover:not([aria-pressed="true"]),
+    .theme-density-switch button:hover:not([aria-pressed="true"]),
+    .theme-picker .theme-density-switch button:hover:not([aria-pressed="true"])
+  ) {
+  background: var(--lg-within);
+  color: var(--ink);
 }
 
 :root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
@@ -1178,13 +1381,10 @@
     .theme-picker .theme-density-switch button[aria-pressed="true"],
     .theme-picker .theme-density-switch button[aria-pressed="true"]:hover
   ) {
-  background: var(--lg-surface-strong);
+  background: var(--lg-pill-active-bg);
   color: var(--ink);
   border: 0;
-  box-shadow:
-    inset 0 1px 0.5px var(--lg-rim-top),
-    0 0 0 0.5px var(--lg-outer-hairline),
-    var(--shadow-pill);
+  box-shadow: var(--lg-pill-active-shadow);
 }
 
 :root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
@@ -1346,7 +1546,7 @@
   height: 30px;
   padding: 0 10px;
   border-radius: 999px;
-  corner-shape: squircle;
+  corner-shape: round;
   font-size: 12px;
   font-weight: 550;
   text-align: center;
@@ -1371,12 +1571,12 @@
     .theme-picker button.theme-glass-preset-btn.active,
     button.theme-glass-preset-btn.active
   ) {
-  background: color-mix(in srgb, var(--accent) 18%, var(--lg-surface-strong));
+  background: var(--lg-pill-active-bg);
   color: var(--ink);
   font-weight: 650;
   box-shadow:
-    inset 0 1px 0.5px var(--lg-rim-top),
-    0 0 0 0.5px color-mix(in srgb, var(--accent) 48%, var(--lg-outer-hairline));
+    var(--lg-pill-active-shadow),
+    inset 0 0 0 0.5px color-mix(in srgb, var(--accent) 26%, transparent);
 }
 
 /* 弹层与视图弹性入场动画 */
@@ -1507,6 +1707,12 @@
     --lg-surface: #f7fbff;
     --lg-surface-strong: #f7fbff;
     --lg-surface-subtle: #e9f2fb;
+    --lg-track-surface: #e9f2fb;
+    --lg-track-shadow:
+      inset 0 1px 2px rgba(11, 22, 40, 0.06), 0 0 0 0.5px #c7d9ee;
+    --lg-pill-active-bg: #f7fbff;
+    --lg-pill-active-shadow:
+      0 0 0 0.5px #c7d9ee, 0 2px 6px -2px rgba(11, 22, 40, 0.12);
     --lg-within: #edf4fc;
     --lg-within-active: #e0ecf9;
     --lg-rim-border: #c7d9ee;
@@ -1521,6 +1727,12 @@
     --lg-surface: #10203a;
     --lg-surface-strong: #0d1a30;
     --lg-surface-subtle: #162b4c;
+    --lg-track-surface: #162b4c;
+    --lg-track-shadow:
+      inset 0 1px 2px rgba(2, 6, 18, 0.45), 0 0 0 0.5px #243c61;
+    --lg-pill-active-bg: #1d355a;
+    --lg-pill-active-shadow:
+      0 0 0 0.5px #243c61, 0 2px 8px -2px rgba(2, 6, 18, 0.48);
     --lg-within: #142746;
     --lg-within-active: #1b3358;
     --lg-rim-border: #243c61;
@@ -1537,6 +1749,12 @@
     --lg-surface: #f7fbff;
     --lg-surface-strong: #f7fbff;
     --lg-surface-subtle: #e9f2fb;
+    --lg-track-surface: #e9f2fb;
+    --lg-track-shadow:
+      inset 0 1px 2px rgba(11, 22, 40, 0.06), 0 0 0 0.5px #c7d9ee;
+    --lg-pill-active-bg: #f7fbff;
+    --lg-pill-active-shadow:
+      0 0 0 0.5px #c7d9ee, 0 2px 6px -2px rgba(11, 22, 40, 0.12);
     --lg-within: #edf4fc;
     --lg-within-active: #e0ecf9;
     --lg-rim-border: #c7d9ee;
@@ -1552,6 +1770,12 @@
     --lg-surface: #10203a;
     --lg-surface-strong: #0d1a30;
     --lg-surface-subtle: #162b4c;
+    --lg-track-surface: #162b4c;
+    --lg-track-shadow:
+      inset 0 1px 2px rgba(2, 6, 18, 0.45), 0 0 0 0.5px #243c61;
+    --lg-pill-active-bg: #1d355a;
+    --lg-pill-active-shadow:
+      0 0 0 0.5px #243c61, 0 2px 8px -2px rgba(2, 6, 18, 0.48);
     --lg-within: #142746;
     --lg-within-active: #1b3358;
     --lg-rim-border: #243c61;
@@ -1590,8 +1814,12 @@
       .theme-swatch-card,
       .appearance-mode-card,
       .appearance-theme-card,
-      .library-tabs button,
+      .library-tabs:not(.library-tabs-vertical) button,
       .collection-tabs button,
+      .filter-group button,
+      .library-modes button,
+      .plugin-archive-chip,
+      .preload-preset-chip,
       .theme-mode-group button,
       .theme-density-switch button,
       .np-tool-btn,
