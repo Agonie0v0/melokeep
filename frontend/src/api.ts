@@ -550,3 +550,10 @@ export function deletePlaybackProgress(params: {
     "DELETE",
   );
 }
+
+export function clearAllPlaybackProgress(): Promise<PlaybackProgressDeleteResponse> {
+  return api<PlaybackProgressDeleteResponse>(
+    "/playback/progress?all=true",
+    "DELETE",
+  );
+}

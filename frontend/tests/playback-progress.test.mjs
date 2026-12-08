@@ -1,24 +1,39 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  clearAllPlaybackProgress,
   deletePlaybackProgress,
   listPlaybackProgress,
   lookupPlaybackProgress,
   savePlaybackProgress,
 } from "../src/api.ts";
 import {
+  DEFAULT_CONTINUE_LISTENING_PREFS,
+  DEFAULT_MIN_RECORD_POSITION_SEC,
   DEFAULT_RESUME_MIN_DURATION_SEC,
+  MIN_RECORD_POSITION_OPTIONS,
   RESUME_MIN_DURATION_OPTIONS,
   buildPlayableTrackFromProgress,
+  decideManualSwitchProgressAction,
+  effectiveResumeMinDurationSec,
+  filterVisibleContinueListeningItems,
+  formatMinRecordPositionLabel,
   formatProgressClock,
   formatRemainingClock,
   formatResumeMinDurationLabel,
+  formatResumeMinDurationShortLabel,
+  isContinueListeningFeatureEnabled,
   isSyncableWebTrack,
+  isTrackEligibleForWebProgress,
+  normalizeContinueListeningPrefs,
   resolveProgressCoverUrl,
+  sanitizeMinRecordPositionSec,
   sanitizeResumeMinDurationSec,
   shouldAutoResumeProgress,
+  shouldExplicitResumeProgress,
   shouldMarkProgressCompleted,
-  shouldReportWebProgress,
+  shouldRecordWebProgress,
+  updateContinueListeningPrefs,
 } from "../src/playback-progress.ts";
 
 function makeProgressItem(overrides = {}) {
@@ -40,9 +55,23 @@ function makeProgressItem(overrides = {}) {
   };
 }
 
-test("resume duration constants and sanitizer clamp and reject invalid inputs", () => {
-  assert.deepEqual([...RESUME_MIN_DURATION_OPTIONS], [0, 180, 300, 600, -1]);
-  assert.equal(DEFAULT_RESUME_MIN_DURATION_SEC, 0);
+test("resume duration constants, defaults, labels, and sanitizers clamp and reject invalid inputs", () => {
+  assert.deepEqual(
+    [...RESUME_MIN_DURATION_OPTIONS],
+    [-1, 0, 180, 300, 600, 1800],
+  );
+  assert.equal(DEFAULT_RESUME_MIN_DURATION_SEC, 600);
+  assert.deepEqual([...MIN_RECORD_POSITION_OPTIONS], [15, 30, 60]);
+  assert.equal(DEFAULT_MIN_RECORD_POSITION_SEC, 30);
+  assert.deepEqual(DEFAULT_CONTINUE_LISTENING_PREFS, {
+    enabled: true,
+    resumeMinDurationSec: 600,
+    lastActiveResumeMinDurationSec: 600,
+    showEntry: true,
+    autoResumeOnPlay: true,
+    recordOnManualSkip: false,
+    minRecordPositionSec: 30,
+  });
 
   assert.equal(sanitizeResumeMinDurationSec(-1), -1);
   assert.equal(sanitizeResumeMinDurationSec(-99), -1);
@@ -51,9 +80,10 @@ test("resume duration constants and sanitizer clamp and reject invalid inputs", 
   assert.equal(sanitizeResumeMinDurationSec(180), 180);
   assert.equal(sanitizeResumeMinDurationSec("300"), 300);
   assert.equal(sanitizeResumeMinDurationSec(599.6), 600);
+  assert.equal(sanitizeResumeMinDurationSec(1800), 1800);
   assert.equal(sanitizeResumeMinDurationSec(7200), 3600);
 
-  assert.equal(sanitizeResumeMinDurationSec(null), 0);
+  assert.equal(sanitizeResumeMinDurationSec(null), 600);
   assert.equal(sanitizeResumeMinDurationSec(undefined, 180), 180);
   assert.equal(sanitizeResumeMinDurationSec("", 300), 300);
   assert.equal(sanitizeResumeMinDurationSec("   ", 600), 600);
@@ -61,11 +91,93 @@ test("resume duration constants and sanitizer clamp and reject invalid inputs", 
   assert.equal(sanitizeResumeMinDurationSec(NaN, 180), 180);
   assert.equal(sanitizeResumeMinDurationSec({}, -1), -1);
 
+  assert.equal(sanitizeMinRecordPositionSec(1), 5);
+  assert.equal(sanitizeMinRecordPositionSec(5), 5);
+  assert.equal(sanitizeMinRecordPositionSec("15"), 15);
+  assert.equal(sanitizeMinRecordPositionSec(30.4), 30);
+  assert.equal(sanitizeMinRecordPositionSec(600), 300);
+  assert.equal(sanitizeMinRecordPositionSec(null), 30);
+  assert.equal(sanitizeMinRecordPositionSec("", 15), 15);
+  assert.equal(sanitizeMinRecordPositionSec(true, 60), 60);
+
+  assert.equal(formatResumeMinDurationLabel(-1), "关闭");
   assert.equal(formatResumeMinDurationLabel(0), "全部音频");
   assert.equal(formatResumeMinDurationLabel(180), "≥3 分钟");
   assert.equal(formatResumeMinDurationLabel(300), "≥5 分钟");
   assert.equal(formatResumeMinDurationLabel(600), "≥10 分钟");
-  assert.equal(formatResumeMinDurationLabel(-1), "关闭自动续播");
+  assert.equal(formatResumeMinDurationLabel(1800), "≥30 分钟");
+
+  assert.equal(formatResumeMinDurationShortLabel(-1), "关闭");
+  assert.equal(formatResumeMinDurationShortLabel(0), "全部");
+  assert.equal(formatResumeMinDurationShortLabel(180), "≥3分");
+  assert.equal(formatResumeMinDurationShortLabel(300), "≥5分");
+  assert.equal(formatResumeMinDurationShortLabel(600), "≥10分");
+  assert.equal(formatResumeMinDurationShortLabel(1800), "≥30分");
+
+  assert.equal(formatMinRecordPositionLabel(15), "15秒");
+  assert.equal(formatMinRecordPositionLabel(30), "30秒");
+  assert.equal(formatMinRecordPositionLabel(60), "60秒");
+});
+
+test("continue listening enabled switch and -1 duration threshold maintain single source of truth", () => {
+  // Start from default (enabled: true, 600s), change threshold to 300s
+  const step1 = updateContinueListeningPrefs(DEFAULT_CONTINUE_LISTENING_PREFS, {
+    resumeMinDurationSec: 300,
+  });
+  assert.equal(step1.enabled, true);
+  assert.equal(step1.resumeMinDurationSec, 300);
+  assert.equal(step1.lastActiveResumeMinDurationSec, 300);
+  assert.equal(isContinueListeningFeatureEnabled(step1), true);
+  assert.equal(effectiveResumeMinDurationSec(step1), 300);
+
+  // Selecting -1 (关闭) disables master switch and remembers 300s
+  const step2 = updateContinueListeningPrefs(step1, {
+    resumeMinDurationSec: -1,
+  });
+  assert.equal(step2.enabled, false);
+  assert.equal(step2.resumeMinDurationSec, -1);
+  assert.equal(step2.lastActiveResumeMinDurationSec, 300);
+  assert.equal(isContinueListeningFeatureEnabled(step2), false);
+  assert.equal(effectiveResumeMinDurationSec(step2), -1);
+
+  // Turning master switch back ON restores remembered 300s
+  const step3 = updateContinueListeningPrefs(step2, { enabled: true });
+  assert.equal(step3.enabled, true);
+  assert.equal(step3.resumeMinDurationSec, 300);
+  assert.equal(step3.lastActiveResumeMinDurationSec, 300);
+
+  // Turning master switch OFF sets -1 and remembers 0 (全部) too
+  const allAudio = updateContinueListeningPrefs(step3, {
+    resumeMinDurationSec: 0,
+  });
+  const offFromAll = updateContinueListeningPrefs(allAudio, { enabled: false });
+  assert.equal(offFromAll.enabled, false);
+  assert.equal(offFromAll.resumeMinDurationSec, -1);
+  assert.equal(offFromAll.lastActiveResumeMinDurationSec, 0);
+  const onFromAll = updateContinueListeningPrefs(offFromAll, { enabled: true });
+  assert.equal(onFromAll.enabled, true);
+  assert.equal(onFromAll.resumeMinDurationSec, 0);
+
+  // Clicking a non-negative threshold while disabled auto-enables master switch
+  const reEnabledByChip = updateContinueListeningPrefs(offFromAll, {
+    resumeMinDurationSec: 1800,
+  });
+  assert.equal(reEnabledByChip.enabled, true);
+  assert.equal(reEnabledByChip.resumeMinDurationSec, 1800);
+  assert.equal(reEnabledByChip.lastActiveResumeMinDurationSec, 1800);
+
+  // Legacy hydration with only resumeMinDurationSec: -1 maps to disabled + lastActive 600
+  const legacyDisabled = normalizeContinueListeningPrefs({
+    resumeMinDurationSec: -1,
+  });
+  assert.equal(legacyDisabled.enabled, false);
+  assert.equal(legacyDisabled.resumeMinDurationSec, -1);
+  assert.equal(legacyDisabled.lastActiveResumeMinDurationSec, 600);
+  const legacyRestored = updateContinueListeningPrefs(legacyDisabled, {
+    enabled: true,
+  });
+  assert.equal(legacyRestored.enabled, true);
+  assert.equal(legacyRestored.resumeMinDurationSec, 600);
 });
 
 test("isSyncableWebTrack excludes blank, device:, mk:device:, radio_, and device source", () => {
@@ -160,9 +272,74 @@ test("shouldAutoResumeProgress enforces threshold, completion, near-start, and n
     ),
     true,
   );
+
+  // ContinueListeningPrefs overload enforces enabled && autoResumeOnPlay && threshold
+  const longItem = makeProgressItem({
+    position_ms: 45000,
+    duration_ms: 900000,
+  });
+  assert.equal(
+    shouldAutoResumeProgress(longItem, 900, DEFAULT_CONTINUE_LISTENING_PREFS),
+    true,
+  );
+  assert.equal(
+    shouldAutoResumeProgress(longItem, 900, {
+      ...DEFAULT_CONTINUE_LISTENING_PREFS,
+      autoResumeOnPlay: false,
+    }),
+    false,
+  );
+  assert.equal(
+    shouldAutoResumeProgress(longItem, 900, {
+      ...DEFAULT_CONTINUE_LISTENING_PREFS,
+      enabled: false,
+      resumeMinDurationSec: -1,
+    }),
+    false,
+  );
+  // Short song blocked under default 600s threshold
+  assert.equal(
+    shouldAutoResumeProgress(
+      makeProgressItem({ position_ms: 45000, duration_ms: 240000 }),
+      240,
+      DEFAULT_CONTINUE_LISTENING_PREFS,
+    ),
+    false,
+  );
+
+  // Explicit click from continue listening list resumes regardless of autoResumeOnPlay
+  assert.equal(shouldExplicitResumeProgress(longItem, 900), true);
+  assert.equal(
+    shouldExplicitResumeProgress(makeProgressItem({ completed: true }), 900),
+    false,
+  );
+  assert.equal(
+    shouldExplicitResumeProgress(
+      makeProgressItem({ position_ms: 896000, duration_ms: 900000 }),
+      900,
+    ),
+    false,
+  );
 });
 
-test("shouldMarkProgressCompleted and shouldReportWebProgress match backend and throttle rules", () => {
+test("isTrackEligibleForWebProgress and shouldRecordWebProgress enforce enabled, duration, and min position without 1s force bypass", () => {
+  const defaultPrefs = DEFAULT_CONTINUE_LISTENING_PREFS; // enabled: true, >=600s, minPos: 30s
+  const allAudioPrefs = { ...defaultPrefs, resumeMinDurationSec: 0 };
+  const disabledPrefs = {
+    ...defaultPrefs,
+    enabled: false,
+    resumeMinDurationSec: -1,
+  };
+
+  assert.equal(isTrackEligibleForWebProgress(240, defaultPrefs), false);
+  assert.equal(isTrackEligibleForWebProgress(599, defaultPrefs), false);
+  assert.equal(isTrackEligibleForWebProgress(0, defaultPrefs), false);
+  assert.equal(isTrackEligibleForWebProgress(600, defaultPrefs), true);
+  assert.equal(isTrackEligibleForWebProgress(1800, defaultPrefs), true);
+  assert.equal(isTrackEligibleForWebProgress(180, allAudioPrefs), true);
+  assert.equal(isTrackEligibleForWebProgress(0, allAudioPrefs), true);
+  assert.equal(isTrackEligibleForWebProgress(1800, disabledPrefs), false);
+
   assert.equal(shouldMarkProgressCompleted(0, 0), false);
   assert.equal(shouldMarkProgressCompleted(8, 10), false);
   assert.equal(shouldMarkProgressCompleted(10, 10), true);
@@ -170,17 +347,238 @@ test("shouldMarkProgressCompleted and shouldReportWebProgress match backend and 
   assert.equal(shouldMarkProgressCompleted(294, 300), true);
   assert.equal(shouldMarkProgressCompleted(293, 300), false);
 
-  assert.equal(shouldReportWebProgress(4.9, 0, false), false);
-  assert.equal(shouldReportWebProgress(5, 0, false), true);
-  assert.equal(shouldReportWebProgress(7.9, 5000, false), false);
-  assert.equal(shouldReportWebProgress(8, 5000, false), true);
-  assert.equal(shouldReportWebProgress(1.5, 5000, false), false);
-  assert.equal(shouldReportWebProgress(0.9, 0, true), false);
-  assert.equal(shouldReportWebProgress(1, 0, true), true);
-  assert.equal(shouldReportWebProgress(12, 12000, true), true);
-  assert.equal(shouldReportWebProgress(0, 120000, true, true), true);
-  assert.equal(shouldReportWebProgress(0.4, 0, true, true), true);
-  assert.equal(shouldReportWebProgress(-0.1, 0, true, true), false);
+  // Short listens (1s, 5s, 29.9s) are strictly blocked even when force=true
+  assert.equal(shouldRecordWebProgress(1, 1200, 0, defaultPrefs, true), false);
+  assert.equal(shouldRecordWebProgress(5, 1200, 0, defaultPrefs, true), false);
+  assert.equal(
+    shouldRecordWebProgress(29.9, 1200, 0, defaultPrefs, true),
+    false,
+  );
+  assert.equal(shouldRecordWebProgress(1, 1200, 0, allAudioPrefs, true), false);
+  assert.equal(shouldRecordWebProgress(5, 1200, 0, allAudioPrefs, true), false);
+
+  // Short songs (< 600s) are strictly blocked even at 120s with force=true
+  assert.equal(shouldRecordWebProgress(120, 240, 0, defaultPrefs, true), false);
+  assert.equal(
+    shouldRecordWebProgress(120, 240, 0, defaultPrefs, false),
+    false,
+  );
+
+  // Disabled feature blocks everything
+  assert.equal(
+    shouldRecordWebProgress(120, 1200, 0, disabledPrefs, true),
+    false,
+  );
+
+  // Eligible long track >= 30s passes initial write and respects 3s periodic delta
+  assert.equal(shouldRecordWebProgress(30, 1200, 0, defaultPrefs, false), true);
+  assert.equal(
+    shouldRecordWebProgress(32.9, 1200, 30000, defaultPrefs, false),
+    false,
+  );
+  assert.equal(
+    shouldRecordWebProgress(33, 1200, 30000, defaultPrefs, false),
+    true,
+  );
+  assert.equal(
+    shouldRecordWebProgress(30.5, 1200, 30000, defaultPrefs, true),
+    true,
+  );
+
+  // Custom minRecordPositionSec = 15s
+  const min15Prefs = { ...defaultPrefs, minRecordPositionSec: 15 };
+  assert.equal(shouldRecordWebProgress(14.9, 1200, 0, min15Prefs, true), false);
+  assert.equal(shouldRecordWebProgress(15, 1200, 0, min15Prefs, false), true);
+});
+
+test("filterVisibleContinueListeningItems filters by enabled, showEntry, duration threshold, and completion", () => {
+  const items = [
+    makeProgressItem({
+      track_key: "navidrome:short-song",
+      duration_ms: 240000,
+      position_ms: 45000,
+    }),
+    makeProgressItem({
+      track_key: "navidrome:unknown-dur",
+      duration_ms: 0,
+      position_ms: 45000,
+    }),
+    makeProgressItem({
+      track_key: "navidrome:podcast-10m",
+      duration_ms: 600000,
+      position_ms: 120000,
+    }),
+    makeProgressItem({
+      track_key: "navidrome:audiobook-40m",
+      duration_ms: 2400000,
+      position_ms: 600000,
+    }),
+    makeProgressItem({
+      track_key: "navidrome:completed-book",
+      duration_ms: 2400000,
+      position_ms: 2400000,
+      completed: true,
+    }),
+    makeProgressItem({
+      track_key: "navidrome:zero-pos",
+      duration_ms: 2400000,
+      position_ms: 0,
+    }),
+  ];
+
+  // Default 600s keeps only >=10m unfinished with pos > 0
+  assert.deepEqual(
+    filterVisibleContinueListeningItems(
+      items,
+      DEFAULT_CONTINUE_LISTENING_PREFS,
+    ).map((i) => i.track_key),
+    ["navidrome:podcast-10m", "navidrome:audiobook-40m"],
+  );
+
+  // 1800s keeps only >=30m
+  assert.deepEqual(
+    filterVisibleContinueListeningItems(items, {
+      ...DEFAULT_CONTINUE_LISTENING_PREFS,
+      resumeMinDurationSec: 1800,
+    }).map((i) => i.track_key),
+    ["navidrome:audiobook-40m"],
+  );
+
+  // 0 (all audio) keeps short + unknown duration unfinished items too
+  assert.deepEqual(
+    filterVisibleContinueListeningItems(items, {
+      ...DEFAULT_CONTINUE_LISTENING_PREFS,
+      resumeMinDurationSec: 0,
+    }).map((i) => i.track_key),
+    [
+      "navidrome:short-song",
+      "navidrome:unknown-dur",
+      "navidrome:podcast-10m",
+      "navidrome:audiobook-40m",
+    ],
+  );
+
+  // Hidden when showEntry is false or feature disabled
+  assert.deepEqual(
+    filterVisibleContinueListeningItems(items, {
+      ...DEFAULT_CONTINUE_LISTENING_PREFS,
+      showEntry: false,
+    }),
+    [],
+  );
+  assert.deepEqual(
+    filterVisibleContinueListeningItems(items, {
+      ...DEFAULT_CONTINUE_LISTENING_PREFS,
+      enabled: false,
+      resumeMinDurationSec: -1,
+    }),
+    [],
+  );
+});
+
+test("decideManualSwitchProgressAction prevents recording unwanted skips and revokes session temp progress", () => {
+  const defaultPrefs = DEFAULT_CONTINUE_LISTENING_PREFS; // recordOnManualSkip: false
+  const recordSkipPrefs = { ...defaultPrefs, recordOnManualSkip: true };
+
+  // Default: skipping mid-track without session report -> noop (never records)
+  assert.deepEqual(
+    decideManualSwitchProgressAction({
+      positionSec: 45,
+      durationSec: 1200,
+      lastReportedMs: 0,
+      hadPriorUnfinishedRemote: false,
+      reportedUnfinishedThisSession: false,
+      prefs: defaultPrefs,
+    }),
+    { type: "noop" },
+  );
+
+  // Default: skipping mid-track AFTER session wrote temporary progress (no prior remote) -> revoke!
+  assert.deepEqual(
+    decideManualSwitchProgressAction({
+      positionSec: 45,
+      durationSec: 1200,
+      lastReportedMs: 40000,
+      hadPriorUnfinishedRemote: false,
+      reportedUnfinishedThisSession: true,
+      prefs: defaultPrefs,
+    }),
+    { type: "revoke" },
+  );
+
+  // Default: skipping track that already had prior unfinished remote progress -> noop (do NOT delete prior record)
+  assert.deepEqual(
+    decideManualSwitchProgressAction({
+      positionSec: 120,
+      durationSec: 1200,
+      lastReportedMs: 115000,
+      hadPriorUnfinishedRemote: true,
+      reportedUnfinishedThisSession: true,
+      prefs: defaultPrefs,
+    }),
+    { type: "noop" },
+  );
+
+  // Near-end on eligible track -> complete even when recordOnManualSkip is false
+  assert.deepEqual(
+    decideManualSwitchProgressAction({
+      positionSec: 1196,
+      durationSec: 1200,
+      lastReportedMs: 1180000,
+      hadPriorUnfinishedRemote: false,
+      reportedUnfinishedThisSession: true,
+      prefs: defaultPrefs,
+    }),
+    { type: "complete" },
+  );
+
+  // Near-end on short ineligible song without prior/session progress -> noop
+  assert.deepEqual(
+    decideManualSwitchProgressAction({
+      positionSec: 237,
+      durationSec: 240,
+      lastReportedMs: 0,
+      hadPriorUnfinishedRemote: false,
+      reportedUnfinishedThisSession: false,
+      prefs: defaultPrefs,
+    }),
+    { type: "noop" },
+  );
+
+  // recordOnManualSkip: true still enforces duration & minRecordPositionSec gates
+  assert.deepEqual(
+    decideManualSwitchProgressAction({
+      positionSec: 10,
+      durationSec: 1200,
+      lastReportedMs: 0,
+      hadPriorUnfinishedRemote: false,
+      reportedUnfinishedThisSession: false,
+      prefs: recordSkipPrefs,
+    }),
+    { type: "noop" },
+  );
+  assert.deepEqual(
+    decideManualSwitchProgressAction({
+      positionSec: 45,
+      durationSec: 240,
+      lastReportedMs: 0,
+      hadPriorUnfinishedRemote: false,
+      reportedUnfinishedThisSession: false,
+      prefs: recordSkipPrefs,
+    }),
+    { type: "noop" },
+  );
+  assert.deepEqual(
+    decideManualSwitchProgressAction({
+      positionSec: 45,
+      durationSec: 1200,
+      lastReportedMs: 0,
+      hadPriorUnfinishedRemote: false,
+      reportedUnfinishedThisSession: false,
+      prefs: recordSkipPrefs,
+    }),
+    { type: "report" },
+  );
 });
 
 test("resolveProgressCoverUrl normalizes bare Navidrome coverArtId while preserving URLs", () => {
@@ -348,10 +746,22 @@ test("playback progress API helpers send aligned query params, CSRF headers, and
       );
     }
     if (init?.method === "DELETE") {
+      if (String(url).includes("all=true")) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            deleted: true,
+            deleted_count: 3,
+            track_key: "",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
       return new Response(
         JSON.stringify({
           ok: true,
           deleted: true,
+          deleted_count: 1,
           track_key: "navidrome:song-1",
         }),
         { status: 200, headers: { "Content-Type": "application/json" } },
@@ -417,6 +827,14 @@ test("playback progress API helpers send aligned query params, CSRF headers, and
       calls[4].url,
       "/api/playback/progress?track_id=navidrome-song-1&source=navidrome&source_id=song-1",
     );
+
+    const cleared = await clearAllPlaybackProgress();
+    assert.equal(cleared.ok, true);
+    assert.equal(cleared.deleted, true);
+    assert.equal(cleared.deleted_count, 3);
+    assert.equal(calls[5].init.method, "DELETE");
+    assert.equal(calls[5].url, "/api/playback/progress?all=true");
+    assert.equal(calls[5].init.headers["X-MeloKeep-Request"], "1");
   } finally {
     globalThis.fetch = prevFetch;
   }
