@@ -49,6 +49,7 @@ import {
 import {
   ApiError,
   api,
+  clearAllPlaybackProgress,
   deleteDownloadJob,
   deletePlaybackProgress,
   listPlaybackProgress,
@@ -58,11 +59,19 @@ import {
 } from "./api";
 import {
   buildPlayableTrackFromProgress,
+  decideManualSwitchProgressAction,
+  effectiveResumeMinDurationSec,
+  filterVisibleContinueListeningItems,
   formatProgressClock,
+  isContinueListeningFeatureEnabled,
   isSyncableWebTrack,
+  isTrackEligibleForWebProgress,
   shouldAutoResumeProgress,
+  shouldExplicitResumeProgress,
   shouldMarkProgressCompleted,
-  shouldReportWebProgress,
+  shouldRecordWebProgress,
+  updateContinueListeningPrefs,
+  type ContinueListeningPrefs,
   type PlaybackProgressItem,
   type PlaybackProgressUpsertPayload,
 } from "./playback-progress";
@@ -104,6 +113,7 @@ import {
 import { parseLrc, clock, type LyricLine } from "./lyrics";
 import {
   DEFAULT_PLAYER_PREFS,
+  extractContinueListeningPrefs,
   fetchServerPreferences,
   getDirtyPreferenceKeys,
   getPreferencesMutationSeq,
@@ -577,12 +587,51 @@ export function App() {
     [shuffle, setShuffle] = useState(initialPlayer.shuffle),
     [repeat, setRepeat] = useState(initialPlayer.repeat),
     [playbackRate, setPlaybackRate] = useState(initialPlayer.playbackRate),
+    [continueListeningEnabled, setContinueListeningEnabled] = useState(
+      initialPlayer.continueListeningEnabled,
+    ),
     [resumeMinDurationSec, setResumeMinDurationSec] = useState(
       initialPlayer.resumeMinDurationSec,
-    );
+    ),
+    [lastActiveResumeMinDurationSec, setLastActiveResumeMinDurationSec] =
+      useState(initialPlayer.lastActiveResumeMinDurationSec),
+    [continueListeningShowEntry, setContinueListeningShowEntry] = useState(
+      initialPlayer.continueListeningShowEntry,
+    ),
+    [continueListeningAutoResume, setContinueListeningAutoResume] = useState(
+      initialPlayer.continueListeningAutoResume,
+    ),
+    [continueListeningRecordOnSkip, setContinueListeningRecordOnSkip] =
+      useState(initialPlayer.continueListeningRecordOnSkip),
+    [continueListeningMinPositionSec, setContinueListeningMinPositionSec] =
+      useState(initialPlayer.continueListeningMinPositionSec);
   const [continueListening, setContinueListening] = useState<
     PlaybackProgressItem[]
   >([]);
+  const continueListeningPrefs = useMemo(
+    () =>
+      extractContinueListeningPrefs({
+        continueListeningEnabled,
+        resumeMinDurationSec,
+        lastActiveResumeMinDurationSec,
+        continueListeningShowEntry,
+        continueListeningAutoResume,
+        continueListeningRecordOnSkip,
+        continueListeningMinPositionSec,
+      }),
+    [
+      continueListeningEnabled,
+      resumeMinDurationSec,
+      lastActiveResumeMinDurationSec,
+      continueListeningShowEntry,
+      continueListeningAutoResume,
+      continueListeningRecordOnSkip,
+      continueListeningMinPositionSec,
+    ],
+  );
+  const refreshContinueListeningRef = useRef<() => Promise<void>>(
+    async () => {},
+  );
   const [lyricText, setLyricText] = useState(""),
     [lines, setLines] = useState<LyricLine[]>([]),
     [follow, setFollow] = useState(initialPlayer.follow),
@@ -609,7 +658,13 @@ export function App() {
     shuffle,
     repeat,
     playbackRate,
+    continueListeningEnabled,
     resumeMinDurationSec,
+    lastActiveResumeMinDurationSec,
+    continueListeningShowEntry,
+    continueListeningAutoResume,
+    continueListeningRecordOnSkip,
+    continueListeningMinPositionSec,
     follow,
     largeLyrics,
     lyricsFontSize,
@@ -620,6 +675,9 @@ export function App() {
     preloadSizeMb,
     preloadPercent,
   };
+  function getContinueListeningPrefs(): ContinueListeningPrefs {
+    return extractContinueListeningPrefs(playerPrefsRef.current);
+  }
   useEffect(() => {
     return subscribePreferencesPatch((patch) => {
       lastLocalPrefAtRef.current = Date.now();
@@ -642,10 +700,60 @@ export function App() {
       patch: Partial<LocalPlayerState>,
       options: { debounceMs?: number } = {},
     ) => {
+      const prevContinue = extractContinueListeningPrefs(
+        playerPrefsRef.current,
+      );
+      const wasContinueEnabled =
+        isContinueListeningFeatureEnabled(prevContinue);
+      const hasContinuePatch =
+        patch.continueListeningEnabled !== undefined ||
+        patch.resumeMinDurationSec !== undefined ||
+        patch.lastActiveResumeMinDurationSec !== undefined ||
+        patch.continueListeningShowEntry !== undefined ||
+        patch.continueListeningAutoResume !== undefined ||
+        patch.continueListeningRecordOnSkip !== undefined ||
+        patch.continueListeningMinPositionSec !== undefined;
       const merged: Partial<LocalPlayerState> = {
         ...playerPrefsRef.current,
         ...patch,
       };
+      if (hasContinuePatch) {
+        const nextContinue = updateContinueListeningPrefs(prevContinue, {
+          ...(patch.continueListeningEnabled !== undefined
+            ? { enabled: patch.continueListeningEnabled }
+            : {}),
+          ...(patch.resumeMinDurationSec !== undefined
+            ? { resumeMinDurationSec: patch.resumeMinDurationSec }
+            : {}),
+          ...(patch.lastActiveResumeMinDurationSec !== undefined
+            ? {
+                lastActiveResumeMinDurationSec:
+                  patch.lastActiveResumeMinDurationSec,
+              }
+            : {}),
+          ...(patch.continueListeningShowEntry !== undefined
+            ? { showEntry: patch.continueListeningShowEntry }
+            : {}),
+          ...(patch.continueListeningAutoResume !== undefined
+            ? { autoResumeOnPlay: patch.continueListeningAutoResume }
+            : {}),
+          ...(patch.continueListeningRecordOnSkip !== undefined
+            ? { recordOnManualSkip: patch.continueListeningRecordOnSkip }
+            : {}),
+          ...(patch.continueListeningMinPositionSec !== undefined
+            ? { minRecordPositionSec: patch.continueListeningMinPositionSec }
+            : {}),
+        });
+        merged.continueListeningEnabled = nextContinue.enabled;
+        merged.resumeMinDurationSec = nextContinue.resumeMinDurationSec;
+        merged.lastActiveResumeMinDurationSec =
+          nextContinue.lastActiveResumeMinDurationSec;
+        merged.continueListeningShowEntry = nextContinue.showEntry;
+        merged.continueListeningAutoResume = nextContinue.autoResumeOnPlay;
+        merged.continueListeningRecordOnSkip = nextContinue.recordOnManualSkip;
+        merged.continueListeningMinPositionSec =
+          nextContinue.minRecordPositionSec;
+      }
       if (
         patch.lyricsFontSize !== undefined &&
         patch.largeLyrics === undefined
@@ -663,8 +771,28 @@ export function App() {
       if (patch.shuffle !== undefined) setShuffle(next.shuffle);
       if (patch.repeat !== undefined) setRepeat(next.repeat);
       if (patch.playbackRate !== undefined) setPlaybackRate(next.playbackRate);
-      if (patch.resumeMinDurationSec !== undefined) {
+      if (hasContinuePatch) {
+        setContinueListeningEnabled(next.continueListeningEnabled);
         setResumeMinDurationSec(next.resumeMinDurationSec);
+        setLastActiveResumeMinDurationSec(next.lastActiveResumeMinDurationSec);
+        setContinueListeningShowEntry(next.continueListeningShowEntry);
+        setContinueListeningAutoResume(next.continueListeningAutoResume);
+        setContinueListeningRecordOnSkip(next.continueListeningRecordOnSkip);
+        setContinueListeningMinPositionSec(
+          next.continueListeningMinPositionSec,
+        );
+        const nowContinueEnabled = isContinueListeningFeatureEnabled(
+          extractContinueListeningPrefs(next),
+        );
+        if (!nowContinueEnabled) {
+          if (seekReportTimerRef.current !== null) {
+            clearTimeout(seekReportTimerRef.current);
+            seekReportTimerRef.current = null;
+          }
+          setContinueListening([]);
+        } else if (!wasContinueEnabled) {
+          void refreshContinueListeningRef.current();
+        }
       }
       if (patch.follow !== undefined) setFollow(next.follow);
       if (
@@ -785,6 +913,10 @@ export function App() {
       manualSeek: boolean;
       pendingManualSeekFlush: boolean;
       pendingResumeItem: PlaybackProgressItem | null;
+      explicitResume: boolean;
+      hadPriorUnfinishedRemote: boolean;
+      reportedUnfinishedThisSession: boolean;
+      inFlightSavePromise: Promise<unknown> | null;
       lookupSettled: boolean;
       metadataReady: boolean;
       autoResumeApplied: boolean;
@@ -799,6 +931,10 @@ export function App() {
       manualSeek: false,
       pendingManualSeekFlush: false,
       pendingResumeItem: null,
+      explicitResume: false,
+      hadPriorUnfinishedRemote: false,
+      reportedUnfinishedThisSession: false,
+      inFlightSavePromise: null,
       lookupSettled: true,
       metadataReady: false,
       autoResumeApplied: false,
@@ -808,13 +944,27 @@ export function App() {
   loginRequiredRef.current = loginRequired;
   const refreshContinueListening = useCallback(async () => {
     if (loginRequiredRef.current) return;
+    if (
+      !isContinueListeningFeatureEnabled(
+        extractContinueListeningPrefs(playerPrefsRef.current),
+      )
+    ) {
+      setContinueListening([]);
+      return;
+    }
     const seq = ++progressListSeqRef.current;
     try {
       const res = await listPlaybackProgress({
         unfinishedOnly: true,
         limit: 20,
       });
-      if (seq === progressListSeqRef.current && !loginRequiredRef.current) {
+      if (
+        seq === progressListSeqRef.current &&
+        !loginRequiredRef.current &&
+        isContinueListeningFeatureEnabled(
+          extractContinueListeningPrefs(playerPrefsRef.current),
+        )
+      ) {
         lastProgressListRefreshAtRef.current = Date.now();
         setContinueListening(Array.isArray(res?.items) ? res.items : []);
       }
@@ -822,6 +972,7 @@ export function App() {
       /* Keep current list on transient failures. */
     }
   }, []);
+  refreshContinueListeningRef.current = refreshContinueListening;
   useEffect(() => {
     if (!shuffle) {
       shuffleOrderRef.current = { signature: "", tracks: [], cursor: -1 };
@@ -977,6 +1128,9 @@ export function App() {
           setServerNavOrder(prefs.navigation_order);
         }
         if (prefs.player && !dirtyKeys.has("player")) {
+          const wasContinueEnabled = isContinueListeningFeatureEnabled(
+            extractContinueListeningPrefs(playerPrefsRef.current),
+          );
           const nextPlayer = parsePlayerPreferences(
             prefs.player,
             playerPrefsRef.current,
@@ -986,7 +1140,21 @@ export function App() {
           setShuffle(nextPlayer.shuffle);
           setRepeat(nextPlayer.repeat);
           setPlaybackRate(nextPlayer.playbackRate);
+          setContinueListeningEnabled(nextPlayer.continueListeningEnabled);
           setResumeMinDurationSec(nextPlayer.resumeMinDurationSec);
+          setLastActiveResumeMinDurationSec(
+            nextPlayer.lastActiveResumeMinDurationSec,
+          );
+          setContinueListeningShowEntry(nextPlayer.continueListeningShowEntry);
+          setContinueListeningAutoResume(
+            nextPlayer.continueListeningAutoResume,
+          );
+          setContinueListeningRecordOnSkip(
+            nextPlayer.continueListeningRecordOnSkip,
+          );
+          setContinueListeningMinPositionSec(
+            nextPlayer.continueListeningMinPositionSec,
+          );
           setFollow(nextPlayer.follow);
           setLargeLyrics(nextPlayer.largeLyrics);
           setLyricsFontSize(nextPlayer.lyricsFontSize);
@@ -997,6 +1165,14 @@ export function App() {
           setPreloadSizeMb(nextPlayer.preloadSizeMb);
           setPreloadPercent(nextPlayer.preloadPercent);
           saveLocalPlayerPrefs(nextPlayer);
+          const nowContinueEnabled = isContinueListeningFeatureEnabled(
+            extractContinueListeningPrefs(nextPlayer),
+          );
+          if (!nowContinueEnabled) {
+            setContinueListening([]);
+          } else if (!wasContinueEnabled) {
+            void refreshContinueListeningRef.current();
+          }
         }
         if (
           typeof prefs.library_tree_width === "number" &&
@@ -1079,8 +1255,18 @@ export function App() {
             curPlayer.shuffle !== DEFAULT_PLAYER_PREFS.shuffle ||
             curPlayer.repeat !== DEFAULT_PLAYER_PREFS.repeat ||
             curPlayer.playbackRate !== DEFAULT_PLAYER_PREFS.playbackRate ||
+            curPlayer.continueListeningEnabled !==
+              DEFAULT_PLAYER_PREFS.continueListeningEnabled ||
             curPlayer.resumeMinDurationSec !==
               DEFAULT_PLAYER_PREFS.resumeMinDurationSec ||
+            curPlayer.continueListeningShowEntry !==
+              DEFAULT_PLAYER_PREFS.continueListeningShowEntry ||
+            curPlayer.continueListeningAutoResume !==
+              DEFAULT_PLAYER_PREFS.continueListeningAutoResume ||
+            curPlayer.continueListeningRecordOnSkip !==
+              DEFAULT_PLAYER_PREFS.continueListeningRecordOnSkip ||
+            curPlayer.continueListeningMinPositionSec !==
+              DEFAULT_PLAYER_PREFS.continueListeningMinPositionSec ||
             curPlayer.follow !== DEFAULT_PLAYER_PREFS.follow ||
             curPlayer.largeLyrics !== DEFAULT_PLAYER_PREFS.largeLyrics ||
             curPlayer.lyricsFontSize !== DEFAULT_PLAYER_PREFS.lyricsFontSize ||
@@ -1107,6 +1293,9 @@ export function App() {
   async function load() {
     const prefSeq = getPreferencesMutationSeq();
     const progressSeq = ++progressListSeqRef.current;
+    const shouldFetchProgress = isContinueListeningFeatureEnabled(
+      extractContinueListeningPrefs(playerPrefsRef.current),
+    );
     const [cfg, favs, list, downloads, collections, serverPrefs, progressRes] =
       await Promise.all([
         api<Config>("/config"),
@@ -1115,9 +1304,11 @@ export function App() {
         api<DownloadJob[]>("/downloads?limit=500"),
         api<PlaylistSummary[]>("/playlists"),
         fetchServerPreferences().catch(() => null),
-        listPlaybackProgress({ unfinishedOnly: true, limit: 20 }).catch(
-          () => null,
-        ),
+        shouldFetchProgress
+          ? listPlaybackProgress({ unfinishedOnly: true, limit: 20 }).catch(
+              () => null,
+            )
+          : Promise.resolve(null),
       ]);
     setConfig(cfg);
     setFavorites(favs);
@@ -1129,6 +1320,11 @@ export function App() {
       setContinueListening(
         Array.isArray(progressRes.items) ? progressRes.items : [],
       );
+    } else if (
+      !shouldFetchProgress &&
+      progressSeq === progressListSeqRef.current
+    ) {
+      setContinueListening([]);
     }
     if (serverPrefs && getPreferencesMutationSeq() === prefSeq) {
       applyServerPreferences(serverPrefs);
@@ -1548,13 +1744,11 @@ export function App() {
       Number.isFinite(element.duration) && element.duration > 0
         ? element.duration
         : track.duration || 0;
-    if (
-      !shouldAutoResumeProgress(
-        item,
-        durSec,
-        playerPrefsRef.current.resumeMinDurationSec,
-      )
-    ) {
+    const prefs = getContinueListeningPrefs();
+    const canResume = sync.explicitResume
+      ? shouldExplicitResumeProgress(item, durSec)
+      : shouldAutoResumeProgress(item, durSec, prefs);
+    if (!canResume) {
       return;
     }
 
@@ -1583,7 +1777,13 @@ export function App() {
     keepalive?: boolean;
     refreshList?: boolean;
   }) {
-    if (loginRequiredRef.current || !isSyncableWebTrack(options.track)) return;
+    if (
+      loginRequiredRef.current ||
+      !isSyncableWebTrack(options.track) ||
+      !isContinueListeningFeatureEnabled(getContinueListeningPrefs())
+    ) {
+      return;
+    }
     const durMs =
       Number.isFinite(options.durationSec) && options.durationSec > 0
         ? Math.round(options.durationSec * 1000)
@@ -1610,9 +1810,15 @@ export function App() {
       sync.pendingManualSeekFlush = false;
       if (options.completed) {
         sync.completedReported = true;
+        sync.reportedUnfinishedThisSession = false;
+        sync.hadPriorUnfinishedRemote = false;
+      } else {
+        sync.reportedUnfinishedThisSession = true;
       }
     }
-    void savePlaybackProgress(payload, { keepalive: options.keepalive })
+    const savePromise = savePlaybackProgress(payload, {
+      keepalive: options.keepalive,
+    })
       .then((res) => {
         if (
           res?.item &&
@@ -1630,7 +1836,18 @@ export function App() {
           void refreshContinueListening();
         }
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        if (
+          progressSyncRef.current.generation === options.generation &&
+          progressSyncRef.current.inFlightSavePromise === savePromise
+        ) {
+          progressSyncRef.current.inFlightSavePromise = null;
+        }
+      });
+    if (sync.generation === options.generation) {
+      sync.inFlightSavePromise = savePromise;
+    }
   }
   function flushCurrentProgress(
     keepalive: boolean,
@@ -1647,8 +1864,10 @@ export function App() {
     const sync = progressSyncRef.current;
     const track = sync.track || currentRef.current;
     const element = audio.current;
+    const prefs = getContinueListeningPrefs();
     if (
       loginRequiredRef.current ||
+      !isContinueListeningFeatureEnabled(prefs) ||
       !track ||
       !isSyncableWebTrack(track) ||
       sync.generation !== playGeneration.current ||
@@ -1667,22 +1886,30 @@ export function App() {
     const completed =
       element.ended || shouldMarkProgressCompleted(posSec, durSec);
     if (completed) {
-      sendProgressReport({
-        track,
-        generation: sync.generation,
-        positionSec: 0,
-        durationSec: durSec,
-        completed: true,
-        keepalive,
-        refreshList: options.refreshList ?? !keepalive,
-      });
+      if (
+        isTrackEligibleForWebProgress(durSec, prefs) ||
+        sync.hadPriorUnfinishedRemote ||
+        sync.reportedUnfinishedThisSession
+      ) {
+        sendProgressReport({
+          track,
+          generation: sync.generation,
+          positionSec: 0,
+          durationSec: durSec,
+          completed: true,
+          keepalive,
+          refreshList: options.refreshList ?? !keepalive,
+        });
+      } else {
+        sync.completedReported = true;
+      }
       return;
     }
     const explicitSeek = Boolean(
       (options.explicitSeek || sync.pendingManualSeekFlush) && durSec > 0,
     );
     if (
-      !shouldReportWebProgress(posSec, sync.lastReportedMs, true, explicitSeek)
+      !shouldRecordWebProgress(posSec, durSec, sync.lastReportedMs, prefs, true)
     ) {
       return;
     }
@@ -1705,14 +1932,140 @@ export function App() {
       refreshList: options.refreshList ?? !keepalive,
     });
   }
+  function handleOutgoingTrackBeforePlay(isAutoAdvance: boolean) {
+    if (seekReportTimerRef.current !== null) {
+      clearTimeout(seekReportTimerRef.current);
+      seekReportTimerRef.current = null;
+    }
+    const sync = progressSyncRef.current;
+    const track = sync.track || currentRef.current;
+    const element = audio.current;
+    if (
+      loginRequiredRef.current ||
+      !track ||
+      !isSyncableWebTrack(track) ||
+      sync.generation !== playGeneration.current ||
+      sync.completedReported ||
+      !element?.getAttribute("src")
+    ) {
+      return;
+    }
+    const prefs = getContinueListeningPrefs();
+    const posSec = Number.isFinite(element.currentTime)
+      ? element.currentTime
+      : playbackClock.get();
+    const durSec =
+      Number.isFinite(element.duration) && element.duration > 0
+        ? element.duration
+        : track.duration || 0;
+
+    if (isAutoAdvance) {
+      if (element.ended || shouldMarkProgressCompleted(posSec, durSec)) {
+        if (
+          isContinueListeningFeatureEnabled(prefs) &&
+          (isTrackEligibleForWebProgress(durSec, prefs) ||
+            sync.hadPriorUnfinishedRemote ||
+            sync.reportedUnfinishedThisSession)
+        ) {
+          sendProgressReport({
+            track,
+            generation: sync.generation,
+            positionSec: 0,
+            durationSec: durSec,
+            completed: true,
+            keepalive: false,
+            refreshList: true,
+          });
+        } else {
+          sync.completedReported = true;
+        }
+      }
+      return;
+    }
+
+    const action = decideManualSwitchProgressAction({
+      positionSec: posSec,
+      durationSec: durSec,
+      ended: element.ended,
+      lastReportedMs: sync.lastReportedMs,
+      hadPriorUnfinishedRemote: sync.hadPriorUnfinishedRemote,
+      reportedUnfinishedThisSession: sync.reportedUnfinishedThisSession,
+      prefs,
+    });
+
+    if (action.type === "complete") {
+      sendProgressReport({
+        track,
+        generation: sync.generation,
+        positionSec: 0,
+        durationSec: durSec,
+        completed: true,
+        keepalive: false,
+        refreshList: true,
+      });
+      return;
+    }
+
+    if (action.type === "revoke") {
+      const revokedTrackKey = sync.trackKey;
+      const inFlight = sync.inFlightSavePromise;
+      sync.reportedUnfinishedThisSession = false;
+      sync.lastReportedMs = 0;
+      sync.completedReported = true;
+      setContinueListening((previous) =>
+        previous.filter((entry) =>
+          revokedTrackKey
+            ? entry.track_key !== revokedTrackKey && entry.track_id !== track.id
+            : entry.track_id !== track.id,
+        ),
+      );
+      const waitBeforeDelete = inFlight
+        ? inFlight.catch(() => {})
+        : Promise.resolve();
+      void waitBeforeDelete.then(() =>
+        deletePlaybackProgress({
+          track_id: track.id,
+          source: track.source || undefined,
+          source_id: track.source_id || undefined,
+        })
+          .catch(() => {})
+          .finally(() => {
+            void refreshContinueListening();
+          }),
+      );
+      return;
+    }
+
+    if (action.type === "report") {
+      const posMs = Math.round(posSec * 1000);
+      if (
+        !sync.pendingManualSeekFlush &&
+        sync.lastReportedMs > 0 &&
+        Math.abs(posMs - sync.lastReportedMs) < 500
+      ) {
+        return;
+      }
+      sendProgressReport({
+        track,
+        generation: sync.generation,
+        positionSec: posSec,
+        durationSec: durSec,
+        completed: false,
+        keepalive: false,
+        refreshList: true,
+      });
+    }
+  }
   function maybeReportPlaybackProgress(
     positionSec: number,
     durationSec: number,
   ) {
     const sync = progressSyncRef.current;
     const track = sync.track || currentRef.current;
+    const prefs = getContinueListeningPrefs();
     if (
       loginRequiredRef.current ||
+      !isContinueListeningFeatureEnabled(prefs) ||
       !track ||
       !isSyncableWebTrack(track) ||
       sync.generation !== playGeneration.current ||
@@ -1721,18 +2074,34 @@ export function App() {
       return;
     }
     if (shouldMarkProgressCompleted(positionSec, durationSec)) {
-      sendProgressReport({
-        track,
-        generation: sync.generation,
-        positionSec: 0,
-        durationSec,
-        completed: true,
-        refreshList: true,
-      });
+      if (
+        isTrackEligibleForWebProgress(durationSec, prefs) ||
+        sync.hadPriorUnfinishedRemote ||
+        sync.reportedUnfinishedThisSession
+      ) {
+        sendProgressReport({
+          track,
+          generation: sync.generation,
+          positionSec: 0,
+          durationSec,
+          completed: true,
+          refreshList: true,
+        });
+      } else {
+        sync.completedReported = true;
+      }
       return;
     }
     if (!sync.lookupSettled) return;
-    if (!shouldReportWebProgress(positionSec, sync.lastReportedMs, false)) {
+    if (
+      !shouldRecordWebProgress(
+        positionSec,
+        durationSec,
+        sync.lastReportedMs,
+        prefs,
+        false,
+      )
+    ) {
       return;
     }
     sendProgressReport({
@@ -1750,6 +2119,7 @@ export function App() {
   ) {
     if (
       loginRequiredRef.current ||
+      !isContinueListeningFeatureEnabled(getContinueListeningPrefs()) ||
       !isSyncableWebTrack(track) ||
       !element.getAttribute("src") ||
       element.ended
@@ -1785,14 +2155,18 @@ export function App() {
         Number.isFinite(element.duration) && element.duration > 0
           ? element.duration
           : track.duration || 0;
+      const prefs = getContinueListeningPrefs();
+      if (
+        !item.completed &&
+        item.position_ms > 0 &&
+        item.updated_at > sync.lastSyncedUpdatedAt
+      ) {
+        sync.hadPriorUnfinishedRemote = true;
+      }
       if (
         item.updated_at > sync.lastSyncedUpdatedAt &&
         Math.abs(item.position_ms - currentMs) >= 3000 &&
-        shouldAutoResumeProgress(
-          item,
-          durSec,
-          playerPrefsRef.current.resumeMinDurationSec,
-        )
+        shouldAutoResumeProgress(item, durSec, prefs)
       ) {
         const maxTargetSec = durSec > 1 ? durSec - 1 : item.position_ms / 1000;
         const targetSec = Math.max(
@@ -1824,7 +2198,12 @@ export function App() {
       flushCurrentProgress(true);
     },
     syncVisible: () => {
-      if (loginRequiredRef.current) return;
+      if (
+        loginRequiredRef.current ||
+        !isContinueListeningFeatureEnabled(getContinueListeningPrefs())
+      ) {
+        return;
+      }
       if (Date.now() - lastProgressListRefreshAtRef.current >= 2000) {
         void refreshContinueListening();
       }
@@ -1858,9 +2237,11 @@ export function App() {
     };
     document.addEventListener("visibilitychange", onVisibilityChange);
     window.addEventListener("pagehide", onPageHide);
+    window.addEventListener("beforeunload", onPageHide);
     return () => {
       document.removeEventListener("visibilitychange", onVisibilityChange);
       window.removeEventListener("pagehide", onPageHide);
+      window.removeEventListener("beforeunload", onPageHide);
       if (seekReportTimerRef.current !== null) {
         clearTimeout(seekReportTimerRef.current);
         seekReportTimerRef.current = null;
@@ -1872,9 +2253,24 @@ export function App() {
     context: Track[] = [track],
     fromQueue = false,
     preserveShuffle = false,
-    options?: { skipAutoResume?: boolean },
+    options?: {
+      skipAutoResume?: boolean;
+      autoAdvance?: boolean;
+      resumeItem?: PlaybackProgressItem;
+    },
   ) {
-    flushCurrentProgress(false);
+    handleOutgoingTrackBeforePlay(Boolean(options?.autoAdvance));
+    progressSyncRef.current.completedReported = true;
+    audio.current?.pause();
+    playbackPreloader.abortInFlight();
+    activeAudioUrlRef.current = null;
+    // load() can discard the queued pause event; keep failed preparation in sync.
+    setPlaying(false);
+    audio.current?.removeAttribute("src");
+    audio.current?.load();
+    playbackPreloader.releaseActiveBlob();
+    playbackBuffer.reset();
+
     const skipAutoResume =
       Boolean(options?.skipAutoResume) ||
       (autoAdvanceEndedTrackIdRef.current !== null &&
@@ -1894,31 +2290,36 @@ export function App() {
     }
     const generation = ++playGeneration.current;
     historyReportedRef.current = null;
+    const clPrefs = getContinueListeningPrefs();
+    const featureEnabled = isContinueListeningFeatureEnabled(clPrefs);
+    const explicitResumeItem = options?.resumeItem ?? null;
+    const isExplicitResume = Boolean(
+      explicitResumeItem &&
+      !explicitResumeItem.completed &&
+      explicitResumeItem.position_ms > 0,
+    );
     const syncable = !loginRequiredRef.current && isSyncableWebTrack(track);
+    const shouldLookup =
+      syncable && !skipAutoResume && (featureEnabled || isExplicitResume);
     progressSyncRef.current = {
       generation,
       track,
-      trackKey: "",
+      trackKey: explicitResumeItem?.track_key || "",
       lastReportedMs: 0,
-      lastSyncedUpdatedAt: 0,
+      lastSyncedUpdatedAt: explicitResumeItem?.updated_at || 0,
       manualSeek: false,
       pendingManualSeekFlush: false,
-      pendingResumeItem: null,
-      lookupSettled: !syncable || skipAutoResume,
+      pendingResumeItem: isExplicitResume ? explicitResumeItem : null,
+      explicitResume: isExplicitResume,
+      hadPriorUnfinishedRemote: isExplicitResume,
+      reportedUnfinishedThisSession: false,
+      inFlightSavePromise: null,
+      lookupSettled: !shouldLookup,
       metadataReady: false,
       autoResumeApplied: false,
       skipAutoResume,
       completedReported: false,
     };
-    audio.current?.pause();
-    playbackPreloader.abortInFlight();
-    activeAudioUrlRef.current = null;
-    // load() can discard the queued pause event; keep failed preparation in sync.
-    setPlaying(false);
-    audio.current?.removeAttribute("src");
-    audio.current?.load();
-    playbackPreloader.releaseActiveBlob();
-    playbackBuffer.reset();
     currentRef.current = track;
     bufferingRef.current = false;
     setCurrent(track);
@@ -1927,7 +2328,7 @@ export function App() {
     setLines([]);
     playbackClock.set(0);
     setDuration(track.duration);
-    if (syncable && !skipAutoResume) {
+    if (shouldLookup) {
       void lookupPlaybackProgress({
         track_id: track.id,
         source: track.source || undefined,
@@ -1945,11 +2346,25 @@ export function App() {
           sync.trackKey =
             resp.track_key || resp.item?.track_key || sync.trackKey;
           if (resp.found && resp.item) {
+            if (!resp.item.completed && resp.item.position_ms > 0) {
+              sync.hadPriorUnfinishedRemote = true;
+            }
             sync.lastSyncedUpdatedAt = Math.max(
               sync.lastSyncedUpdatedAt,
               resp.item.updated_at || 0,
             );
-            sync.pendingResumeItem = resp.item;
+            if (
+              !sync.pendingResumeItem ||
+              (resp.item.updated_at || 0) >=
+                (sync.pendingResumeItem.updated_at || 0)
+            ) {
+              if (
+                !sync.explicitResume ||
+                (!resp.item.completed && resp.item.position_ms > 0)
+              ) {
+                sync.pendingResumeItem = resp.item;
+              }
+            }
             maybeApplyAutoResume(generation);
           }
         })
@@ -2067,6 +2482,7 @@ export function App() {
     fromQueue: boolean,
     direction = 1,
     canonicalList?: Track[],
+    options?: { autoAdvance?: boolean },
   ) {
     // Try each entry at most once; an unavailable song must not block the queue.
     for (let attempted = 0; attempted < list.length; attempted++) {
@@ -2080,6 +2496,7 @@ export function App() {
           canonicalList ?? list,
           fromQueue,
           Boolean(canonicalList),
+          { autoAdvance: Boolean(options?.autoAdvance) || attempted > 0 },
         )
       )
         return;
@@ -2111,7 +2528,11 @@ export function App() {
           clearTimeout(seekReportTimerRef.current);
           seekReportTimerRef.current = null;
         }
-        if (isSyncableWebTrack(sync.track) && !loginRequiredRef.current) {
+        if (
+          isSyncableWebTrack(sync.track) &&
+          !loginRequiredRef.current &&
+          isContinueListeningFeatureEnabled(getContinueListeningPrefs())
+        ) {
           const targetGeneration = sync.generation;
           seekReportTimerRef.current = setTimeout(() => {
             seekReportTimerRef.current = null;
@@ -2174,6 +2595,7 @@ export function App() {
       resolution.fromQueue,
       direction >= 0 ? 1 : -1,
       resolution.canonicalList,
+      { autoAdvance: Boolean(options?.auto) },
     );
   }
   nextRef.current = () => step(1, { auto: true });
@@ -4345,42 +4767,111 @@ export function App() {
       </div>
     </>
   );
-  const continueListeningProps = {
-    items: continueListening,
-    resumeMinDurationSec,
-    onResume: (item: PlaybackProgressItem) => {
-      const playable = buildPlayableTrackFromProgress(item);
-      void play(playable, [playable], false);
-    },
-    onDismiss: (item: PlaybackProgressItem) => {
-      setContinueListening((previous) =>
-        previous.filter((entry) =>
-          item.track_key
-            ? entry.track_key !== item.track_key
-            : entry.track_id !== item.track_id,
-        ),
-      );
-      void deletePlaybackProgress({
-        track_id: item.track_id || item.track_key,
-        source: item.source || undefined,
-        source_id: item.source_id || undefined,
-      })
-        .then(() => {
+  const confirmClearAllContinueListening = useCallback(() => {
+    setManagementError("");
+    setConfirmation({
+      title: "清空全部继续收听记录",
+      description:
+        "将清除服务端保存的全部播放进度与断点记录（跨端生效），清空后无法恢复，确定继续吗？",
+      run: async () => {
+        setManaging(true);
+        setManagementError("");
+        try {
+          const res = await clearAllPlaybackProgress();
+          setContinueListening([]);
           const sync = progressSyncRef.current;
-          if (sync.trackKey && sync.trackKey === item.track_key) {
-            sync.lastReportedMs = 0;
-            sync.lastSyncedUpdatedAt = 0;
-          }
-        })
-        .catch((error) => {
-          void refreshContinueListening();
-          fail(error);
-        });
-    },
-    onChangeResumeMinDurationSec: (seconds: number) => {
-      updatePlayerPrefs({ resumeMinDurationSec: seconds }, { debounceMs: 0 });
-    },
-  };
+          sync.lastReportedMs = 0;
+          sync.lastSyncedUpdatedAt = 0;
+          sync.hadPriorUnfinishedRemote = false;
+          sync.reportedUnfinishedThisSession = false;
+          sync.pendingResumeItem = null;
+          setConfirmation(null);
+          const count =
+            typeof res?.deleted_count === "number" ? res.deleted_count : 0;
+          setNotice(
+            count > 0
+              ? `已清空全部继续收听记录（共 ${count} 条）`
+              : "已清空全部继续收听记录",
+          );
+        } catch (error) {
+          setManagementError(
+            error instanceof Error ? error.message : String(error),
+          );
+        } finally {
+          setManaging(false);
+        }
+      },
+    });
+  }, []);
+  const visibleContinueListening = useMemo(
+    () =>
+      filterVisibleContinueListeningItems(
+        continueListening,
+        continueListeningPrefs,
+      ),
+    [continueListening, continueListeningPrefs],
+  );
+  const activeContinueListeningProps =
+    isContinueListeningFeatureEnabled(continueListeningPrefs) &&
+    continueListeningPrefs.showEntry &&
+    visibleContinueListening.length > 0
+      ? {
+          items: visibleContinueListening,
+          resumeMinDurationSec: effectiveResumeMinDurationSec(
+            continueListeningPrefs,
+          ),
+          onResume: (item: PlaybackProgressItem) => {
+            const playable = buildPlayableTrackFromProgress(item);
+            void play(playable, [playable], false, false, { resumeItem: item });
+          },
+          onDismiss: (item: PlaybackProgressItem) => {
+            setContinueListening((previous) =>
+              previous.filter((entry) =>
+                item.track_key
+                  ? entry.track_key !== item.track_key
+                  : entry.track_id !== item.track_id,
+              ),
+            );
+            void deletePlaybackProgress({
+              track_id: item.track_id || item.track_key,
+              source: item.source || undefined,
+              source_id: item.source_id || undefined,
+            })
+              .then(() => {
+                const sync = progressSyncRef.current;
+                const sameTrack =
+                  (sync.trackKey && sync.trackKey === item.track_key) ||
+                  (sync.track?.id && sync.track.id === item.track_id);
+                if (sameTrack) {
+                  sync.lastReportedMs = 0;
+                  sync.lastSyncedUpdatedAt = 0;
+                  sync.hadPriorUnfinishedRemote = false;
+                  sync.reportedUnfinishedThisSession = false;
+                  sync.pendingResumeItem = null;
+                }
+              })
+              .catch((error) => {
+                void refreshContinueListening();
+                fail(error);
+              });
+          },
+          onChangeResumeMinDurationSec: (seconds: number) => {
+            updatePlayerPrefs(
+              { resumeMinDurationSec: seconds },
+              { debounceMs: 0 },
+            );
+          },
+          onClearAll: confirmClearAllContinueListening,
+          onOpenSettings: () => {
+            openSettings("engine");
+            requestAnimationFrame(() => {
+              document
+                .getElementById("continue-listening-settings-title")
+                ?.scrollIntoView({ behavior: "smooth", block: "start" });
+            });
+          },
+        }
+      : undefined;
   return (
     <>
       <audio
@@ -4546,11 +5037,16 @@ export function App() {
           const pos = Math.max(element?.currentTime || 0, dur);
           maybeReportListeningHistory(pos, dur);
           const endedTrack = currentRef.current;
+          const endedPrefs = getContinueListeningPrefs();
           if (
             endedTrack &&
             isSyncableWebTrack(endedTrack) &&
             !progressSyncRef.current.completedReported &&
-            progressSyncRef.current.generation === playGeneration.current
+            progressSyncRef.current.generation === playGeneration.current &&
+            isContinueListeningFeatureEnabled(endedPrefs) &&
+            (isTrackEligibleForWebProgress(dur, endedPrefs) ||
+              progressSyncRef.current.hadPriorUnfinishedRemote ||
+              progressSyncRef.current.reportedUnfinishedThisSession)
           ) {
             sendProgressReport({
               track: endedTrack,
@@ -5063,7 +5559,7 @@ export function App() {
               volumeControl={volumeControl}
               playbackRate={playbackRate}
               queueListContent={renderQueueList(false)}
-              continueListening={continueListeningProps}
+              continueListening={activeContinueListeningProps}
               onBack={() => setView(returnView)}
               onTogglePlay={() => void toggle()}
               onSeek={seek}
@@ -5602,7 +6098,7 @@ export function App() {
               setTab={setLibraryTab}
               initialJobFocus={libraryJobFocus}
               onClearJobFocus={() => setLibraryJobFocus(null)}
-              continueListening={continueListeningProps}
+              continueListening={activeContinueListeningProps}
               openSettings={openSettings}
               files={files}
               selected={selectedFiles}
@@ -5694,6 +6190,10 @@ export function App() {
               preloadSizeMb={preloadSizeMb}
               preloadPercent={preloadPercent}
               onChangePreloadPrefs={updatePlayerPrefs}
+              continueListeningPrefs={continueListeningPrefs}
+              continueListeningCount={continueListening.length}
+              onChangeContinueListeningPrefs={updatePlayerPrefs}
+              onClearAllContinueListening={confirmClearAllContinueListening}
             />
           )}
           {view === "logs" && <RuntimeLogs active={!loginRequired} />}

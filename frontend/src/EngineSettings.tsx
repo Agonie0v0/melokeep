@@ -1,6 +1,19 @@
 import { useEffect, useMemo, useState, type CSSProperties } from "react";
-import { Check, Gauge, Search } from "lucide-react";
+import { Check, Gauge, History, Search, Trash2 } from "lucide-react";
 import { api } from "./api";
+import {
+  DEFAULT_CONTINUE_LISTENING_PREFS,
+  MIN_RECORD_POSITION_OPTIONS,
+  RESUME_MIN_DURATION_OPTIONS,
+  effectiveResumeMinDurationSec,
+  formatMinRecordPositionLabel,
+  formatResumeMinDurationLabel,
+  formatResumeMinDurationShortLabel,
+  isContinueListeningFeatureEnabled,
+  normalizeContinueListeningPrefs,
+  sanitizeMinRecordPositionSec,
+  type ContinueListeningPrefs,
+} from "./playback-progress";
 import { PluginSettings } from "./PluginSettings";
 import {
   DEFAULT_PRELOAD_MODE,
@@ -299,6 +312,265 @@ function PreloadSettingsSection({
   );
 }
 
+type ContinueListeningPatch = Partial<
+  Pick<
+    LocalPlayerState,
+    | "continueListeningEnabled"
+    | "resumeMinDurationSec"
+    | "continueListeningShowEntry"
+    | "continueListeningAutoResume"
+    | "continueListeningRecordOnSkip"
+    | "continueListeningMinPositionSec"
+  >
+>;
+
+function ContinueListeningSettingsSection({
+  prefs,
+  recordCount = 0,
+  onChangePrefs,
+  onClearAll,
+}: {
+  prefs: ContinueListeningPrefs;
+  recordCount?: number;
+  onChangePrefs?: (
+    patch: ContinueListeningPatch,
+    options?: { debounceMs?: number },
+  ) => void;
+  onClearAll?: () => void;
+}) {
+  const cleanPrefs = normalizeContinueListeningPrefs(prefs);
+  const featureEnabled = isContinueListeningFeatureEnabled(cleanPrefs);
+  const effectiveThreshold = effectiveResumeMinDurationSec(cleanPrefs);
+  const thresholdOptions: number[] = RESUME_MIN_DURATION_OPTIONS.includes(
+    effectiveThreshold as (typeof RESUME_MIN_DURATION_OPTIONS)[number],
+  )
+    ? [...RESUME_MIN_DURATION_OPTIONS]
+    : [...RESUME_MIN_DURATION_OPTIONS, effectiveThreshold];
+  const minPosSec = sanitizeMinRecordPositionSec(
+    cleanPrefs.minRecordPositionSec,
+  );
+  const minPosOptions: number[] = MIN_RECORD_POSITION_OPTIONS.includes(
+    minPosSec as (typeof MIN_RECORD_POSITION_OPTIONS)[number],
+  )
+    ? [...MIN_RECORD_POSITION_OPTIONS]
+    : [...MIN_RECORD_POSITION_OPTIONS, minPosSec].sort((a, b) => a - b);
+
+  return (
+    <section
+      className="settings-section settings-continue-listening"
+      aria-labelledby="continue-listening-settings-title"
+    >
+      <div className="preload-settings-head">
+        <div>
+          <h2 id="continue-listening-settings-title">
+            <History size={17} aria-hidden="true" />
+            <span>继续收听与断点续播</span>
+            <small>即时生效</small>
+          </h2>
+          <p className="setting-help">
+            默认仅对 ≥10
+            分钟的长音频（有声书、播客等）记录与续播进度，手动提前切歌默认不写入断点，避免误记。
+          </p>
+        </div>
+      </div>
+
+      <div className="continue-settings-list">
+        <label className="continue-setting-row">
+          <span className="continue-setting-copy">
+            <strong>启用继续收听与进度同步</strong>
+            <small>
+              关闭后停止跨端读写播放进度，并自动隐藏「继续收听」板块
+            </small>
+          </span>
+          <span className="appearance-switch">
+            <input
+              type="checkbox"
+              aria-label="启用继续收听与进度同步"
+              checked={featureEnabled}
+              onChange={(e) =>
+                onChangePrefs?.(
+                  { continueListeningEnabled: e.target.checked },
+                  { debounceMs: 0 },
+                )
+              }
+            />
+            <span className="appearance-switch-slider" aria-hidden="true" />
+          </span>
+        </label>
+
+        <div className="continue-setting-block">
+          <div className="continue-setting-block-head">
+            <span className="continue-setting-copy">
+              <strong>生效音频时长门槛</strong>
+              <small>
+                仅对达到该时长的音频同步与展示断点；选择「关闭」等价于关闭总开关
+              </small>
+            </span>
+            <span className="continue-setting-value">
+              {formatResumeMinDurationLabel(effectiveThreshold)}
+            </span>
+          </div>
+          <div
+            className="preload-presets"
+            role="group"
+            aria-label="生效音频时长门槛"
+          >
+            {thresholdOptions.map((sec) => {
+              const active = effectiveThreshold === sec;
+              return (
+                <button
+                  key={sec}
+                  type="button"
+                  className={`preload-preset-chip ${active ? "active" : ""}`}
+                  aria-pressed={active}
+                  onClick={() =>
+                    onChangePrefs?.(
+                      { resumeMinDurationSec: sec },
+                      { debounceMs: 0 },
+                    )
+                  }
+                >
+                  {formatResumeMinDurationShortLabel(sec)}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {featureEnabled && (
+          <>
+            <label className="continue-setting-row">
+              <span className="continue-setting-copy">
+                <strong>显示继续收听板块</strong>
+                <small>在音乐库与播放页空态展示「继续收听」快捷卡片</small>
+              </span>
+              <span className="appearance-switch">
+                <input
+                  type="checkbox"
+                  aria-label="显示继续收听板块"
+                  checked={cleanPrefs.showEntry}
+                  onChange={(e) =>
+                    onChangePrefs?.(
+                      { continueListeningShowEntry: e.target.checked },
+                      { debounceMs: 0 },
+                    )
+                  }
+                />
+                <span className="appearance-switch-slider" aria-hidden="true" />
+              </span>
+            </label>
+
+            <label className="continue-setting-row">
+              <span className="continue-setting-copy">
+                <strong>普通点播自动跳转断点</strong>
+                <small>
+                  从搜索、歌单或音乐库点播时自动续播；从「继续收听」点入始终续播
+                </small>
+              </span>
+              <span className="appearance-switch">
+                <input
+                  type="checkbox"
+                  aria-label="普通点播自动跳转断点"
+                  checked={cleanPrefs.autoResumeOnPlay}
+                  onChange={(e) =>
+                    onChangePrefs?.(
+                      { continueListeningAutoResume: e.target.checked },
+                      { debounceMs: 0 },
+                    )
+                  }
+                />
+                <span className="appearance-switch-slider" aria-hidden="true" />
+              </span>
+            </label>
+
+            <label className="continue-setting-row">
+              <span className="continue-setting-copy">
+                <strong>手动切歌时保存进度</strong>
+                <small>
+                  关闭时提前点下一首或换歌不会写入断点，并自动撤销本次临时进度
+                </small>
+              </span>
+              <span className="appearance-switch">
+                <input
+                  type="checkbox"
+                  aria-label="手动切歌时保存进度"
+                  checked={cleanPrefs.recordOnManualSkip}
+                  onChange={(e) =>
+                    onChangePrefs?.(
+                      { continueListeningRecordOnSkip: e.target.checked },
+                      { debounceMs: 0 },
+                    )
+                  }
+                />
+                <span className="appearance-switch-slider" aria-hidden="true" />
+              </span>
+            </label>
+
+            <div className="continue-setting-block">
+              <div className="continue-setting-block-head">
+                <span className="continue-setting-copy">
+                  <strong>最短有效收听时长</strong>
+                  <small>
+                    播放满该时长后才开始写入断点（暂停、切后台与拖动进度同样受此门槛约束）
+                  </small>
+                </span>
+                <span className="continue-setting-value">
+                  {formatMinRecordPositionLabel(minPosSec)}
+                </span>
+              </div>
+              <div
+                className="preload-presets"
+                role="group"
+                aria-label="最短有效收听时长"
+              >
+                {minPosOptions.map((sec) => {
+                  const active = minPosSec === sec;
+                  return (
+                    <button
+                      key={sec}
+                      type="button"
+                      className={`preload-preset-chip ${active ? "active" : ""}`}
+                      aria-pressed={active}
+                      onClick={() =>
+                        onChangePrefs?.(
+                          { continueListeningMinPositionSec: sec },
+                          { debounceMs: 0 },
+                        )
+                      }
+                    >
+                      {formatMinRecordPositionLabel(sec)}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </>
+        )}
+
+        <div className="continue-setting-footer">
+          <span className="continue-setting-copy">
+            <strong>清理服务端断点</strong>
+            <small>
+              {recordCount > 0
+                ? `当前已同步 ${recordCount} 条未播完记录，清空后跨端生效`
+                : "清除服务端保存的全部继续收听与断点进度记录"}
+            </small>
+          </span>
+          <button
+            type="button"
+            className="secondary continue-clear-btn"
+            disabled={!onClearAll}
+            onClick={() => onClearAll?.()}
+          >
+            <Trash2 size={14} aria-hidden="true" />
+            <span>清空全部继续收听记录</span>
+          </button>
+        </div>
+      </div>
+    </section>
+  );
+}
+
 export function EngineSettings({
   sources,
   saved,
@@ -306,6 +578,10 @@ export function EngineSettings({
   preloadSizeMb = DEFAULT_PRELOAD_SIZE_MB,
   preloadPercent = DEFAULT_PRELOAD_PERCENT,
   onChangePreloadPrefs,
+  continueListeningPrefs = DEFAULT_CONTINUE_LISTENING_PREFS,
+  continueListeningCount = 0,
+  onChangeContinueListeningPrefs,
+  onClearAllContinueListening,
 }: {
   sources: AvailableSource[];
   saved: () => Promise<void>;
@@ -318,6 +594,13 @@ export function EngineSettings({
     >,
     options?: { debounceMs?: number },
   ) => void;
+  continueListeningPrefs?: ContinueListeningPrefs;
+  continueListeningCount?: number;
+  onChangeContinueListeningPrefs?: (
+    patch: ContinueListeningPatch,
+    options?: { debounceMs?: number },
+  ) => void;
+  onClearAllContinueListening?: () => void;
 }) {
   const [config, setConfig] = useState<EngineConfig | null>(null);
   const [error, setError] = useState("");
@@ -455,6 +738,12 @@ export function EngineSettings({
           preloadSizeMb={preloadSizeMb}
           preloadPercent={preloadPercent}
           onChangePreloadPrefs={onChangePreloadPrefs}
+        />
+        <ContinueListeningSettingsSection
+          prefs={continueListeningPrefs}
+          recordCount={continueListeningCount}
+          onChangePrefs={onChangeContinueListeningPrefs}
+          onClearAll={onClearAllContinueListening}
         />
         <PluginSettings onChanged={saved} />
       </div>
@@ -925,6 +1214,12 @@ export function EngineSettings({
         preloadSizeMb={preloadSizeMb}
         preloadPercent={preloadPercent}
         onChangePreloadPrefs={onChangePreloadPrefs}
+      />
+      <ContinueListeningSettingsSection
+        prefs={continueListeningPrefs}
+        recordCount={continueListeningCount}
+        onChangePrefs={onChangeContinueListeningPrefs}
+        onClearAll={onClearAllContinueListening}
       />
       <PluginSettings onChanged={saved} />
     </div>
