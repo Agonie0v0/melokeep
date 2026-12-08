@@ -3,6 +3,7 @@
 package io.github.agonie0v0.melokeep.ios
 
 import com.russhwolf.settings.Settings
+import io.github.agonie0v0.melokeep.shared.MeloContinueListeningPrefs
 import io.github.agonie0v0.melokeep.shared.MeloPlaybackBufferMetrics
 import io.github.agonie0v0.melokeep.shared.MeloPlaybackProgress
 import io.github.agonie0v0.melokeep.shared.MeloPlaybackProgressController
@@ -34,6 +35,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -111,6 +113,7 @@ import platform.MediaPlayer.MPRemoteCommandCenter
 import platform.MediaPlayer.MPRemoteCommandHandlerStatusCommandFailed
 import platform.MediaPlayer.MPRemoteCommandHandlerStatusSuccess
 import platform.UIKit.UIApplication
+import platform.UIKit.UIApplicationDidEnterBackgroundNotification
 import platform.UIKit.UIBackgroundTaskIdentifier
 import platform.UIKit.UIBackgroundTaskInvalid
 import platform.UIKit.UIImage
@@ -280,7 +283,13 @@ class IosAudioPlayer(
 	@kotlin.concurrent.Volatile
 	private var activeProgressDescriptor: IosTrackProgressDescriptor? = null
 	@kotlin.concurrent.Volatile
+	private var pendingExplicitResumePositionMs: Long? = null
+	@kotlin.concurrent.Volatile
 	private var pendingAutoResumeItem: MeloPlaybackProgress? = null
+	@kotlin.concurrent.Volatile
+	private var hadPriorUnfinishedRemoteProgress = false
+	@kotlin.concurrent.Volatile
+	private var reportedUnfinishedThisSession = false
 	@kotlin.concurrent.Volatile
 	private var manualSeekInCurrent = false
 	@kotlin.concurrent.Volatile
@@ -295,6 +304,10 @@ class IosAudioPlayer(
 	private var progressLookupJob: Job? = null
 	private var resumeCheckJob: Job? = null
 	private var seekDebounceJob: Job? = null
+	@kotlin.concurrent.Volatile
+	private var activeTrackProgressJob: Job? = null
+	@kotlin.concurrent.Volatile
+	private var activeTrackProgressItemId: String? = null
 
 	// 以下缓冲与网速采样字段仅在主队列 (main queue) 读写
 	private var activePlayerItem: AVPlayerItem? = null
@@ -431,6 +444,16 @@ class IosAudioPlayer(
 			val endedItem = note?.`object` as? AVPlayerItem ?: return@addObserverForName
 			if (endedItem === queuePlayer.currentItem) {
 				handleItemDidPlayToEnd()
+			}
+		}
+
+		notificationObservers += center.addObserverForName(
+			name = UIApplicationDidEnterBackgroundNotification,
+			`object` = null,
+			queue = NSOperationQueue.mainQueue,
+		) { _ ->
+			if (_state.value.currentTrack != null) {
+				flushCurrentProgress(force = true, refreshListAfter = true, manualSkip = false)
 			}
 		}
 	}
@@ -588,7 +611,7 @@ class IosAudioPlayer(
 			}
 
 			checkAndSubmitScrobble(resolvedDurMs)
-			if (pendingAutoResumeItem != null &&
+			if ((pendingExplicitResumePositionMs != null || pendingAutoResumeItem != null) &&
 				avItemReadyGeneration == progressGeneration &&
 				!manualSeekInCurrent &&
 				(isPlaying || (!itemDurSec.isNaN() && !itemDurSec.isInfinite() && itemDurSec > 0.0))
@@ -603,9 +626,13 @@ class IosAudioPlayer(
 		}
 	}
 
-	fun playQueue(tracks: List<IosTrackItem>, startIndex: Int = 0) {
+	fun playQueue(
+		tracks: List<IosTrackItem>,
+		startIndex: Int = 0,
+		initialPositionMs: Long? = null,
+	) {
 		if (tracks.isEmpty()) return
-		flushCurrentProgress(force = true, refreshListAfter = true)
+		flushCurrentProgress(force = true, refreshListAfter = true, manualSkip = true)
 		val clampedIndex = startIndex.coerceIn(0, tracks.lastIndex)
 		val pickedTrack = tracks[clampedIndex]
 		unshuffledQueue = tracks
@@ -625,11 +652,14 @@ class IosAudioPlayer(
 				errorMessage = null,
 			)
 		}
-		loadAndPlayTrackAt(activeIndex)
+		loadAndPlayTrackAt(activeIndex, initialPositionMs = initialPositionMs)
 	}
 
-	fun playSingle(track: IosTrackItem) {
-		playQueue(listOf(track), 0)
+	fun playSingle(
+		track: IosTrackItem,
+		initialPositionMs: Long? = null,
+	) {
+		playQueue(listOf(track), 0, initialPositionMs = initialPositionMs)
 	}
 
 	fun playNext(track: IosTrackItem) {
@@ -673,7 +703,7 @@ class IosAudioPlayer(
 	fun skipToQueueIndex(index: Int) {
 		val queue = _state.value.queue
 		if (index !in queue.indices) return
-		flushCurrentProgress(force = true, refreshListAfter = true)
+		flushCurrentProgress(force = true, refreshListAfter = true, manualSkip = true)
 		_state.update { it.copy(currentIndex = index) }
 		loadAndPlayTrackAt(index)
 	}
@@ -690,7 +720,7 @@ class IosAudioPlayer(
 			return
 		}
 		if (index == current.currentIndex) {
-			flushCurrentProgress(force = true, refreshListAfter = true)
+			flushCurrentProgress(force = true, refreshListAfter = true, manualSkip = true)
 		}
 		val newIndex = when {
 			index < current.currentIndex -> current.currentIndex - 1
@@ -720,14 +750,17 @@ class IosAudioPlayer(
 	}
 
 	fun clearQueue() {
-		flushCurrentProgress(force = true, refreshListAfter = true)
+		flushCurrentProgress(force = true, refreshListAfter = true, manualSkip = true)
 		progressGeneration++
 		avItemReadyGeneration = -1L
 		autoResumeInFlightGeneration = -1L
 		autoResumeAttempts = 0
 		lastAutoResumeAttemptMs = 0L
 		activeProgressDescriptor = null
+		pendingExplicitResumePositionMs = null
 		pendingAutoResumeItem = null
+		hadPriorUnfinishedRemoteProgress = false
+		reportedUnfinishedThisSession = false
 		manualSeekInCurrent = false
 		completedCurrent = false
 		lastReportedProgressMs = -1L
@@ -780,13 +813,13 @@ class IosAudioPlayer(
 	fun next() {
 		val current = _state.value
 		if (current.queue.isEmpty()) return
-		flushScrobbleOnTrackChange()
-		flushCurrentProgress(force = true, refreshListAfter = true)
 		val nextIndex = when {
 			current.currentIndex + 1 < current.queue.size -> current.currentIndex + 1
 			current.repeatMode == IosRepeatMode.ALL -> 0
 			else -> return
 		}
+		flushScrobbleOnTrackChange()
+		flushCurrentProgress(force = true, refreshListAfter = true, manualSkip = true)
 		_state.update { it.copy(currentIndex = nextIndex) }
 		loadAndPlayTrackAt(nextIndex)
 	}
@@ -798,13 +831,13 @@ class IosAudioPlayer(
 			seekTo(0L)
 			return
 		}
-		flushScrobbleOnTrackChange()
-		flushCurrentProgress(force = true, refreshListAfter = true)
 		val prevIndex = when {
 			current.currentIndex - 1 >= 0 -> current.currentIndex - 1
 			current.repeatMode == IosRepeatMode.ALL -> current.queue.lastIndex
 			else -> 0
 		}
+		flushScrobbleOnTrackChange()
+		flushCurrentProgress(force = true, refreshListAfter = true, manualSkip = true)
 		_state.update { it.copy(currentIndex = prevIndex) }
 		loadAndPlayTrackAt(prevIndex)
 	}
@@ -812,6 +845,7 @@ class IosAudioPlayer(
 	fun seekTo(positionMs: Long) {
 		manualSeekInCurrent = true
 		autoResumeInFlightGeneration = -1L
+		pendingExplicitResumePositionMs = null
 		pendingAutoResumeItem = null
 		progressLookupJob?.cancel()
 		progressLookupJob = null
@@ -830,6 +864,7 @@ class IosAudioPlayer(
 
 		val desc = activeProgressDescriptor ?: return
 		if (!isMeloAuthenticated()) return
+		if (!currentContinueListeningPrefs().isFeatureEnabled) return
 		val gen = progressGeneration
 		seekDebounceJob?.cancel()
 		seekDebounceJob = scope.launch {
@@ -837,20 +872,31 @@ class IosAudioPlayer(
 			if (!isActive || progressGeneration != gen || activeProgressDescriptor?.itemId != desc.itemId) {
 				return@launch
 			}
+			val latestPrefs = currentContinueListeningPrefs()
+			if (!latestPrefs.isFeatureEnabled) return@launch
 			val latestDur = currentSyncedDurationMs(desc)
-			if (clamped < 1_000L && latestDur <= 0L) {
-				return@launch
-			}
 			val isDone = MeloPlaybackProgressPolicy.shouldMarkCompleted(clamped, latestDur)
-			completedCurrent = isDone
-			flushCurrentProgress(
-				force = true,
-				completedOverride = isDone,
-				positionOverrideMs = if (isDone) 0L else clamped,
-				durationOverrideMs = latestDur,
-				refreshListAfter = true,
-				explicitManualSeek = true,
-			)
+			if (isDone) {
+				completedCurrent = true
+				flushCurrentProgress(
+					force = true,
+					completedOverride = true,
+					positionOverrideMs = 0L,
+					durationOverrideMs = latestDur,
+					refreshListAfter = true,
+					manualSkip = false,
+				)
+			} else {
+				completedCurrent = false
+				flushCurrentProgress(
+					force = true,
+					completedOverride = false,
+					positionOverrideMs = clamped,
+					durationOverrideMs = latestDur,
+					refreshListAfter = true,
+					manualSkip = false,
+				)
+			}
 		}
 	}
 
@@ -1423,7 +1469,10 @@ class IosAudioPlayer(
 		_state.update { it.copy(errorMessage = null, noticeMessage = null) }
 	}
 
-	private fun loadAndPlayTrackAt(index: Int) {
+	private fun loadAndPlayTrackAt(
+		index: Int,
+		initialPositionMs: Long? = null,
+	) {
 		val track = _state.value.queue.getOrNull(index) ?: return
 		loadJob?.cancel()
 		lyricsJob?.cancel()
@@ -1434,12 +1483,16 @@ class IosAudioPlayer(
 		seekDebounceJob?.cancel()
 		seekDebounceJob = null
 
+		val normalizedInitialPosMs = initialPositionMs?.takeIf { it > 0L }
 		val trackProgressGen = ++progressGeneration
 		avItemReadyGeneration = -1L
 		autoResumeInFlightGeneration = -1L
 		autoResumeAttempts = 0
 		lastAutoResumeAttemptMs = 0L
+		pendingExplicitResumePositionMs = normalizedInitialPosMs
 		pendingAutoResumeItem = null
+		hadPriorUnfinishedRemoteProgress = normalizedInitialPosMs != null
+		reportedUnfinishedThisSession = false
 		manualSeekInCurrent = false
 		completedCurrent = false
 		lastReportedProgressMs = -1L
@@ -1482,7 +1535,12 @@ class IosAudioPlayer(
 			}
 		}
 
-		if (syncDesc != null && isMeloAuthenticated()) {
+		val continuePrefs = currentContinueListeningPrefs()
+		if (normalizedInitialPosMs == null &&
+			syncDesc != null &&
+			isMeloAuthenticated() &&
+			continuePrefs.isFeatureEnabled
+		) {
 			progressLookupJob = scope.launch {
 				val resp = try {
 					subsonicManager.meloApiClient.lookupPlaybackProgress(
@@ -1496,15 +1554,28 @@ class IosAudioPlayer(
 					null
 				}
 				val item = resp?.item ?: return@launch
-				if (!isActive || progressGeneration != trackProgressGen || manualSeekInCurrent) {
+				if (!isActive || progressGeneration != trackProgressGen) {
 					return@launch
+				}
+				if (!item.completed && item.positionMs > 0L) {
+					hadPriorUnfinishedRemoteProgress = true
 				}
 				if (item.updatedAt > lastSyncedUpdatedAt) {
 					lastSyncedUpdatedAt = item.updatedAt
 				}
-				pendingAutoResumeItem = item
-				runOnMain {
-					maybeApplyAutoResumeOnMain(trackProgressGen)
+				if (manualSeekInCurrent) {
+					return@launch
+				}
+				val latestPrefs = currentContinueListeningPrefs()
+				val resolvedDur = item.durationMs.coerceAtLeast(currentSyncedDurationMs(syncDesc))
+				if (latestPrefs.isFeatureEnabled &&
+					latestPrefs.autoResumeOnPlay &&
+					(resolvedDur <= 0L || MeloPlaybackProgressPolicy.shouldAutoResume(item, resolvedDur, latestPrefs))
+				) {
+					pendingAutoResumeItem = item
+					runOnMain {
+						maybeApplyAutoResumeOnMain(trackProgressGen)
+					}
 				}
 			}
 		}
@@ -1627,6 +1698,7 @@ class IosAudioPlayer(
 			positionOverrideMs = 0L,
 			durationOverrideMs = finalDur,
 			refreshListAfter = true,
+			manualSkip = false,
 		)
 		if (!activeScrobbleReported && activeScrobbleTrackId == track.id) {
 			activeScrobbleReported = true
@@ -1653,7 +1725,10 @@ class IosAudioPlayer(
 			accumulatedPlayedMs = 0L
 			completedCurrent = false
 			manualSeekInCurrent = false
+			pendingExplicitResumePositionMs = null
 			pendingAutoResumeItem = null
+			hadPriorUnfinishedRemoteProgress = false
+			reportedUnfinishedThisSession = false
 			lastReportedProgressMs = -1L
 			lastPeriodicUploadMs = currentEpochMs()
 			performSeekOnMain(0L)
@@ -1756,6 +1831,9 @@ class IosAudioPlayer(
 
 	private fun isMeloAuthenticated(): Boolean =
 		subsonicManager.meloApiClient.settingsStore.currentConfig().isAuthenticated
+
+	private fun currentContinueListeningPrefs(): MeloContinueListeningPrefs =
+		subsonicManager.meloApiClient.settingsStore.continueListeningPrefs.value
 
 	private fun currentSyncedPositionMs(): Long =
 		_progressFlow.value.positionMs.coerceAtLeast(lastObservedPositionMs).coerceAtLeast(0L)
@@ -1873,19 +1951,35 @@ class IosAudioPlayer(
 		) {
 			return
 		}
-		val item = pendingAutoResumeItem ?: return
 		val track = _state.value.currentTrack ?: return
-		val desc = activeProgressDescriptor ?: return
-		if (desc.itemId != track.id) return
+		val explicitTargetMs = pendingExplicitResumePositionMs?.takeIf { it > 0L }
+		val targetMs: Long
+		val isExplicitResume: Boolean
+		if (explicitTargetMs != null) {
+			val dur = currentSyncedDurationMs(activeProgressDescriptor).coerceAtLeast(track.durationMs)
+			targetMs = if (dur > 0L) {
+				explicitTargetMs.coerceAtMost((dur - 1_000L).coerceAtLeast(0L))
+			} else {
+				explicitTargetMs
+			}
+			isExplicitResume = true
+		} else {
+			val item = pendingAutoResumeItem ?: return
+			val desc = activeProgressDescriptor ?: return
+			if (desc.itemId != track.id) return
 
-		val minResumeSec = subsonicManager.meloApiClient.settingsStore.resumeMinDurationSec.value
-		val dur = item.durationMs.coerceAtLeast(track.durationMs).coerceAtLeast(_state.value.durationMs)
-		if (!MeloPlaybackProgressPolicy.shouldAutoResume(item, dur, minResumeSec)) {
-			pendingAutoResumeItem = null
-			return
+			val prefs = currentContinueListeningPrefs()
+			val dur = item.durationMs.coerceAtLeast(track.durationMs).coerceAtLeast(_state.value.durationMs)
+			if (!MeloPlaybackProgressPolicy.shouldAutoResume(item, dur, prefs)) {
+				pendingAutoResumeItem = null
+				return
+			}
+			targetMs = item.positionMs
+			isExplicitResume = false
 		}
 		val now = currentEpochMs()
 		if (autoResumeAttempts >= 10) {
+			pendingExplicitResumePositionMs = null
 			pendingAutoResumeItem = null
 			return
 		}
@@ -1896,7 +1990,6 @@ class IosAudioPlayer(
 		lastAutoResumeAttemptMs = now
 		autoResumeInFlightGeneration = expectedGen
 
-		val targetMs = item.positionMs
 		applySeekStateLocally(targetMs)
 		queuePlayer.seekToTime(
 			time = CMTimeMakeWithSeconds(targetMs / 1000.0, 600),
@@ -1914,13 +2007,15 @@ class IosAudioPlayer(
 					return@runOnMain
 				}
 				if (finished) {
+					pendingExplicitResumePositionMs = null
 					pendingAutoResumeItem = null
 					lastReportedProgressMs = targetMs
 					applySeekStateLocally(targetMs)
 					val clock = MeloPlaybackProgressPolicy.formatClock(targetMs)
+					val notice = if (isExplicitResume) "已继续收听：$clock" else "已同步续播至 $clock"
 					_state.update { current ->
 						if (current.currentTrack?.id == track.id) {
-							current.copy(noticeMessage = "已同步续播至 $clock")
+							current.copy(noticeMessage = notice)
 						} else {
 							current
 						}
@@ -1936,6 +2031,8 @@ class IosAudioPlayer(
 	private fun scheduleRemoteAdvanceCheckOnResume() {
 		val desc = activeProgressDescriptor ?: return
 		if (!isMeloAuthenticated()) return
+		val initialPrefs = currentContinueListeningPrefs()
+		if (!initialPrefs.isFeatureEnabled || !initialPrefs.autoResumeOnPlay) return
 		val gen = progressGeneration
 		val localPosSnapshot = currentSyncedPositionMs()
 		resumeCheckJob?.cancel()
@@ -1955,12 +2052,15 @@ class IosAudioPlayer(
 			if (!isActive || progressGeneration != gen || activeProgressDescriptor?.itemId != desc.itemId) {
 				return@launch
 			}
+			if (!item.completed && item.positionMs > 0L) {
+				hadPriorUnfinishedRemoteProgress = true
+			}
 			if (item.updatedAt <= lastSyncedUpdatedAt) return@launch
 			lastSyncedUpdatedAt = item.updatedAt
 
-			val minResumeSec = subsonicManager.meloApiClient.settingsStore.resumeMinDurationSec.value
+			val prefs = currentContinueListeningPrefs()
 			val dur = item.durationMs.coerceAtLeast(currentSyncedDurationMs(desc))
-			if (!MeloPlaybackProgressPolicy.shouldAutoResume(item, dur, minResumeSec)) {
+			if (!MeloPlaybackProgressPolicy.shouldAutoResume(item, dur, prefs)) {
 				return@launch
 			}
 			if (abs(item.positionMs - localPosSnapshot) < MeloPlaybackProgressPolicy.RESUME_STALE_DIFF_MS) {
@@ -1990,23 +2090,45 @@ class IosAudioPlayer(
 	private fun maybeReportPeriodicProgress(isPlaying: Boolean, posMs: Long, durMs: Long) {
 		if (!isPlaying || completedCurrent) return
 		if (activeProgressDescriptor == null || !isMeloAuthenticated()) return
-		if (progressLookupJob?.isActive == true || pendingAutoResumeItem != null) return
+		if (progressLookupJob?.isActive == true ||
+			pendingAutoResumeItem != null ||
+			pendingExplicitResumePositionMs != null
+		) {
+			return
+		}
+		val prefs = currentContinueListeningPrefs()
+		if (!prefs.isFeatureEnabled) return
 
 		val now = currentEpochMs()
 		if (now - lastPeriodicUploadMs < MeloPlaybackProgressPolicy.REPORT_INTERVAL_MS) {
 			return
 		}
 		if (MeloPlaybackProgressPolicy.shouldMarkCompleted(posMs, durMs)) {
+			val shouldMark = hadPriorUnfinishedRemoteProgress ||
+				reportedUnfinishedThisSession ||
+				MeloPlaybackProgressPolicy.isTrackEligibleForProgress(durMs, prefs)
+			if (!shouldMark) {
+				completedCurrent = true
+				return
+			}
 			flushCurrentProgress(
 				force = true,
 				completedOverride = true,
 				positionOverrideMs = 0L,
 				durationOverrideMs = durMs,
 				refreshListAfter = true,
+				manualSkip = false,
 			)
 			return
 		}
-		if (!MeloPlaybackProgressPolicy.shouldReportProgress(posMs, lastReportedProgressMs, force = false)) {
+		if (!MeloPlaybackProgressPolicy.shouldRecordProgress(
+				positionMs = posMs,
+				durationMs = durMs,
+				lastReportedMs = lastReportedProgressMs,
+				prefs = prefs,
+				force = false,
+			)
+		) {
 			return
 		}
 		flushCurrentProgress(
@@ -2014,6 +2136,7 @@ class IosAudioPlayer(
 			positionOverrideMs = posMs,
 			durationOverrideMs = durMs,
 			refreshListAfter = false,
+			manualSkip = false,
 		)
 	}
 
@@ -2023,40 +2146,101 @@ class IosAudioPlayer(
 		positionOverrideMs: Long? = null,
 		durationOverrideMs: Long? = null,
 		refreshListAfter: Boolean = false,
-		explicitManualSeek: Boolean = false,
+		manualSkip: Boolean = false,
 	) {
 		val desc = activeProgressDescriptor ?: return
 		if (!isMeloAuthenticated()) return
-		if (completedCurrent && completedOverride != true && !explicitManualSeek) return
+		val prefs = currentContinueListeningPrefs()
+		if (!prefs.isFeatureEnabled) return
+		if (completedCurrent && completedOverride != true) return
 
 		val pos = (positionOverrideMs ?: currentSyncedPositionMs()).coerceAtLeast(0L)
 		val dur = (durationOverrideMs ?: currentSyncedDurationMs(desc)).coerceAtLeast(0L)
-		if (explicitManualSeek && pos < 1_000L && dur <= 0L) return
 
 		val effectiveCompleted = completedOverride
 			?: if (MeloPlaybackProgressPolicy.shouldMarkCompleted(pos, dur)) true else null
 
-		if (effectiveCompleted != true &&
-			!explicitManualSeek &&
-			!MeloPlaybackProgressPolicy.shouldReportProgress(
-				positionMs = pos,
-				lastReportedMs = lastReportedProgressMs,
-				force = force,
+		if (effectiveCompleted == true) {
+			val shouldMark = hadPriorUnfinishedRemoteProgress ||
+				reportedUnfinishedThisSession ||
+				MeloPlaybackProgressPolicy.isTrackEligibleForProgress(dur, prefs)
+			if (!shouldMark) {
+				completedCurrent = true
+				return
+			}
+			completedCurrent = true
+			reportedUnfinishedThisSession = false
+			lastReportedProgressMs = 0L
+			val now = currentEpochMs()
+			lastPeriodicUploadMs = now
+			sendProgressUpsert(
+				desc = desc,
+				positionMs = 0L,
+				durationMs = dur,
+				completed = true,
+				clientUpdatedAt = now,
+				refreshListAfter = refreshListAfter,
 			)
-		) {
 			return
 		}
 
-		val finalPos = if (effectiveCompleted == true) 0L else pos
-		if (effectiveCompleted == true) {
-			completedCurrent = true
-		} else if (effectiveCompleted == false) {
+		if (manualSkip) {
+			if (!prefs.recordOnManualSkip) {
+				val shouldRevokeTemp = reportedUnfinishedThisSession && !hadPriorUnfinishedRemoteProgress
+				reportedUnfinishedThisSession = false
+				if (shouldRevokeTemp) {
+					revokeTemporaryProgress(desc = desc, refreshListAfter = true)
+				}
+				return
+			}
+			if (!MeloPlaybackProgressPolicy.shouldRecordProgress(
+					positionMs = pos,
+					durationMs = dur,
+					lastReportedMs = lastReportedProgressMs,
+					prefs = prefs,
+					force = true,
+				)
+			) {
+				return
+			}
+		} else {
+			if (!MeloPlaybackProgressPolicy.shouldRecordProgress(
+					positionMs = pos,
+					durationMs = dur,
+					lastReportedMs = lastReportedProgressMs,
+					prefs = prefs,
+					force = force,
+				)
+			) {
+				return
+			}
+		}
+
+		if (effectiveCompleted == false) {
 			completedCurrent = false
 		}
-		lastReportedProgressMs = finalPos
+		lastReportedProgressMs = pos
+		reportedUnfinishedThisSession = true
 		val now = currentEpochMs()
 		lastPeriodicUploadMs = now
+		sendProgressUpsert(
+			desc = desc,
+			positionMs = pos,
+			durationMs = dur,
+			completed = effectiveCompleted,
+			clientUpdatedAt = now,
+			refreshListAfter = refreshListAfter,
+		)
+	}
 
+	private fun sendProgressUpsert(
+		desc: IosTrackProgressDescriptor,
+		positionMs: Long,
+		durationMs: Long,
+		completed: Boolean?,
+		clientUpdatedAt: Long,
+		refreshListAfter: Boolean,
+	) {
 		val request = MeloPlaybackProgressUpsertRequest(
 			trackId = desc.trackId,
 			source = desc.source,
@@ -2065,13 +2249,19 @@ class IosAudioPlayer(
 			artist = desc.artist.ifBlank { null },
 			album = desc.album.ifBlank { null },
 			cover = desc.cover,
-			positionMs = finalPos,
-			durationMs = dur,
-			completed = effectiveCompleted,
-			clientUpdatedAt = now,
+			positionMs = positionMs,
+			durationMs = durationMs,
+			completed = completed,
+			clientUpdatedAt = clientUpdatedAt,
 		)
 		val itemId = desc.itemId
-		scope.launch {
+		val previousJob = if (activeTrackProgressItemId == itemId) activeTrackProgressJob else null
+		val job = scope.launch {
+			if (previousJob != null) {
+				withTimeoutOrNull(5_000L) {
+					runCatching { previousJob.join() }
+				}
+			}
 			val saved = try {
 				subsonicManager.meloApiClient.savePlaybackProgress(request)
 			} catch (e: CancellationException) {
@@ -2089,6 +2279,39 @@ class IosAudioPlayer(
 				progressController?.refresh(silent = true)
 			}
 		}
+		activeTrackProgressItemId = itemId
+		activeTrackProgressJob = job
+	}
+
+	private fun revokeTemporaryProgress(
+		desc: IosTrackProgressDescriptor,
+		refreshListAfter: Boolean,
+	) {
+		val itemId = desc.itemId
+		val previousJob = if (activeTrackProgressItemId == itemId) activeTrackProgressJob else null
+		val job = scope.launch {
+			if (previousJob != null) {
+				withTimeoutOrNull(5_000L) {
+					runCatching { previousJob.join() }
+				}
+			}
+			try {
+				subsonicManager.meloApiClient.deletePlaybackProgress(
+					trackId = desc.trackId,
+					source = desc.source,
+					sourceId = desc.sourceId,
+				)
+			} catch (e: CancellationException) {
+				throw e
+			} catch (_: Throwable) {
+				// Ignore silent rollback failures.
+			}
+			if (refreshListAfter) {
+				progressController?.refresh(silent = true)
+			}
+		}
+		activeTrackProgressItemId = itemId
+		activeTrackProgressJob = job
 	}
 
 	private fun resetActiveItemTrackingOnMain() {

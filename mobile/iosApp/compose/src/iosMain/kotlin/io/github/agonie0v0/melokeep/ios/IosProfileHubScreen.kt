@@ -65,6 +65,7 @@ import coil3.SingletonImageLoader
 import coil3.compose.LocalPlatformContext
 import io.github.agonie0v0.melokeep.shared.MeloConnectionHealth
 import io.github.agonie0v0.melokeep.shared.MeloGitHubRelease
+import io.github.agonie0v0.melokeep.shared.MeloPlaybackProgressController
 import io.github.agonie0v0.melokeep.shared.MeloSettingsController
 import io.github.agonie0v0.melokeep.shared.MeloSettingsStore
 import io.github.agonie0v0.melokeep.shared.MeloStudioController
@@ -87,6 +88,7 @@ fun IosHubProfileRoute(
 	@Suppress("UNUSED_PARAMETER") onOpenSleepTimer: () -> Unit = {},
 	bottomPadding: PaddingValues = PaddingValues(0.dp),
 	onOpenPhoneDownloads: (() -> Unit)? = null,
+	progressController: MeloPlaybackProgressController? = null,
 ) {
 	val settingsState by settingsController.state.collectAsState()
 	val studioPreset by settingsStore.studioThemePreset.collectAsState()
@@ -612,6 +614,7 @@ fun IosHubProfileRoute(
 		subsonicManager = subsonicManager,
 		presented = showAudioEngineSheet,
 		onDismissRequest = { showAudioEngineSheet = false },
+		progressController = progressController,
 	)
 
 	IosSettingsLyricsSheet(

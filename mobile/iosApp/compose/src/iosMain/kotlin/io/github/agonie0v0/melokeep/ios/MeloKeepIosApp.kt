@@ -486,6 +486,7 @@ fun MeloKeepIosApp(
 												studioJumpRequest = IosStudioWorkspaceTab.PHONE_OFFLINE
 												currentTab = IosRootTab.STUDIO
 											},
+											progressController = activeProgressController,
 										)
 									}
 								}
