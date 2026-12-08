@@ -742,20 +742,25 @@ type AppearancePreferencesDTO struct {
 
 // PlayerPreferencesDTO describes persisted player audio and lyric preferences.
 type PlayerPreferencesDTO struct {
-	Volume                *float64 `json:"volume,omitempty"`
-	PlaybackRate          *float64 `json:"playback_rate,omitempty"`
-	Shuffle               *bool    `json:"shuffle,omitempty"`
-	Repeat                *bool    `json:"repeat,omitempty"`
-	FollowLyrics          *bool    `json:"follow_lyrics,omitempty"`
-	LargeLyrics           *bool    `json:"large_lyrics,omitempty"`
-	LyricsFontSize        *int     `json:"lyrics_font_size,omitempty"`
-	LyricsActiveColor     *string  `json:"lyrics_active_color,omitempty"`
-	LyricsInactiveOpacity *float64 `json:"lyrics_inactive_opacity,omitempty"`
-	LyricsAlign           string   `json:"lyrics_align,omitempty"`
-	ResumeMinDurationSec  *int     `json:"resume_min_duration_sec,omitempty"`
-	PreloadMode           string   `json:"preload_mode,omitempty"`
-	PreloadSizeMB         *int     `json:"preload_size_mb,omitempty"`
-	PreloadPercent        *int     `json:"preload_percent,omitempty"`
+	Volume                          *float64 `json:"volume,omitempty"`
+	PlaybackRate                    *float64 `json:"playback_rate,omitempty"`
+	Shuffle                         *bool    `json:"shuffle,omitempty"`
+	Repeat                          *bool    `json:"repeat,omitempty"`
+	FollowLyrics                    *bool    `json:"follow_lyrics,omitempty"`
+	LargeLyrics                     *bool    `json:"large_lyrics,omitempty"`
+	LyricsFontSize                  *int     `json:"lyrics_font_size,omitempty"`
+	LyricsActiveColor               *string  `json:"lyrics_active_color,omitempty"`
+	LyricsInactiveOpacity           *float64 `json:"lyrics_inactive_opacity,omitempty"`
+	LyricsAlign                     string   `json:"lyrics_align,omitempty"`
+	ResumeMinDurationSec            *int     `json:"resume_min_duration_sec,omitempty"`
+	ContinueListeningEnabled        *bool    `json:"continue_listening_enabled,omitempty"`
+	ContinueListeningShowEntry      *bool    `json:"continue_listening_show_entry,omitempty"`
+	ContinueListeningAutoResume     *bool    `json:"continue_listening_auto_resume,omitempty"`
+	ContinueListeningRecordOnSkip   *bool    `json:"continue_listening_record_on_skip,omitempty"`
+	ContinueListeningMinPositionSec *int     `json:"continue_listening_min_position_sec,omitempty"`
+	PreloadMode                     string   `json:"preload_mode,omitempty"`
+	PreloadSizeMB                   *int     `json:"preload_size_mb,omitempty"`
+	PreloadPercent                  *int     `json:"preload_percent,omitempty"`
 }
 
 // PlaybackProgressDTO represents a normalized cross-client playback progress record.
@@ -821,9 +826,10 @@ type PlaybackProgressWriteDTO struct {
 
 // PlaybackProgressDeleteDTO is returned by DELETE /api/playback/progress.
 type PlaybackProgressDeleteDTO struct {
-	OK       bool   `json:"ok"`
-	Deleted  bool   `json:"deleted"`
-	TrackKey string `json:"track_key"`
+	OK           bool   `json:"ok"`
+	Deleted      bool   `json:"deleted"`
+	DeletedCount int64  `json:"deleted_count,omitempty"`
+	TrackKey     string `json:"track_key"`
 }
 
 // NavidromeViewPreferencesDTO describes persisted Navidrome browser view preferences.
