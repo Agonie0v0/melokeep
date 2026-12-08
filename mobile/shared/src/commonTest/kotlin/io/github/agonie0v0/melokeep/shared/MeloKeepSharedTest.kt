@@ -4472,13 +4472,34 @@ class MeloKeepSharedTest {
 
 	@Test
 	fun playbackProgressPolicyEnforcesThresholdsAndFormatsClocks() {
-		assertEquals(listOf(0, 180, 300, 600, -1), MeloPlaybackProgressPolicy.RESUME_DURATION_PRESETS)
+		assertEquals(600, MeloPlaybackProgressPolicy.DEFAULT_RESUME_MIN_DURATION_SEC)
+		assertEquals(listOf(-1, 0, 180, 300, 600, 1800), MeloPlaybackProgressPolicy.RESUME_DURATION_PRESETS)
+		assertEquals(30, MeloPlaybackProgressPolicy.DEFAULT_MIN_RECORD_POSITION_SEC)
+		assertEquals(listOf(15, 30, 60), MeloPlaybackProgressPolicy.MIN_RECORD_POSITION_PRESETS)
 		assertEquals(-1, MeloPlaybackProgressPolicy.sanitizeResumeMinDurationSec(-50))
 		assertEquals(-1, MeloPlaybackProgressPolicy.sanitizeResumeMinDurationSec(-1))
 		assertEquals(0, MeloPlaybackProgressPolicy.sanitizeResumeMinDurationSec(0))
 		assertEquals(180, MeloPlaybackProgressPolicy.sanitizeResumeMinDurationSec(180))
+		assertEquals(1800, MeloPlaybackProgressPolicy.sanitizeResumeMinDurationSec(1800))
 		assertEquals(3600, MeloPlaybackProgressPolicy.sanitizeResumeMinDurationSec(9999))
-		assertEquals(0, MeloPlaybackProgressPolicy.sanitizeResumeMinDurationSec(null))
+		assertEquals(600, MeloPlaybackProgressPolicy.sanitizeResumeMinDurationSec(null))
+		assertEquals(5, MeloPlaybackProgressPolicy.sanitizeMinRecordPositionSec(1))
+		assertEquals(30, MeloPlaybackProgressPolicy.sanitizeMinRecordPositionSec(null))
+		assertEquals(60, MeloPlaybackProgressPolicy.sanitizeMinRecordPositionSec(60))
+		assertEquals(300, MeloPlaybackProgressPolicy.sanitizeMinRecordPositionSec(999))
+
+		assertEquals("关闭", MeloPlaybackProgressPolicy.presetLabel(-1))
+		assertEquals("全部音频", MeloPlaybackProgressPolicy.presetLabel(0))
+		assertEquals("≥3 分钟", MeloPlaybackProgressPolicy.presetLabel(180))
+		assertEquals("≥5 分钟", MeloPlaybackProgressPolicy.presetLabel(300))
+		assertEquals("≥10 分钟", MeloPlaybackProgressPolicy.presetLabel(600))
+		assertEquals("≥30 分钟", MeloPlaybackProgressPolicy.presetLabel(1800))
+		assertEquals("关闭", MeloPlaybackProgressPolicy.shortPresetLabel(-1))
+		assertEquals("全部", MeloPlaybackProgressPolicy.shortPresetLabel(0))
+		assertEquals("≥3分", MeloPlaybackProgressPolicy.shortPresetLabel(180))
+		assertEquals("≥5分", MeloPlaybackProgressPolicy.shortPresetLabel(300))
+		assertEquals("≥10分", MeloPlaybackProgressPolicy.shortPresetLabel(600))
+		assertEquals("≥30分", MeloPlaybackProgressPolicy.shortPresetLabel(1800))
 
 		assertFalse(MeloPlaybackProgressPolicy.isSyncableTrackId(null))
 		assertFalse(MeloPlaybackProgressPolicy.isSyncableTrackId("  "))
@@ -4489,6 +4510,47 @@ class MeloKeepSharedTest {
 		assertTrue(MeloPlaybackProgressPolicy.isSyncableTrackId("navidrome-song-1"))
 		assertTrue(MeloPlaybackProgressPolicy.isSyncableTrackId("mk:asset:a1"))
 		assertTrue(MeloPlaybackProgressPolicy.isSyncableTrackId("cand-99"))
+
+		val defaultPrefs = MeloContinueListeningPrefs()
+		assertTrue(defaultPrefs.isFeatureEnabled)
+		assertEquals(600, defaultPrefs.resumeMinDurationSec)
+		assertEquals(600, defaultPrefs.lastActiveResumeMinDurationSec)
+		assertEquals(600, defaultPrefs.effectiveResumeMinDurationSec)
+		assertTrue(defaultPrefs.showLibraryEntry)
+		assertTrue(defaultPrefs.autoResumeOnPlay)
+		assertFalse(defaultPrefs.recordOnManualSkip)
+		assertEquals(30, defaultPrefs.minRecordPositionSec)
+
+		val disabledPrefs = defaultPrefs.copy(enabled = false)
+		assertFalse(disabledPrefs.isFeatureEnabled)
+		assertEquals(-1, disabledPrefs.effectiveResumeMinDurationSec)
+		val negativeThresholdPrefs = defaultPrefs.copy(resumeMinDurationSec = -1)
+		assertFalse(negativeThresholdPrefs.isFeatureEnabled)
+		assertEquals(-1, negativeThresholdPrefs.effectiveResumeMinDurationSec)
+
+		// isTrackEligibleForProgress
+		assertFalse(MeloPlaybackProgressPolicy.isTrackEligibleForProgress(900_000L, disabledPrefs))
+		assertFalse(MeloPlaybackProgressPolicy.isTrackEligibleForProgress(900_000L, negativeThresholdPrefs))
+		assertFalse(MeloPlaybackProgressPolicy.isTrackEligibleForProgress(0L, defaultPrefs))
+		assertFalse(MeloPlaybackProgressPolicy.isTrackEligibleForProgress(599_999L, defaultPrefs))
+		assertTrue(MeloPlaybackProgressPolicy.isTrackEligibleForProgress(600_000L, defaultPrefs))
+		val allTracksPrefs = defaultPrefs.copy(resumeMinDurationSec = 0)
+		assertTrue(MeloPlaybackProgressPolicy.isTrackEligibleForProgress(0L, allTracksPrefs))
+		assertTrue(MeloPlaybackProgressPolicy.isTrackEligibleForProgress(120_000L, allTracksPrefs))
+
+		// shouldRecordProgress: rejects 1s/5s/29s even with force=true, enforces track duration & minRecordPositionSec
+		assertFalse(MeloPlaybackProgressPolicy.shouldRecordProgress(1_000L, 900_000L, -1L, defaultPrefs, force = true))
+		assertFalse(MeloPlaybackProgressPolicy.shouldRecordProgress(5_000L, 900_000L, -1L, defaultPrefs, force = true))
+		assertFalse(MeloPlaybackProgressPolicy.shouldRecordProgress(29_999L, 900_000L, -1L, defaultPrefs, force = true))
+		assertFalse(MeloPlaybackProgressPolicy.shouldRecordProgress(45_000L, 240_000L, -1L, defaultPrefs, force = true))
+		assertFalse(MeloPlaybackProgressPolicy.shouldRecordProgress(45_000L, 900_000L, -1L, disabledPrefs, force = true))
+		assertTrue(MeloPlaybackProgressPolicy.shouldRecordProgress(30_000L, 600_000L, -1L, defaultPrefs, force = false))
+		assertFalse(MeloPlaybackProgressPolicy.shouldRecordProgress(32_500L, 600_000L, 30_000L, defaultPrefs, force = false))
+		assertTrue(MeloPlaybackProgressPolicy.shouldRecordProgress(33_000L, 600_000L, 30_000L, defaultPrefs, force = false))
+		assertTrue(MeloPlaybackProgressPolicy.shouldRecordProgress(31_000L, 600_000L, 30_000L, defaultPrefs, force = true))
+		val min15Prefs = defaultPrefs.copy(minRecordPositionSec = 15)
+		assertFalse(MeloPlaybackProgressPolicy.shouldRecordProgress(14_999L, 600_000L, -1L, min15Prefs, force = true))
+		assertTrue(MeloPlaybackProgressPolicy.shouldRecordProgress(15_000L, 600_000L, -1L, min15Prefs, force = true))
 
 		val validItem = MeloPlaybackProgress(
 			trackKey = "asset:a1",
@@ -4528,22 +4590,443 @@ class MeloKeepSharedTest {
 			)
 		)
 
+		// shouldAutoResume with MeloContinueListeningPrefs
+		val longPodcast = MeloPlaybackProgress(
+			trackKey = "pod:1",
+			trackId = "pod:1",
+			positionMs = 10_000L,
+			durationMs = 900_000L,
+			completed = false,
+		)
+		assertTrue(MeloPlaybackProgressPolicy.shouldAutoResume(longPodcast, 900_000L, defaultPrefs))
+		assertFalse(MeloPlaybackProgressPolicy.shouldAutoResume(longPodcast, 900_000L, defaultPrefs.copy(autoResumeOnPlay = false)))
+		assertFalse(MeloPlaybackProgressPolicy.shouldAutoResume(longPodcast, 900_000L, disabledPrefs))
+		assertFalse(MeloPlaybackProgressPolicy.shouldAutoResume(validItem, 240_000L, defaultPrefs))
+		assertTrue(MeloPlaybackProgressPolicy.shouldAutoResume(validItem, 240_000L, allTracksPrefs))
+
+		// matchesDisplayPolicy
+		assertFalse(MeloPlaybackProgressPolicy.matchesDisplayPolicy(longPodcast, disabledPrefs))
+		assertFalse(MeloPlaybackProgressPolicy.matchesDisplayPolicy(longPodcast.copy(completed = true), defaultPrefs))
+		assertFalse(MeloPlaybackProgressPolicy.matchesDisplayPolicy(longPodcast.copy(positionMs = 0L), defaultPrefs))
+		assertFalse(MeloPlaybackProgressPolicy.matchesDisplayPolicy(validItem, defaultPrefs))
+		assertTrue(MeloPlaybackProgressPolicy.matchesDisplayPolicy(longPodcast, defaultPrefs))
+		assertTrue(MeloPlaybackProgressPolicy.matchesDisplayPolicy(validItem, allTracksPrefs))
+		assertFalse(MeloPlaybackProgressPolicy.matchesDisplayPolicy(longPodcast, defaultPrefs.copy(resumeMinDurationSec = 1800)))
+
+		// mergePreferencesPatch compatibility & invariants
+		val baseLocal = MeloContinueListeningPrefs(
+			enabled = true,
+			resumeMinDurationSec = 300,
+			lastActiveResumeMinDurationSec = 300,
+			showLibraryEntry = false,
+			autoResumeOnPlay = true,
+			recordOnManualSkip = true,
+			minRecordPositionSec = 60,
+		)
+		val mergedLegacyDisable = MeloPlaybackProgressPolicy.mergePreferencesPatch(
+			baseLocal,
+			MeloPlayerPreferencesPatch(resumeMinDurationSec = -1),
+		)
+		assertFalse(mergedLegacyDisable.isFeatureEnabled)
+		assertEquals(-1, mergedLegacyDisable.resumeMinDurationSec)
+		assertEquals(300, mergedLegacyDisable.lastActiveResumeMinDurationSec)
+		assertFalse(mergedLegacyDisable.showLibraryEntry)
+		assertTrue(mergedLegacyDisable.recordOnManualSkip)
+		assertEquals(60, mergedLegacyDisable.minRecordPositionSec)
+
+		val mergedLegacyReenable = MeloPlaybackProgressPolicy.mergePreferencesPatch(
+			mergedLegacyDisable,
+			MeloPlayerPreferencesPatch(resumeMinDurationSec = 180),
+		)
+		assertTrue(mergedLegacyReenable.isFeatureEnabled)
+		assertEquals(180, mergedLegacyReenable.resumeMinDurationSec)
+		assertEquals(180, mergedLegacyReenable.lastActiveResumeMinDurationSec)
+
+		val mergedContradictory = MeloPlaybackProgressPolicy.mergePreferencesPatch(
+			baseLocal,
+			MeloPlayerPreferencesPatch(continueListeningEnabled = true, resumeMinDurationSec = -1),
+		)
+		assertFalse(mergedContradictory.isFeatureEnabled)
+		assertEquals(-1, mergedContradictory.resumeMinDurationSec)
+
+		val mergedExplicitDisableWithThreshold = MeloPlaybackProgressPolicy.mergePreferencesPatch(
+			baseLocal,
+			MeloPlayerPreferencesPatch(continueListeningEnabled = false, resumeMinDurationSec = 600),
+		)
+		assertFalse(mergedExplicitDisableWithThreshold.isFeatureEnabled)
+		assertEquals(-1, mergedExplicitDisableWithThreshold.resumeMinDurationSec)
+		assertEquals(600, mergedExplicitDisableWithThreshold.lastActiveResumeMinDurationSec)
+
+		val mergedEnableRestoresLastActive = MeloPlaybackProgressPolicy.mergePreferencesPatch(
+			mergedExplicitDisableWithThreshold,
+			MeloPlayerPreferencesPatch(continueListeningEnabled = true),
+		)
+		assertTrue(mergedEnableRestoresLastActive.isFeatureEnabled)
+		assertEquals(600, mergedEnableRestoresLastActive.resumeMinDurationSec)
+
 		assertFalse(MeloPlaybackProgressPolicy.shouldMarkCompleted(12_000L, 14_000L))
 		assertTrue(MeloPlaybackProgressPolicy.shouldMarkCompleted(195_000L, 200_000L))
 		assertTrue(MeloPlaybackProgressPolicy.shouldMarkCompleted(980_000L, 1_000_000L))
 		assertFalse(MeloPlaybackProgressPolicy.shouldMarkCompleted(50_000L, 200_000L))
 
-		assertFalse(MeloPlaybackProgressPolicy.shouldReportProgress(4_000L, -1L, force = false))
-		assertTrue(MeloPlaybackProgressPolicy.shouldReportProgress(5_000L, -1L, force = false))
-		assertFalse(MeloPlaybackProgressPolicy.shouldReportProgress(7_500L, 5_000L, force = false))
-		assertTrue(MeloPlaybackProgressPolicy.shouldReportProgress(8_000L, 5_000L, force = false))
-		assertTrue(MeloPlaybackProgressPolicy.shouldReportProgress(1_200L, 1_000L, force = true))
+		// Legacy shouldReportProgress shim also rejects sub-30s positions even when force=true
+		assertFalse(MeloPlaybackProgressPolicy.shouldReportProgress(1_200L, 1_000L, force = true))
+		assertFalse(MeloPlaybackProgressPolicy.shouldReportProgress(29_000L, -1L, force = false))
+		assertTrue(MeloPlaybackProgressPolicy.shouldReportProgress(30_000L, -1L, force = false))
+		assertFalse(MeloPlaybackProgressPolicy.shouldReportProgress(32_500L, 30_000L, force = false))
+		assertTrue(MeloPlaybackProgressPolicy.shouldReportProgress(33_000L, 30_000L, force = false))
+		assertTrue(MeloPlaybackProgressPolicy.shouldReportProgress(31_000L, 30_000L, force = true))
 
 		assertEquals("00:05", MeloPlaybackProgressPolicy.formatClock(5_000L))
 		assertEquals("01:05", MeloPlaybackProgressPolicy.formatClock(65_000L))
 		assertEquals("1:01:05", MeloPlaybackProgressPolicy.formatClock(3_665_000L))
 		assertEquals("剩 03:15", MeloPlaybackProgressPolicy.formatRemaining(45_000L, 240_000L))
 		assertEquals("", MeloPlaybackProgressPolicy.formatRemaining(45_000L, 0L))
+	}
+
+	@Test
+	fun settingsStorePersistsContinueListeningPrefsMigratesLegacyAndEnforcesInvariants() {
+		// 1. Fresh install defaults to enabled=true, resumeMinDurationSec=600, minRecordPositionSec=30, recordOnManualSkip=false
+		val freshBacking = InMemorySettings()
+		val freshStore = MeloSettingsStore(freshBacking)
+		val initial = freshStore.continueListeningPrefs.value
+		assertTrue(initial.enabled)
+		assertTrue(initial.isFeatureEnabled)
+		assertEquals(600, initial.resumeMinDurationSec)
+		assertEquals(600, initial.lastActiveResumeMinDurationSec)
+		assertEquals(600, freshStore.resumeMinDurationSec.value)
+		assertTrue(initial.showLibraryEntry)
+		assertTrue(initial.autoResumeOnPlay)
+		assertFalse(initial.recordOnManualSkip)
+		assertEquals(30, initial.minRecordPositionSec)
+
+		// 2. Legacy migration: KEY_RESUME_MIN_DURATION_SEC = -1 without enabled key -> disabled with lastActive = 600
+		val legacyDisabledBacking = InMemorySettings()
+		legacyDisabledBacking.putInt(MeloSettingsStore.KEY_RESUME_MIN_DURATION_SEC, -1)
+		val legacyDisabledStore = MeloSettingsStore(legacyDisabledBacking)
+		assertFalse(legacyDisabledStore.continueListeningPrefs.value.enabled)
+		assertFalse(legacyDisabledStore.continueListeningPrefs.value.isFeatureEnabled)
+		assertEquals(-1, legacyDisabledStore.continueListeningPrefs.value.resumeMinDurationSec)
+		assertEquals(600, legacyDisabledStore.continueListeningPrefs.value.lastActiveResumeMinDurationSec)
+		assertEquals(-1, legacyDisabledStore.resumeMinDurationSec.value)
+
+		// 3. Legacy migration: KEY_RESUME_MIN_DURATION_SEC = 180 without enabled key -> enabled with 180
+		val legacyEnabledBacking = InMemorySettings()
+		legacyEnabledBacking.putInt(MeloSettingsStore.KEY_RESUME_MIN_DURATION_SEC, 180)
+		val legacyEnabledStore = MeloSettingsStore(legacyEnabledBacking)
+		assertTrue(legacyEnabledStore.continueListeningPrefs.value.enabled)
+		assertEquals(180, legacyEnabledStore.continueListeningPrefs.value.resumeMinDurationSec)
+		assertEquals(180, legacyEnabledStore.continueListeningPrefs.value.lastActiveResumeMinDurationSec)
+		assertEquals(180, legacyEnabledStore.resumeMinDurationSec.value)
+
+		// 4. Bidirectional invariant: enabled=false / resumeMinDurationSec=-1 / re-enable / pick threshold directly
+		freshStore.updateContinueListeningPrefs {
+			it.copy(
+				resumeMinDurationSec = 300,
+				showLibraryEntry = false,
+				autoResumeOnPlay = false,
+				recordOnManualSkip = true,
+				minRecordPositionSec = 60,
+			)
+		}
+		assertEquals(300, freshStore.resumeMinDurationSec.value)
+		assertEquals(300, freshStore.continueListeningPrefs.value.lastActiveResumeMinDurationSec)
+
+		// Turning enabled=false remembers 300 and forces resumeMinDurationSec=-1
+		val afterSwitchOff = freshStore.updateContinueListeningPrefs { it.copy(enabled = false) }
+		assertFalse(afterSwitchOff.enabled)
+		assertFalse(afterSwitchOff.isFeatureEnabled)
+		assertEquals(-1, afterSwitchOff.resumeMinDurationSec)
+		assertEquals(300, afterSwitchOff.lastActiveResumeMinDurationSec)
+		assertEquals(-1, freshStore.resumeMinDurationSec.value)
+
+		// Persisted across reload
+		val reloadedDisabled = MeloSettingsStore(freshBacking).continueListeningPrefs.value
+		assertEquals(afterSwitchOff, reloadedDisabled)
+		assertFalse(reloadedDisabled.showLibraryEntry)
+		assertFalse(reloadedDisabled.autoResumeOnPlay)
+		assertTrue(reloadedDisabled.recordOnManualSkip)
+		assertEquals(60, reloadedDisabled.minRecordPositionSec)
+
+		// Re-enabling via enabled=true restores lastActive (300)
+		val afterSwitchOn = freshStore.updateContinueListeningPrefs { it.copy(enabled = true) }
+		assertTrue(afterSwitchOn.enabled)
+		assertTrue(afterSwitchOn.isFeatureEnabled)
+		assertEquals(300, afterSwitchOn.resumeMinDurationSec)
+		assertEquals(300, afterSwitchOn.lastActiveResumeMinDurationSec)
+		assertEquals(300, freshStore.resumeMinDurationSec.value)
+
+		// Selecting -1 via resumeMinDurationSec disables feature and preserves lastActive (300)
+		val afterThresholdOff = freshStore.updateContinueListeningPrefs { it.copy(resumeMinDurationSec = -1) }
+		assertFalse(afterThresholdOff.enabled)
+		assertFalse(afterThresholdOff.isFeatureEnabled)
+		assertEquals(-1, afterThresholdOff.resumeMinDurationSec)
+		assertEquals(300, afterThresholdOff.lastActiveResumeMinDurationSec)
+		assertEquals(-1, freshStore.resumeMinDurationSec.value)
+
+		// Selecting >=0 directly from disabled state auto-enables feature and updates lastActive (0)
+		val afterDirectThreshold = freshStore.updateContinueListeningPrefs { it.copy(resumeMinDurationSec = 0) }
+		assertTrue(afterDirectThreshold.enabled)
+		assertTrue(afterDirectThreshold.isFeatureEnabled)
+		assertEquals(0, afterDirectThreshold.resumeMinDurationSec)
+		assertEquals(0, afterDirectThreshold.lastActiveResumeMinDurationSec)
+		assertEquals(0, freshStore.resumeMinDurationSec.value)
+
+		// setResumeMinDurationSec(-1) and setResumeMinDurationSec(1800) preserve same invariant
+		freshStore.setResumeMinDurationSec(-1)
+		assertFalse(freshStore.continueListeningPrefs.value.isFeatureEnabled)
+		assertEquals(0, freshStore.continueListeningPrefs.value.lastActiveResumeMinDurationSec)
+		assertEquals(-1, freshStore.resumeMinDurationSec.value)
+
+		freshStore.setResumeMinDurationSec(1800)
+		assertTrue(freshStore.continueListeningPrefs.value.isFeatureEnabled)
+		assertEquals(1800, freshStore.continueListeningPrefs.value.resumeMinDurationSec)
+		assertEquals(1800, freshStore.continueListeningPrefs.value.lastActiveResumeMinDurationSec)
+		assertEquals(1800, freshStore.resumeMinDurationSec.value)
+
+		// setContinueListeningPrefs clamps minRecordPositionSec and syncs persistence
+		val clamped = freshStore.setContinueListeningPrefs(
+			freshStore.continueListeningPrefs.value.copy(minRecordPositionSec = 2)
+		)
+		assertEquals(5, clamped.minRecordPositionSec)
+		assertEquals(5, MeloSettingsStore(freshBacking).continueListeningPrefs.value.minRecordPositionSec)
+	}
+
+	@Test
+	fun playbackProgressControllerFiltersByThresholdTogglesEnabledSyncsAllPrefsAndClearsAll() = runTest {
+		val backing = InMemorySettings()
+		val store = MeloSettingsStore(backing)
+		store.saveSession(
+			baseUrl = "https://melo.example.com",
+			username = "admin",
+			bearerToken = "tok-cl",
+			tokenId = "tid-cl",
+			mediaToken = "1800000000.clsig",
+			mediaTokenExpiresAt = 1800000000L,
+			authEnabled = true,
+		)
+
+		val listRequests = MutableStateFlow(0)
+		val clearAllRequests = MutableStateFlow(0)
+		val failClearAll = MutableStateFlow(false)
+		val lastPutPlayerJson = MutableStateFlow<kotlinx.serialization.json.JsonObject?>(null)
+		val remotePlayerJson = MutableStateFlow(
+			"""{"resume_min_duration_sec":300,"continue_listening_enabled":true,"continue_listening_show_entry":false,"continue_listening_auto_resume":false,"continue_listening_record_on_skip":true,"continue_listening_min_position_sec":60}"""
+		)
+		val jsonHeaders = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+
+		val engine = MockEngine { request ->
+			val path = request.url.encodedPath
+			when {
+				request.method == HttpMethod.Get && path == "/api/playback/progress" -> {
+					listRequests.update { it + 1 }
+					respond(
+						content = """{"items":[
+							{"track_key":"t:short","track_id":"t:short","title":"Short Song","position_ms":45000,"duration_ms":200000,"completed":false},
+							{"track_key":"t:mid","track_id":"t:mid","title":"Mid Podcast","position_ms":60000,"duration_ms":360000,"completed":false},
+							{"track_key":"t:long","track_id":"t:long","title":"Long Talk","position_ms":120000,"duration_ms":900000,"completed":false},
+							{"track_key":"t:xl","track_id":"t:xl","title":"Audio Book","position_ms":300000,"duration_ms":2400000,"completed":false},
+							{"track_key":"t:done","track_id":"t:done","title":"Finished","position_ms":900000,"duration_ms":900000,"completed":true}
+						]}""",
+						status = HttpStatusCode.OK,
+						headers = jsonHeaders,
+					)
+				}
+				request.method == HttpMethod.Delete && path == "/api/playback/progress" -> {
+					if (request.url.parameters["all"] == "true") {
+						clearAllRequests.update { it + 1 }
+						if (failClearAll.value) {
+							respond("""{"detail":"只读模式禁止修改"}""", HttpStatusCode.Forbidden, jsonHeaders)
+						} else {
+							respond("""{"ok":true,"deleted":true,"track_key":"","deleted_count":4}""", HttpStatusCode.OK, jsonHeaders)
+						}
+					} else {
+						respond("""{"ok":true,"deleted":true,"track_key":"${request.url.parameters["track_id"].orEmpty()}"}""", HttpStatusCode.OK, jsonHeaders)
+					}
+				}
+				request.method == HttpMethod.Get && path == "/api/preferences" -> respond(
+					content = """{"player":${remotePlayerJson.value}}""",
+					status = HttpStatusCode.OK,
+					headers = jsonHeaders,
+				)
+				request.method == HttpMethod.Put && path == "/api/preferences" -> {
+					val bodyText = request.body.toByteArray().decodeToString()
+					val bodyObj = meloJson.parseToJsonElement(bodyText).jsonObject
+					val playerObj = bodyObj["player"]?.jsonObject
+					lastPutPlayerJson.value = playerObj
+					if (playerObj != null) {
+						remotePlayerJson.value = playerObj.toString()
+					}
+					respond(
+						content = """{"player":${remotePlayerJson.value}}""",
+						status = HttpStatusCode.OK,
+						headers = jsonHeaders,
+					)
+				}
+				else -> respond("{}", HttpStatusCode.NotFound, jsonHeaders)
+			}
+		}
+
+		val client = MeloKeepApiClient(store, engine, nowEpochSeconds = { 1700000000L })
+		val controllerScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+		val controller = MeloPlaybackProgressController(client, store, controllerScope)
+
+		// Default threshold is 600s -> refresh filters to >=600s and excludes completed items
+		controller.refresh(silent = false)
+		val defaultLoaded = withContext(Dispatchers.Default) {
+			withTimeout(5_000L) {
+				controller.state.first { !it.loading && it.rawItems.size == 5 }
+			}
+		}
+		assertEquals(listOf("t:long", "t:xl"), defaultLoaded.items.map { it.trackKey })
+		assertEquals(1, listRequests.value)
+
+		// Lowering threshold to 300s reactively includes t:mid without re-fetching
+		controller.setResumeMinDurationSec(300)
+		assertEquals(listOf("t:mid", "t:long", "t:xl"), controller.state.value.items.map { it.trackKey })
+		assertEquals(1, listRequests.value)
+
+		// Raising threshold to 1800s reactively keeps only t:xl
+		controller.setResumeMinDurationSec(1800)
+		assertEquals(listOf("t:xl"), controller.state.value.items.map { it.trackKey })
+
+		// Setting threshold to 0 includes all unfinished items (still excludes completed)
+		controller.setResumeMinDurationSec(0)
+		assertEquals(listOf("t:short", "t:mid", "t:long", "t:xl"), controller.state.value.items.map { it.trackKey })
+
+		// Turning off via setEnabled(false) clears items immediately & sends enabled=false, resume=-1
+		controller.setEnabled(false)
+		assertFalse(controller.state.value.prefs.isFeatureEnabled)
+		assertEquals(-1, controller.state.value.resumeMinDurationSec)
+		assertTrue(controller.state.value.items.isEmpty())
+		assertTrue(controller.state.value.rawItems.isEmpty())
+		val disabledPut = withContext(Dispatchers.Default) {
+			withTimeout(5_000L) {
+				lastPutPlayerJson.first { it?.get("continue_listening_enabled")?.jsonPrimitive?.contentOrNull == "false" }
+			}
+		}
+		assertEquals("-1", disabledPut?.get("resume_min_duration_sec")?.jsonPrimitive?.contentOrNull)
+
+		// While disabled, refresh() does NOT issue any HTTP request
+		val requestsBeforeDisabledRefresh = listRequests.value
+		controller.refresh(silent = false)
+		assertEquals(requestsBeforeDisabledRefresh, listRequests.value)
+		assertTrue(controller.state.value.items.isEmpty())
+
+		// Re-enabling via setEnabled(true) restores lastActive (0) and auto-triggers silent refresh
+		controller.setEnabled(true)
+		assertTrue(controller.state.value.prefs.isFeatureEnabled)
+		assertEquals(0, controller.state.value.resumeMinDurationSec)
+		val reloadedAfterEnable = withContext(Dispatchers.Default) {
+			withTimeout(5_000L) {
+				controller.state.first { it.items.size == 4 }
+			}
+		}
+		assertEquals(listOf("t:short", "t:mid", "t:long", "t:xl"), reloadedAfterEnable.items.map { it.trackKey })
+		assertEquals(requestsBeforeDisabledRefresh + 1, listRequests.value)
+
+		// Disabling via setResumeMinDurationSec(-1) clears items, then selecting 300 auto-enables & refreshes
+		controller.setResumeMinDurationSec(-1)
+		assertFalse(controller.state.value.prefs.isFeatureEnabled)
+		assertEquals(-1, controller.state.value.resumeMinDurationSec)
+		assertTrue(controller.state.value.items.isEmpty())
+		val requestsBeforeThresholdEnable = listRequests.value
+		controller.setResumeMinDurationSec(300)
+		assertTrue(controller.state.value.prefs.isFeatureEnabled)
+		assertEquals(300, controller.state.value.resumeMinDurationSec)
+		val reloadedAfterThresholdEnable = withContext(Dispatchers.Default) {
+			withTimeout(5_000L) {
+				controller.state.first { it.items.size == 3 }
+			}
+		}
+		assertEquals(listOf("t:mid", "t:long", "t:xl"), reloadedAfterThresholdEnable.items.map { it.trackKey })
+		assertEquals(requestsBeforeThresholdEnable + 1, listRequests.value)
+		controller.setResumeMinDurationSec(0)
+		withContext(Dispatchers.Default) {
+			withTimeout(5_000L) {
+				lastPutPlayerJson.first { it?.get("resume_min_duration_sec")?.jsonPrimitive?.contentOrNull == "0" }
+			}
+		}
+
+		// Direct API client methods fetchContinueListeningPreferences / updateContinueListeningPreferences
+		val fetchedPatch = client.fetchContinueListeningPreferences()
+		assertNotNull(fetchedPatch)
+		assertEquals(0, fetchedPatch.resumeMinDurationSec)
+		val updatedPatch = client.updateContinueListeningPreferences(
+			MeloContinueListeningPrefs(
+				enabled = false,
+				resumeMinDurationSec = 600,
+				showLibraryEntry = false,
+				autoResumeOnPlay = false,
+				recordOnManualSkip = true,
+				minRecordPositionSec = 45,
+			)
+		)
+		assertEquals(false, updatedPatch?.continueListeningEnabled)
+		assertEquals(-1, updatedPatch?.resumeMinDurationSec)
+		assertEquals(false, updatedPatch?.continueListeningShowEntry)
+		assertEquals(false, updatedPatch?.continueListeningAutoResume)
+		assertEquals(true, updatedPatch?.continueListeningRecordOnSkip)
+		assertEquals(45, updatedPatch?.continueListeningMinPositionSec)
+
+		// Setter methods update local state and push all 6 fields to /api/preferences
+		controller.setShowLibraryEntry(false)
+		controller.setAutoResumeOnPlay(false)
+		controller.setRecordOnManualSkip(true)
+		controller.setMinRecordPositionSec(15)
+		val finalPut = withContext(Dispatchers.Default) {
+			withTimeout(5_000L) {
+				lastPutPlayerJson.first { it?.get("continue_listening_min_position_sec")?.jsonPrimitive?.contentOrNull == "15" }
+			}
+		}
+		assertEquals("true", finalPut?.get("continue_listening_enabled")?.jsonPrimitive?.contentOrNull)
+		assertEquals("0", finalPut?.get("resume_min_duration_sec")?.jsonPrimitive?.contentOrNull)
+		assertEquals("false", finalPut?.get("continue_listening_show_entry")?.jsonPrimitive?.contentOrNull)
+		assertEquals("false", finalPut?.get("continue_listening_auto_resume")?.jsonPrimitive?.contentOrNull)
+		assertEquals("true", finalPut?.get("continue_listening_record_on_skip")?.jsonPrimitive?.contentOrNull)
+
+		// syncPreferencesFromServer merges all 6 fields from server
+		remotePlayerJson.value = """{"resume_min_duration_sec":600,"continue_listening_enabled":true,"continue_listening_show_entry":true,"continue_listening_auto_resume":true,"continue_listening_record_on_skip":false,"continue_listening_min_position_sec":60}"""
+		controller.syncPreferencesFromServer()
+		val syncedAll = withContext(Dispatchers.Default) {
+			withTimeout(5_000L) {
+				controller.state.first {
+					it.prefs.resumeMinDurationSec == 600 &&
+						it.prefs.minRecordPositionSec == 60 &&
+						it.prefs.showLibraryEntry &&
+						it.prefs.autoResumeOnPlay &&
+						!it.prefs.recordOnManualSkip
+				}
+			}
+		}
+		assertEquals(listOf("t:long", "t:xl"), syncedAll.items.map { it.trackKey })
+
+		// clearAll rolls back and surfaces error on API failure
+		failClearAll.value = true
+		controller.clearAll()
+		assertTrue(controller.state.value.items.isEmpty())
+		val rolledBack = withContext(Dispatchers.Default) {
+			withTimeout(5_000L) {
+				controller.state.first { it.errorMessage != null && it.items.size == 2 }
+			}
+		}
+		assertEquals("只读模式禁止修改", rolledBack.errorMessage)
+		assertEquals(listOf("t:long", "t:xl"), rolledBack.items.map { it.trackKey })
+
+		// clearAll succeeds on DELETE /api/playback/progress?all=true
+		failClearAll.value = false
+		controller.clearAll()
+		val cleared = withContext(Dispatchers.Default) {
+			withTimeout(5_000L) {
+				controller.state.first { it.items.isEmpty() && it.noticeMessage?.contains("4") == true }
+			}
+		}
+		assertTrue(cleared.rawItems.isEmpty())
+		assertTrue(cleared.items.isEmpty())
+		assertEquals(2, clearAllRequests.value)
+
+		controllerScope.cancel()
+		client.close()
 	}
 
 	@Test

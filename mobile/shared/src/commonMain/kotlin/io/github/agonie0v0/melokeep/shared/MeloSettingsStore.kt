@@ -74,7 +74,10 @@ class MeloSettingsStore(
 	private val _onboardingDismissed = MutableStateFlow(readOnboardingDismissed())
 	val onboardingDismissed: StateFlow<Boolean> = _onboardingDismissed.asStateFlow()
 
-	private val _resumeMinDurationSec = MutableStateFlow(readResumeMinDurationSec())
+	private val _continueListeningPrefs = MutableStateFlow(readContinueListeningPrefs())
+	val continueListeningPrefs: StateFlow<MeloContinueListeningPrefs> = _continueListeningPrefs.asStateFlow()
+
+	private val _resumeMinDurationSec = MutableStateFlow(_continueListeningPrefs.value.effectiveResumeMinDurationSec)
 	val resumeMinDurationSec: StateFlow<Int> = _resumeMinDurationSec.asStateFlow()
 
 	fun currentConfig(): MeloServerConfig = _config.value
@@ -359,10 +362,41 @@ class MeloSettingsStore(
 		_onboardingDismissed.value = dismissed
 	}
 
+	fun updateContinueListeningPrefs(
+		transform: (MeloContinueListeningPrefs) -> MeloContinueListeningPrefs,
+	): MeloContinueListeningPrefs {
+		val previous = _continueListeningPrefs.value
+		val candidate = transform(previous)
+		val normalized = normalizeContinueListeningPrefs(candidate = candidate, previous = previous)
+		persistContinueListeningPrefs(normalized)
+		_continueListeningPrefs.value = normalized
+		_resumeMinDurationSec.value = normalized.effectiveResumeMinDurationSec
+		return normalized
+	}
+
+	fun setContinueListeningPrefs(prefs: MeloContinueListeningPrefs): MeloContinueListeningPrefs =
+		updateContinueListeningPrefs { prefs }
+
+	fun applyServerContinueListeningPreferences(
+		patch: MeloPlayerPreferencesPatch,
+	): MeloContinueListeningPrefs {
+		val previous = _continueListeningPrefs.value
+		val merged = MeloPlaybackProgressPolicy.mergePreferencesPatch(previous, patch)
+		persistContinueListeningPrefs(merged)
+		_continueListeningPrefs.value = merged
+		_resumeMinDurationSec.value = merged.effectiveResumeMinDurationSec
+		return merged
+	}
+
 	fun setResumeMinDurationSec(seconds: Int) {
 		val sanitized = MeloPlaybackProgressPolicy.sanitizeResumeMinDurationSec(seconds)
-		settings.putInt(KEY_RESUME_MIN_DURATION_SEC, sanitized)
-		_resumeMinDurationSec.value = sanitized
+		updateContinueListeningPrefs { current ->
+			if (sanitized < 0) {
+				current.copy(enabled = false, resumeMinDurationSec = -1)
+			} else {
+				current.copy(enabled = true, resumeMinDurationSec = sanitized)
+			}
+		}
 	}
 
 	private fun loadAndMigrateProfiles() {
@@ -789,12 +823,161 @@ class MeloSettingsStore(
 		return settings.getBoolean(KEY_ONBOARDING_DISMISSED, false)
 	}
 
-	private fun readResumeMinDurationSec(): Int {
-		val raw = settings.getInt(
-			KEY_RESUME_MIN_DURATION_SEC,
-			MeloPlaybackProgressPolicy.DEFAULT_RESUME_MIN_DURATION_SEC,
+	private fun readContinueListeningPrefs(): MeloContinueListeningPrefs {
+		val hasStoredResume = settings.hasKey(KEY_RESUME_MIN_DURATION_SEC)
+		val storedResume = if (hasStoredResume) {
+			MeloPlaybackProgressPolicy.sanitizeResumeMinDurationSec(
+				settings.getInt(
+					KEY_RESUME_MIN_DURATION_SEC,
+					MeloPlaybackProgressPolicy.DEFAULT_RESUME_MIN_DURATION_SEC,
+				)
+			)
+		} else {
+			MeloPlaybackProgressPolicy.DEFAULT_RESUME_MIN_DURATION_SEC
+		}
+		val hasStoredEnabled = settings.hasKey(KEY_CONTINUE_LISTENING_ENABLED)
+		val storedEnabled = if (hasStoredEnabled) {
+			settings.getBoolean(KEY_CONTINUE_LISTENING_ENABLED, true)
+		} else {
+			storedResume >= 0
+		}
+		val hasStoredLastActive = settings.hasKey(KEY_LAST_ACTIVE_RESUME_MIN_DURATION_SEC)
+		val storedLastActive = if (hasStoredLastActive) {
+			settings.getInt(
+				KEY_LAST_ACTIVE_RESUME_MIN_DURATION_SEC,
+				MeloPlaybackProgressPolicy.DEFAULT_RESUME_MIN_DURATION_SEC,
+			).takeIf { it >= 0 }?.let { MeloPlaybackProgressPolicy.sanitizeResumeMinDurationSec(it) }
+		} else {
+			null
+		}
+		val showLibraryEntry = settings.getBoolean(KEY_CONTINUE_LISTENING_SHOW_ENTRY, true)
+		val autoResumeOnPlay = settings.getBoolean(KEY_CONTINUE_LISTENING_AUTO_RESUME, true)
+		val recordOnManualSkip = settings.getBoolean(KEY_CONTINUE_LISTENING_RECORD_ON_SKIP, false)
+		val minRecordPositionSec = MeloPlaybackProgressPolicy.sanitizeMinRecordPositionSec(
+			if (settings.hasKey(KEY_CONTINUE_LISTENING_MIN_POSITION_SEC)) {
+				settings.getInt(
+					KEY_CONTINUE_LISTENING_MIN_POSITION_SEC,
+					MeloPlaybackProgressPolicy.DEFAULT_MIN_RECORD_POSITION_SEC,
+				)
+			} else {
+				null
+			}
 		)
-		return MeloPlaybackProgressPolicy.sanitizeResumeMinDurationSec(raw)
+
+		val isEnabled = storedEnabled && storedResume >= 0
+		return if (isEnabled) {
+			MeloContinueListeningPrefs(
+				enabled = true,
+				resumeMinDurationSec = storedResume,
+				lastActiveResumeMinDurationSec = storedResume,
+				showLibraryEntry = showLibraryEntry,
+				autoResumeOnPlay = autoResumeOnPlay,
+				recordOnManualSkip = recordOnManualSkip,
+				minRecordPositionSec = minRecordPositionSec,
+			)
+		} else {
+			val lastActive = storedLastActive
+				?: storedResume.takeIf { it >= 0 }
+				?: MeloPlaybackProgressPolicy.DEFAULT_RESUME_MIN_DURATION_SEC
+			MeloContinueListeningPrefs(
+				enabled = false,
+				resumeMinDurationSec = -1,
+				lastActiveResumeMinDurationSec = lastActive,
+				showLibraryEntry = showLibraryEntry,
+				autoResumeOnPlay = autoResumeOnPlay,
+				recordOnManualSkip = recordOnManualSkip,
+				minRecordPositionSec = minRecordPositionSec,
+			)
+		}
+	}
+
+	private fun normalizeContinueListeningPrefs(
+		candidate: MeloContinueListeningPrefs,
+		previous: MeloContinueListeningPrefs,
+	): MeloContinueListeningPrefs {
+		val sanitizedMinPos = MeloPlaybackProgressPolicy.sanitizeMinRecordPositionSec(candidate.minRecordPositionSec)
+		val sanitizedResume = MeloPlaybackProgressPolicy.sanitizeResumeMinDurationSec(candidate.resumeMinDurationSec)
+		val prevEnabled = previous.isFeatureEnabled
+		val fallbackLastActiveOnDisable = when {
+			previous.resumeMinDurationSec >= 0 ->
+				MeloPlaybackProgressPolicy.sanitizeResumeMinDurationSec(previous.resumeMinDurationSec)
+			candidate.lastActiveResumeMinDurationSec >= 0 ->
+				MeloPlaybackProgressPolicy.sanitizeResumeMinDurationSec(candidate.lastActiveResumeMinDurationSec)
+			previous.lastActiveResumeMinDurationSec >= 0 ->
+				MeloPlaybackProgressPolicy.sanitizeResumeMinDurationSec(previous.lastActiveResumeMinDurationSec)
+			else -> MeloPlaybackProgressPolicy.DEFAULT_RESUME_MIN_DURATION_SEC
+		}
+		val fallbackLastActiveWhenDisabled = when {
+			candidate.lastActiveResumeMinDurationSec >= 0 ->
+				MeloPlaybackProgressPolicy.sanitizeResumeMinDurationSec(candidate.lastActiveResumeMinDurationSec)
+			previous.lastActiveResumeMinDurationSec >= 0 ->
+				MeloPlaybackProgressPolicy.sanitizeResumeMinDurationSec(previous.lastActiveResumeMinDurationSec)
+			else -> MeloPlaybackProgressPolicy.DEFAULT_RESUME_MIN_DURATION_SEC
+		}
+
+		return when {
+			// Explicitly enabled with a valid non-negative threshold
+			candidate.enabled && sanitizedResume >= 0 -> candidate.copy(
+				enabled = true,
+				resumeMinDurationSec = sanitizedResume,
+				lastActiveResumeMinDurationSec = sanitizedResume,
+				minRecordPositionSec = sanitizedMinPos,
+			)
+			// Previously enabled, user set resumeMinDurationSec < 0 ("关闭") -> disable & remember last active
+			prevEnabled && candidate.enabled && sanitizedResume < 0 -> candidate.copy(
+				enabled = false,
+				resumeMinDurationSec = -1,
+				lastActiveResumeMinDurationSec = fallbackLastActiveOnDisable,
+				minRecordPositionSec = sanitizedMinPos,
+			)
+			// Previously enabled, user set enabled = false -> disable & remember last active
+			prevEnabled && !candidate.enabled -> candidate.copy(
+				enabled = false,
+				resumeMinDurationSec = -1,
+				lastActiveResumeMinDurationSec = fallbackLastActiveOnDisable,
+				minRecordPositionSec = sanitizedMinPos,
+			)
+			// Previously disabled, user set enabled = true (with resumeMinDurationSec still < 0) -> restore last active
+			!prevEnabled && candidate.enabled && sanitizedResume < 0 -> {
+				val restored = fallbackLastActiveWhenDisabled
+				candidate.copy(
+					enabled = true,
+					resumeMinDurationSec = restored,
+					lastActiveResumeMinDurationSec = restored,
+					minRecordPositionSec = sanitizedMinPos,
+				)
+			}
+			// Previously disabled, user directly selected a non-negative duration threshold -> auto-enable & update last active
+			!prevEnabled && !candidate.enabled && sanitizedResume >= 0 -> candidate.copy(
+				enabled = true,
+				resumeMinDurationSec = sanitizedResume,
+				lastActiveResumeMinDurationSec = sanitizedResume,
+				minRecordPositionSec = sanitizedMinPos,
+			)
+			// Previously disabled and remains disabled
+			else -> candidate.copy(
+				enabled = false,
+				resumeMinDurationSec = -1,
+				lastActiveResumeMinDurationSec = fallbackLastActiveWhenDisabled,
+				minRecordPositionSec = sanitizedMinPos,
+			)
+		}
+	}
+
+	private fun persistContinueListeningPrefs(prefs: MeloContinueListeningPrefs) {
+		val isEnabled = prefs.isFeatureEnabled
+		val effectiveResume = prefs.effectiveResumeMinDurationSec
+		val cleanLastActive = prefs.lastActiveResumeMinDurationSec.takeIf { it >= 0 }
+			?.let { MeloPlaybackProgressPolicy.sanitizeResumeMinDurationSec(it) }
+			?: MeloPlaybackProgressPolicy.DEFAULT_RESUME_MIN_DURATION_SEC
+		val cleanMinPos = MeloPlaybackProgressPolicy.sanitizeMinRecordPositionSec(prefs.minRecordPositionSec)
+		settings.putBoolean(KEY_CONTINUE_LISTENING_ENABLED, isEnabled)
+		settings.putInt(KEY_RESUME_MIN_DURATION_SEC, effectiveResume)
+		settings.putInt(KEY_LAST_ACTIVE_RESUME_MIN_DURATION_SEC, cleanLastActive)
+		settings.putBoolean(KEY_CONTINUE_LISTENING_SHOW_ENTRY, prefs.showLibraryEntry)
+		settings.putBoolean(KEY_CONTINUE_LISTENING_AUTO_RESUME, prefs.autoResumeOnPlay)
+		settings.putBoolean(KEY_CONTINUE_LISTENING_RECORD_ON_SKIP, prefs.recordOnManualSkip)
+		settings.putInt(KEY_CONTINUE_LISTENING_MIN_POSITION_SEC, cleanMinPos)
 	}
 
 	companion object {
@@ -827,7 +1010,13 @@ class MeloSettingsStore(
 		const val MAX_LIQUID_GLASS_OPACITY = 0.95f
 		const val KEY_LIQUID_GLASS_OPACITY = "melo_liquid_glass_opacity"
 		private const val KEY_ONBOARDING_DISMISSED = "melo_onboarding_dismissed"
-		private const val KEY_RESUME_MIN_DURATION_SEC = "melo_resume_min_duration_sec"
+		internal const val KEY_CONTINUE_LISTENING_ENABLED = "melo_continue_listening_enabled"
+		internal const val KEY_RESUME_MIN_DURATION_SEC = "melo_resume_min_duration_sec"
+		internal const val KEY_LAST_ACTIVE_RESUME_MIN_DURATION_SEC = "melo_last_active_resume_min_duration_sec"
+		internal const val KEY_CONTINUE_LISTENING_SHOW_ENTRY = "melo_continue_listening_show_entry"
+		internal const val KEY_CONTINUE_LISTENING_AUTO_RESUME = "melo_continue_listening_auto_resume"
+		internal const val KEY_CONTINUE_LISTENING_RECORD_ON_SKIP = "melo_continue_listening_record_on_skip"
+		internal const val KEY_CONTINUE_LISTENING_MIN_POSITION_SEC = "melo_continue_listening_min_position_sec"
 		private const val DEFAULT_STUDIO_THEME_PRESET = "obsidian"
 		private val SUPPORTED_THEME_PRESETS = setOf(
 			"obsidian",
