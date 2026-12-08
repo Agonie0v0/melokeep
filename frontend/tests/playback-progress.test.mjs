@@ -23,6 +23,7 @@ import {
   formatResumeMinDurationLabel,
   formatResumeMinDurationShortLabel,
   isContinueListeningFeatureEnabled,
+  isSameTrackExplicitResume,
   isSyncableWebTrack,
   isTrackEligibleForWebProgress,
   normalizeContinueListeningPrefs,
@@ -578,6 +579,100 @@ test("decideManualSwitchProgressAction prevents recording unwanted skips and rev
       prefs: recordSkipPrefs,
     }),
     { type: "report" },
+  );
+
+  // Explicit resume on the SAME track (e.g. paused after >30s then clicked in ContinueListeningBar) must NOT revoke!
+  const sameTrackItem = makeProgressItem({
+    track_key: "navidrome:book-1",
+    track_id: "navidrome-book-1",
+    source: "navidrome",
+    source_id: "book-1",
+    position_ms: 45000,
+    duration_ms: 1200000,
+    completed: false,
+  });
+  assert.equal(
+    isSameTrackExplicitResume({
+      currentTrack: {
+        id: "navidrome-book-1",
+        source: "navidrome",
+        source_id: "book-1",
+      },
+      currentTrackKey: "navidrome:book-1",
+      nextTrack: buildPlayableTrackFromProgress(sameTrackItem),
+      resumeItem: sameTrackItem,
+    }),
+    true,
+  );
+  // Matches by trackKey or (source, source_id) even if track.id differs
+  assert.equal(
+    isSameTrackExplicitResume({
+      currentTrack: { id: "temp-online-1", source: "qq", source_id: "abc" },
+      currentTrackKey: "provider:qq:abc",
+      nextTrack: { id: "temp-online-2", source: "qq", source_id: "abc" },
+      resumeItem: makeProgressItem({
+        track_key: "provider:qq:abc",
+        track_id: "temp-online-2",
+        source: "qq",
+        source_id: "abc",
+        position_ms: 45000,
+      }),
+    }),
+    true,
+  );
+  // Different track or missing/completed resumeItem returns false
+  assert.equal(
+    isSameTrackExplicitResume({
+      currentTrack: {
+        id: "navidrome-book-1",
+        source: "navidrome",
+        source_id: "book-1",
+      },
+      currentTrackKey: "navidrome:book-1",
+      nextTrack: {
+        id: "navidrome-book-2",
+        source: "navidrome",
+        source_id: "book-2",
+      },
+      resumeItem: makeProgressItem({
+        track_key: "navidrome:book-2",
+        track_id: "navidrome-book-2",
+        source_id: "book-2",
+        position_ms: 45000,
+      }),
+    }),
+    false,
+  );
+  assert.equal(
+    isSameTrackExplicitResume({
+      currentTrack: { id: "navidrome-book-1" },
+      nextTrack: { id: "navidrome-book-1" },
+      resumeItem: null,
+    }),
+    false,
+  );
+  assert.equal(
+    isSameTrackExplicitResume({
+      currentTrack: { id: "navidrome-book-1" },
+      nextTrack: { id: "navidrome-book-1" },
+      resumeItem: makeProgressItem({
+        track_id: "navidrome-book-1",
+        completed: true,
+      }),
+    }),
+    false,
+  );
+  assert.deepEqual(
+    decideManualSwitchProgressAction({
+      positionSec: 45,
+      durationSec: 1200,
+      lastReportedMs: 45000,
+      hadPriorUnfinishedRemote: false,
+      reportedUnfinishedThisSession: true,
+      isSameTrackExplicitResume: true,
+      prefs: defaultPrefs,
+    }),
+    { type: "noop" },
   );
 });
 
