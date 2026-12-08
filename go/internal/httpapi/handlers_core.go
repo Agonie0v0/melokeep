@@ -1286,6 +1286,23 @@ func sanitizeUIPreferencesPatch(dst *model.UIPreferencesDTO, req model.UIPrefere
 			}
 			dst.Player.ResumeMinDurationSec = &v
 		}
+		if req.Player.ContinueListeningEnabled != nil {
+			v := *req.Player.ContinueListeningEnabled
+			dst.Player.ContinueListeningEnabled = &v
+		}
+		if req.Player.ContinueListeningShowEntry != nil {
+			v := *req.Player.ContinueListeningShowEntry
+			dst.Player.ContinueListeningShowEntry = &v
+		}
+		if req.Player.ContinueListeningAutoResume != nil {
+			v := *req.Player.ContinueListeningAutoResume
+			dst.Player.ContinueListeningAutoResume = &v
+		}
+		if req.Player.ContinueListeningRecordOnSkip != nil {
+			v := *req.Player.ContinueListeningRecordOnSkip
+			dst.Player.ContinueListeningRecordOnSkip = &v
+		}
+		assignClampedInt(&dst.Player.ContinueListeningMinPositionSec, req.Player.ContinueListeningMinPositionSec, 5, 300)
 		switch mode := strings.ToLower(strings.TrimSpace(req.Player.PreloadMode)); mode {
 		case "auto", "fixed_mb", "percent", "metadata":
 			dst.Player.PreloadMode = mode
