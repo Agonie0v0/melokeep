@@ -685,3 +685,206 @@ func TestPlaybackProgressHTTPFastClockClampAndZeroTimestampProtection(t *testing
 		t.Fatalf("omitted client_updated_at mutated position_ms: %v", omittedOut["item"])
 	}
 }
+
+func TestPreferencesContinueListeningFieldsClampAndCompat(t *testing.T) {
+	srv, _, _ := newTestServer(t, nil)
+
+	putPrefs := func(body string) (model.UIPreferencesDTO, string) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPut, "/api/preferences", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set(auth.CSRFHeaderName, auth.CSRFHeaderValue)
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("PUT /api/preferences status=%d %s", rec.Code, rec.Body.String())
+		}
+		var out model.UIPreferencesDTO
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatalf("decode prefs: %v", err)
+		}
+		return out, rec.Body.String()
+	}
+
+	getPrefs := func() (model.UIPreferencesDTO, string) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/preferences", nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /api/preferences status=%d %s", rec.Code, rec.Body.String())
+		}
+		var out model.UIPreferencesDTO
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatalf("decode GET prefs: %v", err)
+		}
+		return out, rec.Body.String()
+	}
+
+	// 1. Legacy client sends only resume_min_duration_sec = -1; new fields stay omitted.
+	pLegacy, rawLegacy := putPrefs(`{"player":{"resume_min_duration_sec":-1}}`)
+	if pLegacy.Player == nil || pLegacy.Player.ResumeMinDurationSec == nil || *pLegacy.Player.ResumeMinDurationSec != -1 {
+		t.Fatalf("expected legacy resume_min_duration_sec=-1, got %+v", pLegacy.Player)
+	}
+	if pLegacy.Player.ContinueListeningEnabled != nil || pLegacy.Player.ContinueListeningMinPositionSec != nil {
+		t.Fatalf("legacy write should not invent new fields: %s", rawLegacy)
+	}
+
+	// 2. Clamp boundaries for continue_listening_min_position_sec: <5 -> 5, >300 -> 300.
+	pLow, _ := putPrefs(`{"player":{"continue_listening_min_position_sec":0}}`)
+	if pLow.Player == nil || pLow.Player.ContinueListeningMinPositionSec == nil || *pLow.Player.ContinueListeningMinPositionSec != 5 {
+		t.Fatalf("expected min_position_sec clamped to 5, got %+v", pLow.Player)
+	}
+	pNeg, _ := putPrefs(`{"player":{"continue_listening_min_position_sec":-12}}`)
+	if pNeg.Player.ContinueListeningMinPositionSec == nil || *pNeg.Player.ContinueListeningMinPositionSec != 5 {
+		t.Fatalf("expected negative min_position_sec clamped to 5, got %+v", pNeg.Player)
+	}
+	pHigh, _ := putPrefs(`{"player":{"continue_listening_min_position_sec":999}}`)
+	if pHigh.Player.ContinueListeningMinPositionSec == nil || *pHigh.Player.ContinueListeningMinPositionSec != 300 {
+		t.Fatalf("expected >300 min_position_sec clamped to 300, got %+v", pHigh.Player)
+	}
+
+	// 3. Write all 5 new fields + resume_min_duration_sec (including explicit false values).
+	pFull, rawFull := putPrefs(`{
+		"player": {
+			"resume_min_duration_sec": 600,
+			"continue_listening_enabled": true,
+			"continue_listening_show_entry": false,
+			"continue_listening_auto_resume": true,
+			"continue_listening_record_on_skip": false,
+			"continue_listening_min_position_sec": 30
+		}
+	}`)
+	if pFull.Player == nil ||
+		pFull.Player.ResumeMinDurationSec == nil || *pFull.Player.ResumeMinDurationSec != 600 ||
+		pFull.Player.ContinueListeningEnabled == nil || *pFull.Player.ContinueListeningEnabled != true ||
+		pFull.Player.ContinueListeningShowEntry == nil || *pFull.Player.ContinueListeningShowEntry != false ||
+		pFull.Player.ContinueListeningAutoResume == nil || *pFull.Player.ContinueListeningAutoResume != true ||
+		pFull.Player.ContinueListeningRecordOnSkip == nil || *pFull.Player.ContinueListeningRecordOnSkip != false ||
+		pFull.Player.ContinueListeningMinPositionSec == nil || *pFull.Player.ContinueListeningMinPositionSec != 30 {
+		t.Fatalf("unexpected full continue-listening prefs: %+v raw=%s", pFull.Player, rawFull)
+	}
+	if !strings.Contains(rawFull, `"continue_listening_show_entry":false`) ||
+		!strings.Contains(rawFull, `"continue_listening_record_on_skip":false`) {
+		t.Fatalf("explicit false booleans must serialize in JSON: %s", rawFull)
+	}
+
+	// 4. Partial update toggling continue_listening_enabled=false without resume_min_duration_sec
+	// preserves existing resume_min_duration_sec and other fields without breaking legacy clients.
+	pToggle, rawToggle := putPrefs(`{"player":{"continue_listening_enabled":false}}`)
+	if pToggle.Player.ContinueListeningEnabled == nil || *pToggle.Player.ContinueListeningEnabled != false ||
+		pToggle.Player.ResumeMinDurationSec == nil || *pToggle.Player.ResumeMinDurationSec != 600 ||
+		pToggle.Player.ContinueListeningShowEntry == nil || *pToggle.Player.ContinueListeningShowEntry != false ||
+		pToggle.Player.ContinueListeningAutoResume == nil || *pToggle.Player.ContinueListeningAutoResume != true ||
+		pToggle.Player.ContinueListeningRecordOnSkip == nil || *pToggle.Player.ContinueListeningRecordOnSkip != false ||
+		pToggle.Player.ContinueListeningMinPositionSec == nil || *pToggle.Player.ContinueListeningMinPositionSec != 30 {
+		t.Fatalf("partial disable mutated unrelated fields: %+v raw=%s", pToggle.Player, rawToggle)
+	}
+
+	// 5. Updating another unrelated player preference preserves all 6 continue-listening fields across GET.
+	_, _ = putPrefs(`{"player":{"volume":0.75,"continue_listening_record_on_skip":true,"continue_listening_min_position_sec":60}}`)
+	got, rawGot := getPrefs()
+	if got.Player == nil ||
+		got.Player.Volume == nil || *got.Player.Volume != 0.75 ||
+		got.Player.ResumeMinDurationSec == nil || *got.Player.ResumeMinDurationSec != 600 ||
+		got.Player.ContinueListeningEnabled == nil || *got.Player.ContinueListeningEnabled != false ||
+		got.Player.ContinueListeningShowEntry == nil || *got.Player.ContinueListeningShowEntry != false ||
+		got.Player.ContinueListeningAutoResume == nil || *got.Player.ContinueListeningAutoResume != true ||
+		got.Player.ContinueListeningRecordOnSkip == nil || *got.Player.ContinueListeningRecordOnSkip != true ||
+		got.Player.ContinueListeningMinPositionSec == nil || *got.Player.ContinueListeningMinPositionSec != 60 {
+		t.Fatalf("unexpected persisted prefs on GET: %+v raw=%s", got.Player, rawGot)
+	}
+
+	// 6. Explicitly sending both continue_listening_enabled=false and resume_min_duration_sec=-1 persists both.
+	pDisabledBoth, _ := putPrefs(`{"player":{"continue_listening_enabled":false,"resume_min_duration_sec":-1}}`)
+	if pDisabledBoth.Player.ContinueListeningEnabled == nil || *pDisabledBoth.Player.ContinueListeningEnabled != false ||
+		pDisabledBoth.Player.ResumeMinDurationSec == nil || *pDisabledBoth.Player.ResumeMinDurationSec != -1 {
+		t.Fatalf("expected both disabled fields persisted, got %+v", pDisabledBoth.Player)
+	}
+}
+
+func TestPlaybackProgressDeleteAllReadOnlyAndSingleCompat(t *testing.T) {
+	srv, _, _ := newTestServer(t, nil)
+
+	doDelete := func(s *Server, path string) (int, model.PlaybackProgressDeleteDTO, string) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodDelete, path, nil)
+		req.Header.Set(auth.CSRFHeaderName, auth.CSRFHeaderValue)
+		rec := httptest.NewRecorder()
+		s.ServeHTTP(rec, req)
+		var dto model.PlaybackProgressDeleteDTO
+		_ = json.Unmarshal(rec.Body.Bytes(), &dto)
+		return rec.Code, dto, rec.Body.String()
+	}
+
+	// 1. Clear on empty table succeeds with deleted=false, deleted_count=0, track_key="".
+	for _, query := range []string{"all=true", "all=TRUE", "all=1"} {
+		code, dto, raw := doDelete(srv, "/api/playback/progress?"+query)
+		if code != http.StatusOK || !dto.OK || dto.Deleted || dto.DeletedCount != 0 || dto.TrackKey != "" {
+			t.Fatalf("empty clear (%s) unexpected: code=%d dto=%+v raw=%s", query, code, dto, raw)
+		}
+	}
+
+	// 2. all=false / all=0 without track_id still fails with 400.
+	for _, query := range []string{"all=false", "all=0"} {
+		code, _, raw := doDelete(srv, "/api/playback/progress?"+query)
+		if code != http.StatusBadRequest {
+			t.Fatalf("expected 400 for %s without track_id, got %d %s", query, code, raw)
+		}
+	}
+
+	// 3. Seed 3 tracks, delete 1 by track_id, verify single delete compatibility and remaining 2 intact.
+	_, _, _ = putProgressRaw(t, srv, map[string]any{"track_id": "navidrome-10", "position_ms": 40000, "duration_ms": 600000})
+	_, _, _ = putProgressRaw(t, srv, map[string]any{"track_id": "asset:ep-2", "position_ms": 90000, "duration_ms": 900000})
+	_, _, _ = putProgressRaw(t, srv, map[string]any{"track_id": "provider:bilibili:BV9", "position_ms": 5000, "duration_ms": 600000, "completed": true})
+
+	code, singleDTO, raw := doDelete(srv, "/api/playback/progress?track_id=navidrome-10")
+	if code != http.StatusOK || !singleDTO.OK || !singleDTO.Deleted || singleDTO.DeletedCount != 1 || singleDTO.TrackKey != "navidrome:10" {
+		t.Fatalf("single delete unexpected: code=%d dto=%+v raw=%s", code, singleDTO, raw)
+	}
+	// Deleting non-existent single track returns deleted=false, deleted_count=0.
+	code, missDTO, raw := doDelete(srv, "/api/playback/progress?track_id=navidrome-10")
+	if code != http.StatusOK || !missDTO.OK || missDTO.Deleted || missDTO.DeletedCount != 0 || missDTO.TrackKey != "navidrome:10" {
+		t.Fatalf("single delete miss unexpected: code=%d dto=%+v raw=%s", code, missDTO, raw)
+	}
+
+	// 4. DELETE ?all=true clears all remaining records (including completed) and reports exact count.
+	code, allDTO, raw := doDelete(srv, "/api/playback/progress?all=true")
+	if code != http.StatusOK || !allDTO.OK || !allDTO.Deleted || allDTO.DeletedCount != 2 || allDTO.TrackKey != "" {
+		t.Fatalf("clear all unexpected: code=%d dto=%+v raw=%s", code, allDTO, raw)
+	}
+	listRec := httptest.NewRecorder()
+	srv.ServeHTTP(listRec, httptest.NewRequest(http.MethodGet, "/api/playback/progress", nil))
+	if listRec.Code != http.StatusOK || strings.TrimSpace(listRec.Body.String()) != `{"items":[]}` {
+		t.Fatalf("expected empty progress list after clear all, got %d %s", listRec.Code, listRec.Body.String())
+	}
+
+	// 5. Subsequent clear with all=1 returns deleted=false, deleted_count=0.
+	code, againDTO, raw := doDelete(srv, "/api/playback/progress?all=1")
+	if code != http.StatusOK || !againDTO.OK || againDTO.Deleted || againDTO.DeletedCount != 0 || againDTO.TrackKey != "" {
+		t.Fatalf("second clear unexpected: code=%d dto=%+v raw=%s", code, againDTO, raw)
+	}
+
+	// 6. ReadOnly mode rejects DELETE ?all=true with 403 and preserves stored records.
+	roSrv, roStore, _ := newTestServer(t, func(d *Dependencies, _ string) {
+		d.ReadOnly = true
+	})
+	if _, _, err := roStore.UpsertPlaybackProgress(context.Background(), store.PlaybackProgressRecord{
+		TrackKey:        "navidrome:ro-1",
+		RawTrackID:      "navidrome-ro-1",
+		Source:          "navidrome",
+		SourceID:        "ro-1",
+		PositionMS:      35000,
+		DurationMS:      600000,
+		ClientUpdatedAt: 1000,
+		UpdatedAt:       1000,
+	}); err != nil {
+		t.Fatalf("seed readonly store: %v", err)
+	}
+	code, _, raw = doDelete(roSrv, "/api/playback/progress?all=true")
+	if code != http.StatusForbidden {
+		t.Fatalf("expected 403 on DELETE ?all=true in ReadOnly mode, got %d %s", code, raw)
+	}
+	if _, found, err := roStore.GetPlaybackProgress(context.Background(), "navidrome:ro-1"); err != nil || !found {
+		t.Fatalf("readonly clear-all should not remove record: found=%v err=%v", found, err)
+	}
+}
