@@ -1,11 +1,11 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type PointerEvent as ReactPointerEvent,
 } from "react";
-import { createSpring, type LiquidSpring } from "./liquid-spring";
 import { isLiquidGlassPreset } from "./theme-presets";
 import {
   Download,
@@ -81,59 +81,77 @@ export function Navigation({
   const dragged = useRef<NavigationView | null>(null);
   const navigation = useRef<HTMLElement>(null);
   const pillRef = useRef<HTMLSpanElement>(null);
-  const pillSpringsRef = useRef<{
-    x: LiquidSpring;
-    w: LiquidSpring;
-  } | null>(null);
+  const transitionRafRef = useRef<number | null>(null);
   const hasMeasuredPillRef = useRef(false);
   const listRef = useRef<HTMLOListElement>(null);
   const orderRef = useRef(order);
   orderRef.current = order;
   const [draggingId, setDraggingId] = useState<NavigationView | null>(null);
 
-  const syncPill = useCallback((forceInstant = false) => {
-    const nav = navigation.current;
-    const pill = pillRef.current;
-    const springs = pillSpringsRef.current;
-    if (!nav || !pill || !springs) return;
-
-    if (!isLiquidGlassPreset(document.documentElement.dataset.preset || "")) {
-      hasMeasuredPillRef.current = false;
-      springs.x.stop();
-      springs.w.stop();
-      pill.style.opacity = "0";
-      return;
+  const cancelTransitionRaf = useCallback(() => {
+    if (
+      transitionRafRef.current !== null &&
+      typeof globalThis.cancelAnimationFrame === "function"
+    ) {
+      globalThis.cancelAnimationFrame(transitionRafRef.current);
+      transitionRafRef.current = null;
     }
-
-    const item = nav.querySelector<HTMLElement>('[aria-current="page"]');
-    if (!item || item.offsetWidth <= 0) {
-      pill.style.opacity = "0";
-      return;
-    }
-
-    pill.style.opacity = "1";
-    const instant = forceInstant || !hasMeasuredPillRef.current;
-    hasMeasuredPillRef.current = true;
-    springs.x.set(item.offsetLeft, instant);
-    springs.w.set(item.offsetWidth, instant);
   }, []);
 
-  useEffect(() => {
-    const paintPill = () => {
+  const syncPill = useCallback(
+    (forceInstant = false) => {
+      const nav = navigation.current;
       const pill = pillRef.current;
-      const springs = pillSpringsRef.current;
-      if (!pill || !springs) return;
-      const x = springs.x.getValue();
-      const w = springs.w.getValue();
-      const vx = springs.x.getVelocity();
-      const stretch = 1 + Math.min(Math.abs(vx) / 4200, 0.08);
-      pill.style.transform = `translate3d(${x.toFixed(2)}px, 0, 0) scaleX(${stretch.toFixed(4)})`;
-      pill.style.width = `${Math.max(0, w).toFixed(2)}px`;
-    };
+      if (!nav || !pill) return;
 
-    const x = createSpring(0, 1024, 58.9, paintPill);
-    const w = createSpring(0, 1024, 58.9, paintPill);
-    pillSpringsRef.current = { x, w };
+      if (!isLiquidGlassPreset(document.documentElement.dataset.preset || "")) {
+        cancelTransitionRaf();
+        hasMeasuredPillRef.current = false;
+        pill.style.opacity = "0";
+        return;
+      }
+
+      const item = nav.querySelector<HTMLElement>('[aria-current="page"]');
+      if (!item || item.offsetWidth <= 0) {
+        pill.style.opacity = "0";
+        return;
+      }
+
+      const x = item.offsetLeft;
+      const w = item.offsetWidth;
+      const reducedMotion =
+        typeof globalThis.window?.matchMedia === "function" &&
+        globalThis.window.matchMedia("(prefers-reduced-motion: reduce)")
+          .matches;
+      const instant =
+        forceInstant || !hasMeasuredPillRef.current || reducedMotion;
+      hasMeasuredPillRef.current = true;
+      cancelTransitionRaf();
+
+      if (instant) {
+        pill.style.transition = "none";
+        pill.style.width = `${w}px`;
+        pill.style.transform = `translate3d(${x}px, 0, 0)`;
+        pill.style.opacity = "1";
+        if (typeof globalThis.requestAnimationFrame === "function") {
+          transitionRafRef.current = globalThis.requestAnimationFrame(() => {
+            transitionRafRef.current = null;
+            if (pillRef.current) {
+              pillRef.current.style.transition = "";
+            }
+          });
+        }
+      } else {
+        pill.style.transition = "";
+        pill.style.width = `${w}px`;
+        pill.style.transform = `translate3d(${x}px, 0, 0)`;
+        pill.style.opacity = "1";
+      }
+    },
+    [cancelTransitionRaf],
+  );
+
+  useEffect(() => {
     syncPill(true);
 
     const mutationObserver = new MutationObserver(() => {
@@ -141,9 +159,8 @@ export function Navigation({
       if (isLiquidGlassPreset(activePreset)) {
         syncPill(!hasMeasuredPillRef.current);
       } else {
+        cancelTransitionRaf();
         hasMeasuredPillRef.current = false;
-        x.stop();
-        w.stop();
         if (pillRef.current) {
           pillRef.current.style.opacity = "0";
         }
@@ -156,17 +173,16 @@ export function Navigation({
 
     return () => {
       mutationObserver.disconnect();
-      x.stop();
-      w.stop();
-      pillSpringsRef.current = null;
+      cancelTransitionRaf();
       hasMeasuredPillRef.current = false;
     };
-  }, [syncPill]);
+  }, [cancelTransitionRaf, syncPill]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const nav = navigation.current;
     if (!nav) return;
     const reveal = () => {
+      if (nav.scrollWidth <= nav.clientWidth) return;
       const item = nav.querySelector<HTMLElement>('[aria-current="page"]');
       if (!item) return;
       const box = item.getBoundingClientRect(),
@@ -177,12 +193,26 @@ export function Navigation({
     };
     reveal();
     syncPill(false);
+
+    const activeItem = nav.querySelector<HTMLElement>('[aria-current="page"]');
+    let lastNavWidth = nav.clientWidth;
+    let lastItemWidth = activeItem?.offsetWidth ?? 0;
+
     const observer = new ResizeObserver(() => {
+      const currentItem = nav.querySelector<HTMLElement>(
+        '[aria-current="page"]',
+      );
+      const nextNavWidth = nav.clientWidth;
+      const nextItemWidth = currentItem?.offsetWidth ?? 0;
+      if (nextNavWidth === lastNavWidth && nextItemWidth === lastItemWidth) {
+        return;
+      }
+      lastNavWidth = nextNavWidth;
+      lastItemWidth = nextItemWidth;
       reveal();
-      syncPill(false);
+      syncPill(true);
     });
     observer.observe(nav);
-    const activeItem = nav.querySelector<HTMLElement>('[aria-current="page"]');
     if (activeItem) observer.observe(activeItem);
     return () => observer.disconnect();
   }, [active, order, downloads, hasUpdate, syncPill]);

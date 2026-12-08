@@ -197,37 +197,14 @@
     .now-panel
   ) {
   background: var(--lg-sheen), var(--lg-surface-strong);
-  backdrop-filter: blur(18px) saturate(175%);
-  border: 0;
+  backdrop-filter: blur(14px) saturate(160%);
+  border: 1px solid var(--lg-rim-border);
   box-shadow: var(--lg-shadow-chrome);
-}
-
-:root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
-  :is(
-    .global-mini-player.player-dock,
-    #theme-picker.theme-picker,
-    .theme-picker,
-    .navigation-order,
-    .song-action-menu,
-    .settings-sticky-bar,
-    .settings-form > .settings-save.settings-sticky-bar,
-    .studio-drawer,
-    .np-sleep-dropdown,
-    .np-lyrics-popover,
-    .np-lyrics-style-popover,
-    .np-stage .studio-deck,
-    .modal-dialog,
-    .login-dialog,
-    .plugin-modal,
-    .now-panel
-  ) {
-  corner-shape: squircle;
 }
 
 :root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
   :is(.selection-bar, #toast) {
   border-radius: 999px;
-  corner-shape: round;
 }
 
 :root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
@@ -278,25 +255,24 @@
       #toast,
       .now-panel
     ) {
-    backdrop-filter: blur(12px) saturate(160%);
+    backdrop-filter: blur(10px) saturate(150%);
   }
 }
 
 /* 顶栏全宽贴边，仅保留底缘发丝与轻投影，联动 --header-bg */
-:root[data-preset="liquid-glass"] .sidebar {
+:root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"]) .sidebar {
   background: var(--lg-sheen), var(--header-bg);
+  border: 0;
+  border-bottom: 1px solid var(--lg-outer-hairline);
   border-radius: 0;
-  box-shadow:
-    inset 0 -0.5px 0 var(--lg-outer-hairline),
-    0 12px 28px -14px rgba(11, 22, 40, 0.14);
+}
+
+:root[data-preset="liquid-glass"] .sidebar {
+  box-shadow: 0 12px 28px -14px rgba(11, 22, 40, 0.14);
 }
 
 :root[data-preset="liquid-dark"] .sidebar {
-  background: var(--lg-sheen), var(--header-bg);
-  border-radius: 0;
-  box-shadow:
-    inset 0 -0.5px 0 var(--lg-outer-hairline),
-    0 16px 34px -14px rgba(2, 6, 18, 0.72);
+  box-shadow: 0 16px 34px -14px rgba(2, 6, 18, 0.72);
 }
 
 /* 悬浮播放舱与全屏舞台控制卡联动 --player-surface */
@@ -315,7 +291,6 @@
   background: var(--lg-track-surface);
   border: 0;
   border-radius: 999px;
-  corner-shape: round;
   box-shadow: var(--lg-track-shadow);
 }
 
@@ -330,10 +305,12 @@
   left: 0;
   z-index: 0;
   border-radius: 999px;
-  corner-shape: round;
   pointer-events: none;
   transform-origin: center center;
-  will-change: transform, width;
+  will-change: transform;
+  transition:
+    transform 200ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 140ms ease;
   background: var(--lg-pill-active-bg);
   box-shadow: var(--lg-pill-active-shadow);
 }
@@ -344,7 +321,6 @@
   position: relative;
   z-index: 1;
   border-radius: 999px;
-  corner-shape: round;
   border-color: transparent;
 }
 
@@ -375,9 +351,8 @@
   :is(.global-mini-volume-popover, .playback-rate-popover) {
   background: var(--lg-sheen), var(--lg-surface-strong);
   backdrop-filter: none;
-  border: 0;
+  border: 1px solid var(--lg-rim-border);
   border-radius: 18px;
-  corner-shape: squircle;
   box-shadow: var(--lg-shadow-chrome);
 }
 
@@ -416,11 +391,10 @@
 :root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
   .np-stage
   .album-queue {
-  background: var(--lg-sheen), var(--lg-surface);
+  background: var(--lg-surface);
   backdrop-filter: none;
-  border: 0;
+  border: 1px solid var(--lg-rim-border);
   border-radius: 20px;
-  corner-shape: squircle;
   box-shadow: var(--lg-shadow-card);
 }
 
@@ -438,7 +412,6 @@
   background: var(--lg-within);
   border: 0;
   border-radius: 999px;
-  corner-shape: round;
   box-shadow:
     inset 0 1px 0.5px var(--lg-rim-top),
     0 0 0 0.5px var(--lg-outer-hairline);
@@ -464,7 +437,7 @@
     0 0 0 0.5px color-mix(in srgb, var(--accent) 44%, var(--lg-outer-hairline));
 }
 
-/* ==================== 3. Tier 2 晶透内容面（双层发丝折光边 + Glass-on-Glass 降噪） ==================== */
+/* ==================== 3. Tier 2 晶透内容面（轻量 1px 折光边 + Glass-on-Glass 降噪） ==================== */
 :root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
   :is(
     .searchbox,
@@ -494,26 +467,24 @@
     .settings-section,
     .form-panel
   ) {
-  background: var(--lg-sheen), var(--lg-surface);
+  background: var(--lg-surface);
   backdrop-filter: none;
-  border: 0;
+  border: 1px solid var(--lg-rim-border);
   border-radius: 20px;
-  corner-shape: squircle;
   box-shadow: var(--lg-shadow-card);
 }
 
 :root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"]) .searchbox {
-  background: var(--lg-sheen), var(--lg-surface-strong);
+  background: var(--lg-surface-strong);
   backdrop-filter: none;
+  border: 1px solid var(--lg-rim-border);
   border-radius: 999px;
-  corner-shape: round;
 }
 
 :root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
   .searchbox:focus-within {
+  border-color: color-mix(in srgb, var(--accent) 52%, transparent);
   box-shadow:
-    inset 0 1px 0.5px var(--lg-rim-top),
-    0 0 0 1px color-mix(in srgb, var(--accent) 52%, transparent),
     0 0 0 4px color-mix(in srgb, var(--accent) 18%, transparent),
     var(--lg-shadow-card);
 }
@@ -521,11 +492,10 @@
 /* 独立的 LibraryWorkbench（在播放列表或非任务视图外渲染时）采用 Tier 2 晶面；卡片内保持 Glass-on-Glass 内嵌降噪 */
 :root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
   .library-workbench {
-  background: var(--lg-sheen), var(--lg-surface);
+  background: var(--lg-surface);
   backdrop-filter: none;
-  border: 0;
+  border: 1px solid var(--lg-rim-border);
   border-radius: 20px;
-  corner-shape: squircle;
   box-shadow: var(--lg-shadow-card);
 }
 
@@ -534,8 +504,8 @@
   .library-workbench {
   background: var(--lg-within);
   backdrop-filter: none;
+  border: 0;
   border-radius: 16px;
-  corner-shape: squircle;
   box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.16);
 }
 
@@ -549,7 +519,6 @@
   border: 0;
   border-bottom: 0;
   border-radius: 999px;
-  corner-shape: round;
   background: var(--lg-track-surface);
   box-shadow: var(--lg-track-shadow);
   backdrop-filter: none;
@@ -566,7 +535,6 @@
   border: 0;
   border-bottom: 0;
   border-radius: 999px;
-  corner-shape: round;
   background: transparent;
   color: var(--muted);
   font-weight: 550;
@@ -630,7 +598,6 @@
   .library-tabs.library-tabs-vertical
   button {
   border-radius: 12px;
-  corner-shape: round;
   border: 0;
   border-bottom: 0;
   padding-block: 8px;
@@ -683,7 +650,6 @@
   gap: 4px;
   border: 0;
   border-radius: 999px;
-  corner-shape: round;
   background: var(--lg-track-surface);
   box-shadow: var(--lg-track-shadow);
   backdrop-filter: none;
@@ -696,7 +662,6 @@
   padding: 5px 14px;
   border: 0;
   border-radius: 999px;
-  corner-shape: round;
   background: transparent;
   color: var(--muted);
   font-weight: 550;
@@ -728,7 +693,6 @@
   gap: 2px;
   border: 0;
   border-radius: 999px;
-  corner-shape: round;
   background: var(--lg-within);
 }
 
@@ -749,7 +713,6 @@
   button {
   border: 0;
   border-radius: 999px;
-  corner-shape: round;
   padding-inline: 12px;
   background: transparent;
   color: var(--muted);
@@ -784,9 +747,8 @@
   .source-filter-toolbar {
   background: var(--lg-surface);
   backdrop-filter: none;
-  border: 0;
+  border: 1px solid var(--lg-rim-border);
   border-radius: 18px;
-  corner-shape: squircle;
   box-shadow: var(--lg-shadow-card);
 }
 
@@ -817,6 +779,7 @@
   .source-filter-toolbar {
   background: var(--lg-within);
   backdrop-filter: none;
+  border-color: transparent;
   box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.14);
 }
 
@@ -910,7 +873,6 @@
   ) {
   background: var(--lg-within);
   border-color: transparent;
-  corner-shape: squircle;
   box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.14);
 }
 
@@ -943,7 +905,6 @@
   ) {
   background: var(--lg-within-active);
   border-color: transparent;
-  corner-shape: squircle;
   box-shadow:
     inset 0 1px 0.5px var(--lg-rim-top),
     0 0 0 1px color-mix(in srgb, var(--accent) 44%, var(--lg-outer-hairline));
@@ -952,6 +913,7 @@
 :root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
   :is(.ai-bubble-assistant, .ai-composer) {
   background: var(--lg-surface-strong);
+  border: 1px solid var(--lg-rim-border);
   box-shadow: var(--lg-shadow-card);
 }
 
@@ -964,7 +926,6 @@
   );
   color: var(--on-accent);
   border: 0;
-  corner-shape: squircle;
   box-shadow:
     inset 0 1px 0.5px rgba(255, 255, 255, 0.45),
     0 0 0 0.5px color-mix(in srgb, var(--accent) 52%, transparent),
@@ -987,7 +948,6 @@
   background: var(--lg-within);
   border-color: transparent;
   border-radius: 999px;
-  corner-shape: round;
   box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.14);
 }
 
@@ -997,7 +957,7 @@
   color: var(--on-accent);
 }
 
-/* ==================== 4. Tier 3 控件、胶囊、光标追光、弹性按压与下拉可读性 ==================== */
+/* ==================== 4. Tier 3 控件、胶囊、按压反馈与下拉可读性 ==================== */
 :root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
   :is(.primary, button.primary, .login-submit, .np-stage .studio-deck .pause) {
   background: linear-gradient(
@@ -1009,7 +969,6 @@
   color: var(--on-accent);
   border: 0;
   border-radius: 999px;
-  corner-shape: round;
   box-shadow:
     inset 0 1px 0.5px rgba(255, 255, 255, 0.56),
     inset 0 -0.5px 0 rgba(0, 0, 0, 0.16),
@@ -1049,7 +1008,6 @@
     .continue-listening-dismiss
   ) {
   border-radius: 999px;
-  corner-shape: round;
   background: var(--lg-within);
   color: var(--ink);
   border: 0;
@@ -1115,7 +1073,7 @@
     0 0 0 0.5px color-mix(in srgb, var(--danger) 48%, transparent);
 }
 
-/* 光标镜面追光 + 弹簧按压微膨（仅激活态启用 will-change，避免大列表 GPU 纹理膨胀） */
+/* 轻量纯 CSS 按压微反馈（零指针监听 / 零 ::after 光标纹理） */
 :root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
   :is(
     .primary,
@@ -1123,28 +1081,22 @@
     .sidebar .nav-item,
     .sidebar .icon-button,
     .global-mini-player .icon-button,
-    .global-mini-track,
-    .theme-swatch-card,
-    .appearance-mode-card,
-    .appearance-theme-card,
     .library-tabs:not(.library-tabs-vertical) button,
     .collection-tabs button,
     .filter-group button,
     .library-modes button,
-    .plugin-archive-chip,
-    .preload-preset-chip,
+    .np-tool-btn,
     .theme-mode-group button,
     .theme-density-switch button,
-    .np-tool-btn,
-    .daily-filter-btn,
-    .theme-toggle-pill,
-    .theme-picker-more,
-    .theme-glass-preset-btn
+    .theme-glass-preset-btn,
+    .plugin-archive-chip,
+    .preload-preset-chip
   ) {
-  position: relative;
-  overflow: clip;
-  scale: var(--lg-press-scale, 1);
-  transform-origin: center center;
+  transition:
+    transform 140ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 140ms ease,
+    color 140ms ease,
+    box-shadow 140ms ease;
 }
 
 :root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
@@ -1154,181 +1106,18 @@
     .sidebar .nav-item,
     .sidebar .icon-button,
     .global-mini-player .icon-button,
-    .global-mini-track,
-    .theme-swatch-card,
-    .appearance-mode-card,
-    .appearance-theme-card,
     .library-tabs:not(.library-tabs-vertical) button,
     .collection-tabs button,
     .filter-group button,
     .library-modes button,
-    .plugin-archive-chip,
-    .preload-preset-chip,
+    .np-tool-btn,
     .theme-mode-group button,
     .theme-density-switch button,
-    .np-tool-btn,
-    .daily-filter-btn,
-    .theme-toggle-pill,
-    .theme-picker-more,
-    .theme-glass-preset-btn
-  ):is(:hover, [data-lg-pressed]) {
-  will-change: scale;
-}
-
-:root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
-  :is(
-    .primary,
-    .secondary,
-    .sidebar .nav-item,
-    .sidebar .icon-button,
-    .global-mini-player .icon-button,
-    .global-mini-track,
-    .theme-swatch-card,
-    .appearance-mode-card,
-    .appearance-theme-card,
-    .library-tabs:not(.library-tabs-vertical) button,
-    .collection-tabs button,
-    .filter-group button,
-    .library-modes button,
+    .theme-glass-preset-btn,
     .plugin-archive-chip,
-    .preload-preset-chip,
-    .theme-mode-group button,
-    .theme-density-switch button,
-    .np-tool-btn,
-    .daily-filter-btn,
-    .theme-toggle-pill,
-    .theme-picker-more,
-    .theme-glass-preset-btn
-  )::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  pointer-events: none;
-  opacity: 0;
-  transition: opacity 180ms ease;
-}
-
-:root[data-preset="liquid-glass"]
-  :is(
-    .primary,
-    .secondary,
-    .sidebar .nav-item,
-    .sidebar .icon-button,
-    .global-mini-player .icon-button,
-    .global-mini-track,
-    .theme-swatch-card,
-    .appearance-mode-card,
-    .appearance-theme-card,
-    .library-tabs:not(.library-tabs-vertical) button,
-    .collection-tabs button,
-    .filter-group button,
-    .library-modes button,
-    .plugin-archive-chip,
-    .preload-preset-chip,
-    .theme-mode-group button,
-    .theme-density-switch button,
-    .np-tool-btn,
-    .daily-filter-btn,
-    .theme-toggle-pill,
-    .theme-picker-more,
-    .theme-glass-preset-btn
-  )::after {
-  background: radial-gradient(
-    circle 160px at var(--lg-x, 50%) var(--lg-y, 50%),
-    rgba(255, 255, 255, 0.42),
-    rgba(255, 255, 255, 0.12) 42%,
-    transparent 70%
-  );
-}
-
-:root[data-preset="liquid-dark"]
-  :is(
-    .primary,
-    .secondary,
-    .sidebar .nav-item,
-    .sidebar .icon-button,
-    .global-mini-player .icon-button,
-    .global-mini-track,
-    .theme-swatch-card,
-    .appearance-mode-card,
-    .appearance-theme-card,
-    .library-tabs:not(.library-tabs-vertical) button,
-    .collection-tabs button,
-    .filter-group button,
-    .library-modes button,
-    .plugin-archive-chip,
-    .preload-preset-chip,
-    .theme-mode-group button,
-    .theme-density-switch button,
-    .np-tool-btn,
-    .daily-filter-btn,
-    .theme-toggle-pill,
-    .theme-picker-more,
-    .theme-glass-preset-btn
-  )::after {
-  background: radial-gradient(
-    circle 160px at var(--lg-x, 50%) var(--lg-y, 50%),
-    rgba(226, 241, 255, 0.24),
-    rgba(125, 211, 252, 0.08) 44%,
-    transparent 70%
-  );
-}
-
-:root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
-  :is(
-    .primary,
-    .secondary,
-    .sidebar .nav-item,
-    .sidebar .icon-button,
-    .global-mini-player .icon-button,
-    .global-mini-track,
-    .theme-swatch-card,
-    .appearance-mode-card,
-    .appearance-theme-card,
-    .library-tabs:not(.library-tabs-vertical) button,
-    .collection-tabs button,
-    .filter-group button,
-    .library-modes button,
-    .plugin-archive-chip,
-    .preload-preset-chip,
-    .theme-mode-group button,
-    .theme-density-switch button,
-    .np-tool-btn,
-    .daily-filter-btn,
-    .theme-toggle-pill,
-    .theme-picker-more,
-    .theme-glass-preset-btn
-  ):hover::after {
-  opacity: 0.72;
-}
-
-:root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
-  :is(
-    .primary,
-    .secondary,
-    .sidebar .nav-item,
-    .sidebar .icon-button,
-    .global-mini-player .icon-button,
-    .global-mini-track,
-    .theme-swatch-card,
-    .appearance-mode-card,
-    .appearance-theme-card,
-    .library-tabs:not(.library-tabs-vertical) button,
-    .collection-tabs button,
-    .filter-group button,
-    .library-modes button,
-    .plugin-archive-chip,
-    .preload-preset-chip,
-    .theme-mode-group button,
-    .theme-density-switch button,
-    .np-tool-btn,
-    .daily-filter-btn,
-    .theme-toggle-pill,
-    .theme-picker-more,
-    .theme-glass-preset-btn
-  )[data-lg-pressed]::after {
-  opacity: 1;
+    .preload-preset-chip
+  ):active:not(:disabled) {
+  transform: scale(0.975);
 }
 
 /* 开关与分段选择器（覆盖 redesign.css 中更高特异性的 dark 规则） */
@@ -1359,7 +1148,6 @@
   ) {
   border: 0;
   border-radius: 999px;
-  corner-shape: round;
 }
 
 :root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
@@ -1437,7 +1225,6 @@
   gap: 7px;
   padding: 10px;
   border-radius: 16px;
-  corner-shape: squircle;
   background: var(--lg-within);
   box-shadow:
     inset 0 0.5px 0 var(--lg-rim-top),
@@ -1546,7 +1333,6 @@
   height: 30px;
   padding: 0 10px;
   border-radius: 999px;
-  corner-shape: round;
   font-size: 12px;
   font-weight: 550;
   text-align: center;
@@ -1579,9 +1365,9 @@
     inset 0 0 0 0.5px color-mix(in srgb, var(--accent) 26%, transparent);
 }
 
-/* 弹层与视图弹性入场动画 */
+/* 弹层弹性入场与视图纯合成层淡入动画 */
 :root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"]) .view {
-  animation: lg-view-spring 340ms cubic-bezier(0.22, 1.18, 0.36, 1);
+  animation: lg-view-fade 130ms ease-out;
 }
 
 :root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
@@ -1800,34 +1586,5 @@
     transition-duration: 0.01ms !important;
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
-    scale: 1 !important;
-  }
-
-  :root:is([data-preset="liquid-glass"], [data-preset="liquid-dark"])
-    :is(
-      .primary,
-      .secondary,
-      .sidebar .nav-item,
-      .sidebar .icon-button,
-      .global-mini-player .icon-button,
-      .global-mini-track,
-      .theme-swatch-card,
-      .appearance-mode-card,
-      .appearance-theme-card,
-      .library-tabs:not(.library-tabs-vertical) button,
-      .collection-tabs button,
-      .filter-group button,
-      .library-modes button,
-      .plugin-archive-chip,
-      .preload-preset-chip,
-      .theme-mode-group button,
-      .theme-density-switch button,
-      .np-tool-btn,
-      .daily-filter-btn,
-      .theme-toggle-pill,
-      .theme-picker-more,
-      .theme-glass-preset-btn
-    )::after {
-    opacity: 0 !important;
   }
 }

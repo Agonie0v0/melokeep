@@ -14,7 +14,14 @@ import { playbackBuffer } from "./playback-buffer";
 import { playbackClock } from "./playback-clock";
 import { playbackPreloader } from "./playback-preload";
 import { useAppearance } from "./theme";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useTransition,
+} from "react";
 import {
   ArrowLeft,
   ArrowUpCircle,
@@ -344,6 +351,12 @@ export function App() {
     [searching, setSearching] = useState(false),
     [statuses, setStatuses] = useState<Record<string, SourceStatus>>({}),
     [firstMs, setFirstMs] = useState<number | null>(null);
+  const [isNavPending, startNavTransition] = useTransition();
+  const [pendingNavView, setPendingNavView] = useState<View | null>(null);
+  const navActiveView = isNavPending && pendingNavView ? pendingNavView : view;
+  const navCollectionActive = ["playlists", "favorites", "import"].includes(
+    navActiveView,
+  );
   const [config, setConfig] = useState<Config | null>(null),
     [showQuickSources, setShowQuickSources] = useState(false),
     [searchCategoryFilter, setSearchCategoryFilter] =
@@ -5129,15 +5142,18 @@ export function App() {
           </div>
           <div className="sidebar-capsules">
             <Navigation
-              active={collectionView ? "playlists" : view}
+              active={navCollectionActive ? "playlists" : navActiveView}
               change={(name) => {
-                setView(name);
-                setLibraryJobFocus(null);
-                if (name === "playlists")
-                  setPlaylistRefresh((value) => value + 1);
-                setSearchCategoryFilter(SOURCE_FILTER_ALL);
-                setSourceFilter("all");
-                setSelected(new Set());
+                setPendingNavView(name);
+                startNavTransition(() => {
+                  setView(name);
+                  setLibraryJobFocus(null);
+                  if (name === "playlists")
+                    setPlaylistRefresh((value) => value + 1);
+                  setSearchCategoryFilter(SOURCE_FILTER_ALL);
+                  setSourceFilter("all");
+                  setSelected(new Set());
+                });
               }}
               downloads={
                 jobs.filter(
