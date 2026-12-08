@@ -880,6 +880,7 @@
     .appearance-preset-follow-btn,
     .preload-preset-chip,
     .plugin-archive-chip,
+    .continue-listening-action-btn,
     .continue-listening-dismiss
   ) {
   border-radius: 999px;
@@ -902,6 +903,7 @@
     .appearance-preset-follow-btn,
     .preload-preset-chip,
     .plugin-archive-chip,
+    .continue-listening-action-btn,
     .continue-listening-dismiss
   ) {
   background: var(--lg-within);
@@ -927,7 +929,8 @@
     .theme-picker button.theme-picker-more,
     .appearance-preset-follow-btn,
     .preload-preset-chip,
-    .plugin-archive-chip
+    .plugin-archive-chip,
+    .continue-listening-action-btn
   ):hover:not(:disabled) {
   background: var(--lg-within-active);
   box-shadow:

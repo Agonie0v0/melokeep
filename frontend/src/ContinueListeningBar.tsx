@@ -1,4 +1,4 @@
-import { History, Play, X } from "lucide-react";
+import { History, Play, Settings2, Trash2, X } from "lucide-react";
 import { Cover } from "./components";
 import {
   RESUME_MIN_DURATION_OPTIONS,
@@ -16,6 +16,8 @@ export interface ContinueListeningBarProps {
   onResume: (item: PlaybackProgressItem) => void;
   onDismiss: (item: PlaybackProgressItem) => void;
   onChangeResumeMinDurationSec: (seconds: number) => void;
+  onClearAll?: () => void;
+  onOpenSettings?: () => void;
   compact?: boolean;
 }
 
@@ -25,6 +27,8 @@ export function ContinueListeningBar({
   onResume,
   onDismiss,
   onChangeResumeMinDurationSec,
+  onClearAll,
+  onOpenSettings,
   compact = false,
 }: ContinueListeningBarProps) {
   if (!items.length) return null;
@@ -47,22 +51,48 @@ export function ContinueListeningBar({
           <h3 className="continue-listening-title">继续收听</h3>
           <span className="continue-listening-count">{items.length}</span>
         </div>
-        <label className="continue-listening-threshold">
-          <span className="continue-listening-threshold-label">自动续播</span>
-          <select
-            aria-label="自动续播门槛"
-            value={cleanThreshold}
-            onChange={(e) =>
-              onChangeResumeMinDurationSec(Number(e.target.value))
-            }
-          >
-            {thresholdOptions.map((sec) => (
-              <option key={sec} value={sec}>
-                {formatResumeMinDurationLabel(sec)}
-              </option>
-            ))}
-          </select>
-        </label>
+        <div className="continue-listening-actions">
+          <label className="continue-listening-threshold">
+            <span className="continue-listening-threshold-label">时长门槛</span>
+            <select
+              aria-label="继续收听时长门槛"
+              value={cleanThreshold}
+              onChange={(e) =>
+                onChangeResumeMinDurationSec(Number(e.target.value))
+              }
+            >
+              {thresholdOptions.map((sec) => (
+                <option key={sec} value={sec}>
+                  {formatResumeMinDurationLabel(sec)}
+                </option>
+              ))}
+            </select>
+          </label>
+          {onClearAll && (
+            <button
+              type="button"
+              className="continue-listening-action-btn is-danger"
+              aria-label="清空全部继续收听记录"
+              title="清空全部继续收听记录"
+              onClick={onClearAll}
+            >
+              <Trash2 aria-hidden="true" />
+              <span>清空</span>
+            </button>
+          )}
+          {onOpenSettings && (
+            <button
+              type="button"
+              className="continue-listening-action-btn"
+              aria-label="打开继续收听设置"
+              title="继续收听与断点续播设置"
+              onClick={onOpenSettings}
+            >
+              <Settings2 aria-hidden="true" />
+              <span>设置</span>
+            </button>
+          )}
+        </div>
       </div>
 
       <div className="continue-listening-list" role="list">
