@@ -16,6 +16,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -25,16 +26,20 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -46,18 +51,19 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -119,10 +125,11 @@ import paige.navic.domain.repository.SongRepository
 import paige.navic.playback.MediaPlayer
 import paige.navic.ui.component.common.CoverArt
 import paige.navic.ui.icons.Icons
+import paige.navic.ui.icons.filled.Settings
 import paige.navic.ui.icons.outlined.Add
-import paige.navic.ui.icons.outlined.Check
 import paige.navic.ui.icons.outlined.Close
 import paige.navic.ui.icons.outlined.Delete
+import paige.navic.ui.icons.outlined.History
 import paige.navic.ui.icons.outlined.LibraryMusic
 import paige.navic.ui.icons.outlined.Note
 import paige.navic.ui.icons.outlined.Refresh
@@ -217,9 +224,15 @@ fun MeloUnifiedLibraryScreen(
 
 	var navidromeConnectionSheetOpen by rememberSaveable { mutableStateOf(false) }
 	var dailyMixSheetOpen by rememberSaveable { mutableStateOf(false) }
+	var continueListeningSheetOpen by rememberSaveable { mutableStateOf(false) }
+	var playbackSettingsSheetOpen by rememberSaveable { mutableStateOf(false) }
 
 	val isNavidromeLoggedIn = sessionState !is SessionState.Unauthenticated
 	val isMeloConnected = meloConfig.isAuthenticated
+	val showContinueListeningEntry = isMeloConnected &&
+		progressState.prefs.isFeatureEnabled &&
+		progressState.prefs.showLibraryEntry &&
+		progressState.items.isNotEmpty()
 
 	val currentPlayingPair by remember(player) {
 		player.uiState
@@ -292,6 +305,19 @@ fun MeloUnifiedLibraryScreen(
 		if (isMeloConnected) {
 			progressController.syncPreferencesFromServer()
 			progressController.refresh(silent = true)
+		}
+	}
+
+	LaunchedEffect(
+		continueListeningSheetOpen,
+		isMeloConnected,
+		progressState.prefs.isFeatureEnabled,
+		progressState.items.isEmpty()
+	) {
+		if (continueListeningSheetOpen &&
+			(!isMeloConnected || !progressState.prefs.isFeatureEnabled || progressState.items.isEmpty())
+		) {
+			continueListeningSheetOpen = false
 		}
 	}
 
@@ -470,143 +496,12 @@ fun MeloUnifiedLibraryScreen(
 						onDeviceSearchQueryChange = { deviceSearchQuery = it },
 						onRefreshDeviceMusic = {
 							scope.launch { deviceMusicRepo.refresh() }
-						}
+						},
+						showContinueListeningEntry = showContinueListeningEntry,
+						continueListeningCount = progressState.items.size,
+						continueListeningSheetOpen = continueListeningSheetOpen,
+						onOpenContinueListening = { continueListeningSheetOpen = true }
 					)
-
-					AnimatedVisibility(
-						visible = isMeloConnected && progressState.items.isNotEmpty()
-					) {
-						AndroidContinueListeningBar(
-							items = progressState.items,
-							resumeMinDurationSec = progressState.resumeMinDurationSec,
-							resumingTrackKey = resumingTrackKey,
-							resolveCoverArtId = { item ->
-								val raw = item.cover.trim()
-								when {
-									raw.isEmpty() -> null
-									raw.startsWith("http://", ignoreCase = true) ||
-										raw.startsWith("https://", ignoreCase = true) ||
-										raw.startsWith("content://", ignoreCase = true) ||
-										raw.startsWith("file://", ignoreCase = true) -> raw
-									raw.startsWith("/") -> apiClient.resolveMediaUrl(raw)
-									!isNavidromeLoggedIn &&
-										(item.source.equals("navidrome", ignoreCase = true) ||
-											item.trackKey.startsWith("navidrome:")) ->
-										apiClient.resolveMediaUrl("/api/navidrome/cover/${Uri.encode(raw)}")
-									else -> raw
-								}
-							},
-							onSelectResumeMinDurationSec = progressController::setResumeMinDurationSec,
-							onDismissItem = progressController::dismiss,
-							onResumeItem = { item ->
-								val key = item.trackKey.ifBlank { item.trackId }
-								if (resumingTrackKey != null) return@AndroidContinueListeningBar
-								resumingTrackKey = key
-								scope.launch {
-									try {
-										val isNavidromeItem = item.source.equals("navidrome", ignoreCase = true) ||
-											item.trackKey.startsWith("navidrome:") ||
-											item.trackId.startsWith("navidrome-") ||
-											item.trackId.startsWith("navidrome:")
-										val isLocalAssetItem = item.source.equals("local", ignoreCase = true) ||
-											item.trackKey.startsWith("asset:") ||
-											item.trackId.startsWith("asset:") ||
-											item.trackId.startsWith("local-")
-
-										when {
-											isNavidromeItem -> {
-												val subsonicId = item.sourceId.trim().ifBlank {
-													item.trackId.removePrefix("navidrome-").removePrefix("navidrome:").trim()
-												}
-												if (subsonicId.isBlank()) {
-													snackBarState.currentSnackbarData?.dismiss()
-													snackBarState.showSnackbar("无法识别该 Navidrome 曲目")
-													return@launch
-												}
-												val cachedSong = withContext(Dispatchers.IO) {
-													songRepository.getSongById(subsonicId)
-												}
-												val resolvedSong = cachedSong ?: if (isNavidromeLoggedIn) {
-													withContext(Dispatchers.IO) {
-														sessionManager.api.getSong(subsonicId).toEntity().toDomainModel()
-													}
-												} else {
-													null
-												}
-												if (resolvedSong != null) {
-													player.playNow(resolvedSong)
-												} else {
-													snackBarState.currentSnackbarData?.dismiss()
-													snackBarState.showSnackbar("请先连接 Navidrome 服务以续播该曲目")
-												}
-											}
-
-											isLocalAssetItem -> {
-												val assetId = item.sourceId.trim().ifBlank {
-													item.trackId.removePrefix("asset:").removePrefix("local-").trim()
-												}
-												if (assetId.isBlank()) {
-													snackBarState.currentSnackbarData?.dismiss()
-													snackBarState.showSnackbar("无法识别该本地库曲目")
-													return@launch
-												}
-												val rawTrackId = "asset:$assetId"
-												val matchedTrack = studioState.libraryFiles.firstNotNullOfOrNull { file ->
-													file.track?.takeIf { t -> t.id == rawTrackId || t.sourceId == assetId }
-												}
-												val meloTrack = matchedTrack ?: run {
-													val encodedPath = Uri.encode(rawTrackId)
-													val resolvedCover = apiClient.resolveMediaUrl(
-														item.cover.ifBlank { "/api/files/cover?path=$encodedPath" }
-													)
-													MeloTrack(
-														id = rawTrackId,
-														source = "local",
-														sourceId = assetId,
-														title = item.title.ifBlank { "未知曲目" },
-														artist = item.artist,
-														album = item.album,
-														duration = (item.durationMs / 1000.0).coerceAtLeast(0.0),
-														cover = resolvedCover,
-														playback = MeloPlaybackInfo(
-															state = "ready",
-															url = apiClient.resolveMediaUrl("/api/files/audio?path=$encodedPath")
-														)
-													)
-												}
-												player.playNow(MeloTrackMapper.toDomainSong(meloTrack))
-											}
-
-											else -> {
-												val rawTrackId = item.trackId.removePrefix("mk:").trim()
-												if (rawTrackId.isBlank()) {
-													snackBarState.currentSnackbarData?.dismiss()
-													snackBarState.showSnackbar("无法识别该在线曲目")
-													return@launch
-												}
-												val resolved = withContext(Dispatchers.IO) {
-													apiClient.resolveTrackPlayback(rawTrackId)
-												}
-												if (resolved.playback.url.isNullOrBlank()) {
-													snackBarState.currentSnackbarData?.dismiss()
-													snackBarState.showSnackbar("该曲目暂不可播放，请重新搜索后尝试")
-												} else {
-													player.playNow(MeloTrackMapper.toDomainSong(resolved))
-												}
-											}
-										}
-									} catch (e: CancellationException) {
-										throw e
-									} catch (e: Throwable) {
-										snackBarState.currentSnackbarData?.dismiss()
-										snackBarState.showSnackbar("恢复播放失败：${e.message ?: "请检查网络或曲目来源"}")
-									} finally {
-										resumingTrackKey = null
-									}
-								}
-							}
-						)
-					}
 
 					AnimatedContent(
 						targetState = sourceMode,
@@ -905,6 +800,245 @@ fun MeloUnifiedLibraryScreen(
 			onDismissRequest = { dailyMixSheetOpen = false }
 		)
 	}
+
+	if (continueListeningSheetOpen) {
+		AndroidContinueListeningSheet(
+			items = progressState.items,
+			effectiveResumeMinDurationSec = progressState.prefs.effectiveResumeMinDurationSec,
+			resumingTrackKey = resumingTrackKey,
+			hostNavBottom = hostNavBottom,
+			resolveCoverArtId = { item ->
+				val raw = item.cover.trim()
+				when {
+					raw.isEmpty() -> null
+					raw.startsWith("http://", ignoreCase = true) ||
+						raw.startsWith("https://", ignoreCase = true) ||
+						raw.startsWith("content://", ignoreCase = true) ||
+						raw.startsWith("file://", ignoreCase = true) -> raw
+					raw.startsWith("/") -> apiClient.resolveMediaUrl(raw)
+					!isNavidromeLoggedIn &&
+						(item.source.equals("navidrome", ignoreCase = true) ||
+							item.trackKey.startsWith("navidrome:")) ->
+						apiClient.resolveMediaUrl("/api/navidrome/cover/${Uri.encode(raw)}")
+					else -> raw
+				}
+			},
+			onDismiss = { continueListeningSheetOpen = false },
+			onClearAll = {
+				progressController.clearAll()
+				continueListeningSheetOpen = false
+			},
+			onOpenSettings = {
+				continueListeningSheetOpen = false
+				playbackSettingsSheetOpen = true
+			},
+			onDismissItem = progressController::dismiss,
+			onResumeItem = { item ->
+				val key = item.trackKey.ifBlank { item.trackId }
+				if (resumingTrackKey != null) return@AndroidContinueListeningSheet
+				resumingTrackKey = key
+				scope.launch {
+					try {
+						val isNavidromeItem = item.source.equals("navidrome", ignoreCase = true) ||
+							item.trackKey.startsWith("navidrome:") ||
+							item.trackId.startsWith("navidrome-") ||
+							item.trackId.startsWith("navidrome:")
+						val isLocalAssetItem = item.source.equals("local", ignoreCase = true) ||
+							item.trackKey.startsWith("asset:") ||
+							item.trackId.startsWith("asset:") ||
+							item.trackId.startsWith("local-")
+
+						var resumed = false
+						when {
+							isNavidromeItem -> {
+								val subsonicId = item.sourceId.trim().ifBlank {
+									item.trackId.removePrefix("navidrome-").removePrefix("navidrome:").trim()
+								}
+								if (subsonicId.isBlank()) {
+									snackBarState.currentSnackbarData?.dismiss()
+									snackBarState.showSnackbar("无法识别该 Navidrome 曲目")
+									return@launch
+								}
+								val cachedSong = withContext(Dispatchers.IO) {
+									songRepository.getSongById(subsonicId)
+								}
+								val resolvedSong = cachedSong ?: if (isNavidromeLoggedIn) {
+									withContext(Dispatchers.IO) {
+										sessionManager.api.getSong(subsonicId).toEntity().toDomainModel()
+									}
+								} else {
+									null
+								}
+								if (resolvedSong != null) {
+									player.playNowFromResume(
+										song = resolvedSong,
+										startPositionMs = item.positionMs,
+										fallbackDurationMs = item.durationMs
+									)
+									resumed = true
+								} else {
+									snackBarState.currentSnackbarData?.dismiss()
+									snackBarState.showSnackbar("请先连接 Navidrome 服务以续播该曲目")
+								}
+							}
+
+							isLocalAssetItem -> {
+								val assetId = item.sourceId.trim().ifBlank {
+									item.trackId.removePrefix("asset:").removePrefix("local-").trim()
+								}
+								if (assetId.isBlank()) {
+									snackBarState.currentSnackbarData?.dismiss()
+									snackBarState.showSnackbar("无法识别该本地库曲目")
+									return@launch
+								}
+								val rawTrackId = "asset:$assetId"
+								val matchedTrack = studioState.libraryFiles.firstNotNullOfOrNull { file ->
+									file.track?.takeIf { t -> t.id == rawTrackId || t.sourceId == assetId }
+								}
+								val meloTrack = matchedTrack ?: run {
+									val encodedPath = Uri.encode(rawTrackId)
+									val resolvedCover = apiClient.resolveMediaUrl(
+										item.cover.ifBlank { "/api/files/cover?path=$encodedPath" }
+									)
+									MeloTrack(
+										id = rawTrackId,
+										source = "local",
+										sourceId = assetId,
+										title = item.title.ifBlank { "未知曲目" },
+										artist = item.artist,
+										album = item.album,
+										duration = (item.durationMs / 1000.0).coerceAtLeast(0.0),
+										cover = resolvedCover,
+										playback = MeloPlaybackInfo(
+											state = "ready",
+											url = apiClient.resolveMediaUrl("/api/files/audio?path=$encodedPath")
+										)
+									)
+								}
+								player.playNowFromResume(
+									song = MeloTrackMapper.toDomainSong(meloTrack),
+									startPositionMs = item.positionMs,
+									fallbackDurationMs = item.durationMs
+								)
+								resumed = true
+							}
+
+							else -> {
+								val rawTrackId = item.trackId.removePrefix("mk:").trim()
+								if (rawTrackId.isBlank()) {
+									snackBarState.currentSnackbarData?.dismiss()
+									snackBarState.showSnackbar("无法识别该在线曲目")
+									return@launch
+								}
+								val resolved = withContext(Dispatchers.IO) {
+									apiClient.resolveTrackPlayback(rawTrackId)
+								}
+								if (resolved.playback.url.isNullOrBlank()) {
+									snackBarState.currentSnackbarData?.dismiss()
+									snackBarState.showSnackbar("该曲目暂不可播放，请重新搜索后尝试")
+								} else {
+									player.playNowFromResume(
+										song = MeloTrackMapper.toDomainSong(resolved),
+										startPositionMs = item.positionMs,
+										fallbackDurationMs = item.durationMs
+									)
+									resumed = true
+								}
+							}
+						}
+						if (resumed) {
+							continueListeningSheetOpen = false
+						}
+					} catch (e: CancellationException) {
+						throw e
+					} catch (e: Throwable) {
+						snackBarState.currentSnackbarData?.dismiss()
+						snackBarState.showSnackbar("恢复播放失败：${e.message ?: "请检查网络或曲目来源"}")
+					} finally {
+						resumingTrackKey = null
+					}
+				}
+			}
+		)
+	}
+
+	if (playbackSettingsSheetOpen) {
+		MeloPlaybackAndQualitySheet(
+			presented = playbackSettingsSheetOpen,
+			onDismissRequest = { playbackSettingsSheetOpen = false }
+		)
+	}
+}
+
+@Composable
+private fun ContinueListeningHeaderButton(
+	count: Int,
+	active: Boolean,
+	onClick: () -> Unit,
+) {
+	val isLiquidGlass = LocalMeloLiquidGlass.current
+	val badgeText = if (count > 99) "99+" else count.coerceAtLeast(1).toString()
+	val badgeBorderColor = if (isLiquidGlass) {
+		MaterialTheme.colorScheme.meloGlassSurface
+	} else {
+		MaterialTheme.colorScheme.background
+	}
+
+	Box(contentAlignment = Alignment.Center) {
+		Surface(
+			onClick = onClick,
+			shape = CircleShape,
+			color = if (active) {
+				MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+			} else if (isLiquidGlass) {
+				MaterialTheme.colorScheme.meloGlassSurface
+			} else {
+				MaterialTheme.colorScheme.surfaceContainer
+			},
+			border = BorderStroke(
+				MeloHairlineWidth,
+				if (active) {
+					MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+				} else {
+					libraryHairlineBorderColor()
+				}
+			),
+			modifier = Modifier.size(34.dp)
+		) {
+			Box(contentAlignment = Alignment.Center) {
+				Icon(
+					imageVector = Icons.Outlined.History,
+					contentDescription = "继续收听（$badgeText）",
+					tint = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+					modifier = Modifier.size(17.dp)
+				)
+			}
+		}
+
+		Box(
+			modifier = Modifier
+				.align(Alignment.TopEnd)
+				.offset(x = 3.dp, y = (-3).dp)
+				.defaultMinSize(minWidth = 16.dp, minHeight = 16.dp)
+				.clip(CircleShape)
+				.background(MaterialTheme.colorScheme.primary)
+				.border(width = 1.dp, color = badgeBorderColor, shape = CircleShape)
+				.padding(horizontal = 4.dp),
+			contentAlignment = Alignment.Center
+		) {
+			Text(
+				text = badgeText,
+				style = MaterialTheme.typography.labelSmall.copy(
+					fontSize = 9.sp,
+					lineHeight = 10.sp,
+					fontWeight = FontWeight.Bold
+				).tabularNums(),
+				color = MaterialTheme.colorScheme.onPrimary,
+				maxLines = 1,
+				softWrap = false
+			)
+		}
+	}
 }
 
 @Composable
@@ -1028,7 +1162,11 @@ private fun UnifiedLibraryTopHeader(
 	onToggleDeviceSearch: () -> Unit,
 	deviceSearchQuery: String,
 	onDeviceSearchQueryChange: (String) -> Unit,
-	onRefreshDeviceMusic: () -> Unit
+	onRefreshDeviceMusic: () -> Unit,
+	showContinueListeningEntry: Boolean,
+	continueListeningCount: Int,
+	continueListeningSheetOpen: Boolean,
+	onOpenContinueListening: () -> Unit
 ) {
 	val focusManager = LocalFocusManager.current
 	var manageHistory by remember { mutableStateOf(false) }
@@ -1141,6 +1279,13 @@ private fun UnifiedLibraryTopHeader(
 					verticalAlignment = Alignment.CenterVertically,
 					horizontalArrangement = Arrangement.spacedBy(6.dp)
 				) {
+					if (showContinueListeningEntry) {
+						ContinueListeningHeaderButton(
+							count = continueListeningCount,
+							active = continueListeningSheetOpen,
+							onClick = onOpenContinueListening
+						)
+					}
 					when (sourceMode) {
 						LibrarySourceMode.NAVIDROME -> {
 							if (isNavidromeLoggedIn) {
@@ -1799,252 +1944,317 @@ internal fun libraryResolveRootForFolder(
 }
 
 @Composable
-private fun AndroidContinueListeningBar(
+private fun AndroidContinueListeningSheet(
 	items: List<MeloPlaybackProgress>,
-	resumeMinDurationSec: Int,
+	effectiveResumeMinDurationSec: Int,
 	resumingTrackKey: String?,
+	hostNavBottom: androidx.compose.ui.unit.Dp,
 	resolveCoverArtId: (MeloPlaybackProgress) -> String?,
-	onSelectResumeMinDurationSec: (Int) -> Unit,
+	onDismiss: () -> Unit,
+	onClearAll: () -> Unit,
+	onOpenSettings: () -> Unit,
 	onDismissItem: (MeloPlaybackProgress) -> Unit,
 	onResumeItem: (MeloPlaybackProgress) -> Unit,
 ) {
-	var presetMenuExpanded by remember { mutableStateOf(false) }
+	val sheetState = rememberBottomSheetState(
+		initialValue = SheetValue.Hidden,
+		enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded)
+	)
+	val isLiquidGlass = LocalMeloLiquidGlass.current
+	var clearConfirmOpen by rememberSaveable { mutableStateOf(false) }
 
-	Column(
-		modifier = Modifier
-			.fillMaxWidth()
-			.padding(top = 2.dp, bottom = 6.dp),
-		verticalArrangement = Arrangement.spacedBy(8.dp)
+	ModalBottomSheet(
+		onDismissRequest = onDismiss,
+		sheetState = sheetState,
+		containerColor = if (isLiquidGlass) {
+			MaterialTheme.colorScheme.meloGlassSurface
+		} else {
+			MaterialTheme.colorScheme.surfaceContainerLow
+		},
+		contentColor = MaterialTheme.colorScheme.onSurface
 	) {
-		Row(
-			modifier = Modifier
-				.fillMaxWidth()
-				.padding(horizontal = 16.dp),
-			horizontalArrangement = Arrangement.SpaceBetween,
-			verticalAlignment = Alignment.CenterVertically
+		Column(
+			modifier = Modifier.fillMaxWidth()
 		) {
-			Text(
-				text = "继续收听",
-				style = MaterialTheme.typography.titleSmall.copy(
-					fontFamily = defaultFont(grade = 100),
-					fontWeight = FontWeight.SemiBold
-				),
-				color = MaterialTheme.colorScheme.onSurface
-			)
-
-			Box {
-				Surface(
-					onClick = { presetMenuExpanded = true },
-					shape = CircleShape,
-					color = if (resumeMinDurationSec >= 0) {
-						MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
-					} else {
-						MaterialTheme.colorScheme.meloCardSurface
-					},
-					border = BorderStroke(
-						MeloHairlineWidth,
-						if (resumeMinDurationSec >= 0) {
-							MaterialTheme.colorScheme.primary.copy(alpha = 0.30f)
-						} else {
-							libraryHairlineBorderColor()
-						}
-					)
+			Row(
+				modifier = Modifier
+					.fillMaxWidth()
+					.padding(start = 20.dp, end = 12.dp, top = 2.dp, bottom = 6.dp),
+				horizontalArrangement = Arrangement.SpaceBetween,
+				verticalAlignment = Alignment.CenterVertically
+			) {
+				Row(
+					verticalAlignment = Alignment.CenterVertically,
+					horizontalArrangement = Arrangement.spacedBy(8.dp),
+					modifier = Modifier.weight(1f)
 				) {
 					Text(
-						text = "续播 · ${MeloPlaybackProgressPolicy.shortPresetLabel(resumeMinDurationSec)}",
-						style = MaterialTheme.typography.labelSmall.copy(
-							fontWeight = FontWeight.Medium
-						).tabularNums(),
-						color = if (resumeMinDurationSec >= 0) {
-							MaterialTheme.colorScheme.primary
-						} else {
-							MaterialTheme.colorScheme.onSurfaceVariant
-						},
+						text = "继续收听",
+						style = MaterialTheme.typography.titleMedium.copy(
+							fontFamily = defaultFont(grade = 100),
+							fontWeight = FontWeight.SemiBold
+						),
+						color = MaterialTheme.colorScheme.onSurface,
 						maxLines = 1,
-						softWrap = false,
-						modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+						overflow = TextOverflow.Ellipsis
 					)
+					Surface(
+						onClick = onOpenSettings,
+						shape = CircleShape,
+						color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+						border = BorderStroke(
+							MeloHairlineWidth,
+							MaterialTheme.colorScheme.primary.copy(alpha = 0.30f)
+						)
+					) {
+						Text(
+							text = MeloPlaybackProgressPolicy.shortPresetLabel(effectiveResumeMinDurationSec),
+							style = MaterialTheme.typography.labelSmall.copy(
+								fontWeight = FontWeight.Medium
+							).tabularNums(),
+							color = MaterialTheme.colorScheme.primary,
+							maxLines = 1,
+							softWrap = false,
+							modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
+						)
+					}
 				}
 
-				DropdownMenu(
-					expanded = presetMenuExpanded,
-					onDismissRequest = { presetMenuExpanded = false }
+				Row(
+					verticalAlignment = Alignment.CenterVertically,
+					horizontalArrangement = Arrangement.spacedBy(2.dp)
 				) {
-					MeloPlaybackProgressPolicy.RESUME_DURATION_PRESETS.forEach { preset ->
-						val selected = preset == resumeMinDurationSec
-						DropdownMenuItem(
-							text = {
-								Text(
-									text = MeloPlaybackProgressPolicy.presetLabel(preset),
-									fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-									color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-								)
-							},
-							trailingIcon = {
-								if (selected) {
-									Icon(
-										imageVector = Icons.Outlined.Check,
-										contentDescription = null,
-										tint = MaterialTheme.colorScheme.primary,
-										modifier = Modifier.size(16.dp)
-									)
-								}
-							},
-							onClick = {
-								presetMenuExpanded = false
-								onSelectResumeMinDurationSec(preset)
-							}
+					if (items.isNotEmpty()) {
+						TextButton(
+							onClick = { clearConfirmOpen = true },
+							contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+						) {
+							Text(
+								text = "清空",
+								style = MaterialTheme.typography.labelLarge,
+								color = MaterialTheme.colorScheme.error
+							)
+						}
+					}
+					IconButton(
+						onClick = onOpenSettings,
+						modifier = Modifier.size(34.dp)
+					) {
+						Icon(
+							imageVector = Icons.Filled.Settings,
+							contentDescription = "继续收听设置",
+							tint = MaterialTheme.colorScheme.onSurfaceVariant,
+							modifier = Modifier.size(19.dp)
 						)
 					}
 				}
 			}
-		}
 
-		LazyRow(
-			contentPadding = PaddingValues(horizontal = 16.dp),
-			horizontalArrangement = Arrangement.spacedBy(10.dp)
-		) {
-			items(
-				items = items,
-				key = { it.trackKey.ifBlank { "${it.source}:${it.trackId}" } },
-				contentType = { "continue-listening-card" }
-			) { item ->
-				val itemKey = item.trackKey.ifBlank { item.trackId }
-				val isResuming = resumingTrackKey == itemKey
-				val timeLabel = buildString {
-					append(MeloPlaybackProgressPolicy.formatClock(item.positionMs))
-					append(" / ")
-					append(
-						if (item.durationMs > 0L) {
-							MeloPlaybackProgressPolicy.formatClock(item.durationMs)
-						} else {
-							"--:--"
-						}
+			MeloHairlineDivider(
+				modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
+			)
+
+			if (items.isEmpty()) {
+				Box(
+					modifier = Modifier
+						.fillMaxWidth()
+						.padding(horizontal = 20.dp, vertical = 28.dp)
+						.padding(bottom = maxOf(hostNavBottom, 12.dp)),
+					contentAlignment = Alignment.Center
+				) {
+					MeloQuietEmptyState(
+						message = "暂无未播完曲目",
+						icon = Icons.Outlined.History
 					)
 				}
-				val subtitle = listOfNotNull(
-					item.artist.trim().takeIf { it.isNotEmpty() },
-					item.album.trim().takeIf { it.isNotEmpty() }
-				).joinToString(" · ").ifBlank { "未知歌手" }
-
-				Surface(
-					onClick = { onResumeItem(item) },
-					shape = RoundedCornerShape(14.dp),
-					color = MaterialTheme.colorScheme.meloCardSurface,
-					border = libraryHairlineBorder(),
-					modifier = Modifier.width(248.dp)
+			} else {
+				LazyColumn(
+					modifier = Modifier
+						.fillMaxWidth()
+						.heightIn(max = 460.dp),
+					contentPadding = PaddingValues(
+						start = 16.dp,
+						end = 16.dp,
+						top = 8.dp,
+						bottom = maxOf(hostNavBottom, 16.dp) + 12.dp
+					),
+					verticalArrangement = Arrangement.spacedBy(10.dp)
 				) {
-					Column(modifier = Modifier.fillMaxWidth()) {
-						Row(
-							modifier = Modifier
-								.fillMaxWidth()
-								.padding(start = 10.dp, top = 9.dp, end = 6.dp, bottom = 8.dp),
-							verticalAlignment = Alignment.CenterVertically
+					items(
+						items = items,
+						key = { it.trackKey.ifBlank { "${it.source}:${it.trackId}" } },
+						contentType = { "continue-listening-sheet-item" }
+					) { item ->
+						val itemKey = item.trackKey.ifBlank { item.trackId }
+						val isResuming = resumingTrackKey == itemKey
+						val playedClock = MeloPlaybackProgressPolicy.formatClock(item.positionMs)
+						val remainingText = MeloPlaybackProgressPolicy.formatRemaining(
+							positionMs = item.positionMs,
+							durationMs = item.durationMs
+						)
+						val timeLabel = if (remainingText.isNotBlank()) {
+							"已播 $playedClock · $remainingText"
+						} else {
+							"已播 $playedClock"
+						}
+						val subtitle = listOfNotNull(
+							item.artist.trim().takeIf { it.isNotEmpty() },
+							item.album.trim().takeIf { it.isNotEmpty() }
+						).joinToString(" · ").ifBlank { "未知歌手" }
+
+						Surface(
+							onClick = { onResumeItem(item) },
+							shape = RoundedCornerShape(14.dp),
+							color = MaterialTheme.colorScheme.meloCardSurface,
+							border = libraryHairlineBorder(),
+							modifier = Modifier.fillMaxWidth()
 						) {
-							Box(
-								modifier = Modifier
-									.size(44.dp)
-									.clip(RoundedCornerShape(9.dp))
-									.background(MaterialTheme.colorScheme.surfaceContainerHigh),
-								contentAlignment = Alignment.Center
-							) {
-								Icon(
-									imageVector = Icons.Outlined.Note,
-									contentDescription = null,
-									tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
-									modifier = Modifier.size(20.dp)
-								)
-								val cleanCover = resolveCoverArtId(item)
-								if (!cleanCover.isNullOrBlank()) {
-									CoverArt(
-										coverArtId = cleanCover,
-										contentDescription = item.title,
-										contentScale = ContentScale.Crop,
-										shape = RoundedCornerShape(9.dp),
-										modifier = Modifier.fillMaxSize()
-									)
-								}
-								if (isResuming) {
+							Column(modifier = Modifier.fillMaxWidth()) {
+								Row(
+									modifier = Modifier
+										.fillMaxWidth()
+										.padding(start = 12.dp, top = 10.dp, end = 8.dp, bottom = 10.dp),
+									verticalAlignment = Alignment.CenterVertically
+								) {
 									Box(
 										modifier = Modifier
-											.fillMaxSize()
-											.background(MaterialTheme.colorScheme.surface.copy(alpha = 0.72f)),
+											.size(48.dp)
+											.clip(RoundedCornerShape(10.dp))
+											.background(MaterialTheme.colorScheme.surfaceContainerHigh),
 										contentAlignment = Alignment.Center
 									) {
-										CircularProgressIndicator(
-											modifier = Modifier.size(18.dp),
-											strokeWidth = 2.dp
+										Icon(
+											imageVector = Icons.Outlined.Note,
+											contentDescription = null,
+											tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+											modifier = Modifier.size(20.dp)
+										)
+										val cleanCover = resolveCoverArtId(item)
+										if (!cleanCover.isNullOrBlank()) {
+											CoverArt(
+												coverArtId = cleanCover,
+												contentDescription = item.title,
+												contentScale = ContentScale.Crop,
+												shape = RoundedCornerShape(10.dp),
+												modifier = Modifier.fillMaxSize()
+											)
+										}
+										if (isResuming) {
+											Box(
+												modifier = Modifier
+													.fillMaxSize()
+													.background(MaterialTheme.colorScheme.surface.copy(alpha = 0.72f)),
+												contentAlignment = Alignment.Center
+											) {
+												CircularProgressIndicator(
+													modifier = Modifier.size(18.dp),
+													strokeWidth = 2.dp
+												)
+											}
+										}
+									}
+
+									Column(
+										modifier = Modifier
+											.weight(1f)
+											.padding(start = 12.dp, end = 6.dp),
+										verticalArrangement = Arrangement.spacedBy(2.dp)
+									) {
+										Text(
+											text = item.title.ifBlank { "未知曲目" },
+											style = MaterialTheme.typography.bodyMedium.copy(
+												fontWeight = FontWeight.SemiBold
+											),
+											color = MaterialTheme.colorScheme.onSurface,
+											maxLines = 1,
+											overflow = TextOverflow.Ellipsis
+										)
+										Text(
+											text = subtitle,
+											style = MaterialTheme.typography.bodySmall,
+											color = MaterialTheme.colorScheme.onSurfaceVariant,
+											maxLines = 1,
+											overflow = TextOverflow.Ellipsis
+										)
+										Text(
+											text = timeLabel,
+											style = MaterialTheme.typography.labelSmall.tabularNums(),
+											color = MaterialTheme.colorScheme.primary,
+											maxLines = 1,
+											overflow = TextOverflow.Ellipsis
+										)
+									}
+
+									IconButton(
+										onClick = { onDismissItem(item) },
+										modifier = Modifier.size(32.dp)
+									) {
+										Icon(
+											imageVector = Icons.Outlined.Close,
+											contentDescription = "移除该播放进度",
+											tint = MaterialTheme.colorScheme.onSurfaceVariant,
+											modifier = Modifier.size(16.dp)
 										)
 									}
 								}
-							}
 
-							Column(
-								modifier = Modifier
-									.weight(1f)
-									.padding(start = 10.dp, end = 4.dp),
-								verticalArrangement = Arrangement.spacedBy(2.dp)
-							) {
-								Text(
-									text = item.title.ifBlank { "未知曲目" },
-									style = MaterialTheme.typography.bodyMedium.copy(
-										fontWeight = FontWeight.SemiBold
-									),
-									color = MaterialTheme.colorScheme.onSurface,
-									maxLines = 1,
-									overflow = TextOverflow.Ellipsis
-								)
-								Text(
-									text = subtitle,
-									style = MaterialTheme.typography.bodySmall,
-									color = MaterialTheme.colorScheme.onSurfaceVariant,
-									maxLines = 1,
-									overflow = TextOverflow.Ellipsis
-								)
-								Text(
-									text = timeLabel,
-									style = MaterialTheme.typography.labelSmall.tabularNums(),
-									color = MaterialTheme.colorScheme.primary,
-									maxLines = 1,
-									overflow = TextOverflow.Ellipsis
-								)
-							}
-
-							Box(
-								modifier = Modifier
-									.align(Alignment.Top)
-									.size(24.dp)
-									.clip(CircleShape)
-									.clickable { onDismissItem(item) },
-								contentAlignment = Alignment.Center
-							) {
-								Icon(
-									imageVector = Icons.Outlined.Close,
-									contentDescription = "清除播放进度",
-									tint = MaterialTheme.colorScheme.onSurfaceVariant,
-									modifier = Modifier.size(14.dp)
-								)
-							}
-						}
-
-						Box(
-							modifier = Modifier
-								.fillMaxWidth()
-								.height(3.dp)
-								.background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f))
-						) {
-							if (item.progressFraction > 0f) {
 								Box(
 									modifier = Modifier
-										.fillMaxWidth(item.progressFraction)
+										.fillMaxWidth()
 										.height(3.dp)
-										.background(MaterialTheme.colorScheme.primary)
-								)
+										.background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f))
+								) {
+									val fraction = item.progressFraction.coerceIn(0f, 1f)
+									if (fraction > 0f) {
+										Box(
+											modifier = Modifier
+												.fillMaxWidth(fraction)
+												.height(3.dp)
+												.background(MaterialTheme.colorScheme.primary)
+										)
+									}
+								}
 							}
 						}
 					}
 				}
 			}
 		}
+	}
+
+	if (clearConfirmOpen) {
+		AlertDialog(
+			onDismissRequest = { clearConfirmOpen = false },
+			icon = {
+				Icon(
+					imageVector = Icons.Outlined.Delete,
+					contentDescription = null,
+					tint = MaterialTheme.colorScheme.error
+				)
+			},
+			title = { Text("清空继续收听") },
+			text = {
+				Text("确定清空全部 ${items.size} 条未播完播放进度记录吗？此操作不可恢复。")
+			},
+			confirmButton = {
+				Button(
+					onClick = {
+						clearConfirmOpen = false
+						onClearAll()
+					},
+					colors = ButtonDefaults.buttonColors(
+						containerColor = MaterialTheme.colorScheme.error,
+						contentColor = MaterialTheme.colorScheme.onError
+					)
+				) {
+					Text("清空")
+				}
+			},
+			dismissButton = {
+				TextButton(onClick = { clearConfirmOpen = false }) {
+					Text("取消")
+				}
+			}
+		)
 	}
 }
