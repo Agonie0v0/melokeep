@@ -15,7 +15,7 @@ on:
         default: ""
         type: string
       build_mobile:
-        description: "是否构建并附带移动端安装包（auto 表示仅 mobile/ 变更时构建）"
+        description: "是否构建并附带 Android 安装包（auto 表示仅 Android/共享移动端变更时构建）"
         required: false
         default: "auto"
         type: choice
@@ -23,6 +23,11 @@ on:
           - auto
           - "true"
           - "false"
+      build_ios:
+        description: "是否额外构建并附带 iOS 未签名 IPA（默认关闭，仅在需要更新 iOS 端时开启）"
+        required: false
+        default: false
+        type: boolean
 
 concurrency:
   group: docker-${{ github.ref }}
@@ -39,6 +44,8 @@ jobs:
       prev_version: ${{ steps.ver.outputs.prev_version }}
       should_release: ${{ steps.ver.outputs.should_release }}
       should_build_mobile: ${{ steps.ver.outputs.should_build_mobile }}
+      should_build_android: ${{ steps.ver.outputs.should_build_android }}
+      should_build_ios: ${{ steps.ver.outputs.should_build_ios }}
     steps:
       - name: 检出仓库标签
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
@@ -51,6 +58,7 @@ jobs:
         env:
           INPUT_VERSION: ${{ inputs.version }}
           INPUT_BUILD_MOBILE: ${{ inputs.build_mobile }}
+          INPUT_BUILD_IOS: ${{ inputs.build_ios }}
           REF_NAME: ${{ github.ref_name }}
         run: |
           set -eu
@@ -99,26 +107,36 @@ jobs:
           if [ "${REF_NAME}" = "main" ] || [ -n "$manual" ]; then
             should_release="true"
           fi
-          should_build_mobile="false"
+          should_build_android="false"
+          should_build_ios="false"
           if [ "$should_release" = "true" ]; then
+            if [ "${INPUT_BUILD_IOS:-false}" = "true" ]; then
+              should_build_ios="true"
+            fi
             mode="${INPUT_BUILD_MOBILE:-auto}"
             if [ "$mode" = "true" ]; then
-              should_build_mobile="true"
+              should_build_android="true"
             elif [ "$mode" = "false" ]; then
-              should_build_mobile="false"
+              should_build_android="false"
             else
               if [ -z "$prev_version" ]; then
-                should_build_mobile="true"
-              elif git diff --name-only "${prev_version}..HEAD" | grep -Eq '^(mobile/|\.github/workflows/build-mobile\.yml$)'; then
-                should_build_mobile="true"
+                should_build_android="true"
+              elif git diff --name-only "${prev_version}..HEAD" | grep -Ev '^mobile/iosApp/' | grep -Eq '^(mobile/|\.github/workflows/build-mobile\.yml$)'; then
+                should_build_android="true"
               fi
             fi
+          fi
+          should_build_mobile="false"
+          if [ "$should_build_android" = "true" ] || [ "$should_build_ios" = "true" ]; then
+            should_build_mobile="true"
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "prev_version=$prev_version" >> "$GITHUB_OUTPUT"
           echo "should_release=$should_release" >> "$GITHUB_OUTPUT"
           echo "should_build_mobile=$should_build_mobile" >> "$GITHUB_OUTPUT"
-          echo "Computed version: $version (prev=$prev_version, should_release=$should_release, should_build_mobile=$should_build_mobile)"
+          echo "should_build_android=$should_build_android" >> "$GITHUB_OUTPUT"
+          echo "should_build_ios=$should_build_ios" >> "$GITHUB_OUTPUT"
+          echo "Computed version: $version (prev=$prev_version, should_release=$should_release, should_build_mobile=$should_build_mobile, should_build_android=$should_build_android, should_build_ios=$should_build_ios)"
 
   test-go:
     name: 校验 Go 后端
@@ -222,6 +240,8 @@ jobs:
     uses: ./.github/workflows/build-mobile.yml
     with:
       version: ${{ needs.prepare.outputs.version }}
+      build_android: ${{ needs.prepare.outputs.should_build_android == 'true' }}
+      build_ios: ${{ needs.prepare.outputs.should_build_ios == 'true' }}
     secrets: inherit
 
   publish-docker:
@@ -336,6 +356,8 @@ jobs:
           VERSION: ${{ needs.prepare.outputs.version }}
           PREV_VERSION: ${{ needs.prepare.outputs.prev_version }}
           MOBILE_BUILT: ${{ needs.mobile.result == 'success' && 'true' || 'false' }}
+          ANDROID_BUILT: ${{ needs.prepare.outputs.should_build_android }}
+          IOS_BUILT: ${{ needs.prepare.outputs.should_build_ios }}
           SIGNING_MODE: ${{ needs.mobile.outputs.signing_mode }}
           ANDROID_ASSET: ${{ needs.mobile.outputs.android_asset_name }}
           IOS_ASSET: ${{ needs.mobile.outputs.ios_asset_name }}
@@ -401,21 +423,28 @@ jobs:
               "- **升级命令**：`docker compose pull && docker compose up -d`",
           ]
           if os.environ.get("MOBILE_BUILT") == "true":
-              android_asset = os.environ.get("ANDROID_ASSET") or f"MeloKeep-{version}-android.apk"
-              ios_asset = os.environ.get("IOS_ASSET") or f"MeloKeep-{version}-ios-unsigned.ipa"
+              android_built = os.environ.get("ANDROID_BUILT") == "true"
+              ios_built = os.environ.get("IOS_BUILT") == "true"
+              android_asset = (os.environ.get("ANDROID_ASSET") or "").strip()
+              ios_asset = (os.environ.get("IOS_ASSET") or "").strip()
               signing_mode = os.environ.get("SIGNING_MODE", "")
               sign_note = (
                   "正式固定签名，支持直接覆盖升级"
                   if signing_mode == "release"
                   else "临时回退签名（配置仓库 KEYSTORE Secret 后可无缝覆盖升级）"
               )
-              lines += [
-                  "",
-                  "### 📱 移动端客户端安装包",
-                  "",
-                  f"- **Android 客户端**：`{android_asset}`（{sign_note}）",
-                  f"- **iOS 客户端（未签名）**：`{ios_asset}`（使用 SideStore / AltStore / TrollStore 自签安装）",
-              ]
+              mobile_lines = []
+              if android_built and android_asset:
+                  mobile_lines.append(f"- **Android 客户端**：`{android_asset}`（{sign_note}）")
+              if ios_built and ios_asset:
+                  mobile_lines.append(f"- **iOS 客户端（未签名）**：`{ios_asset}`（使用 SideStore / AltStore / TrollStore 自签安装）")
+              if mobile_lines:
+                  lines += [
+                      "",
+                      "### 📱 移动端客户端安装包",
+                      "",
+                      *mobile_lines,
+                  ]
           if prev:
               lines += [
                   "",
