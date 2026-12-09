@@ -1,9 +1,10 @@
-name: 构建移动端双端包 (Android APK & iOS Unsigned IPA)
+name: 构建移动端安装包 (默认 Android，按需 iOS)
 
 on:
   pull_request:
     paths:
       - 'mobile/**'
+      - '!mobile/iosApp/**'
       - '.github/workflows/build-mobile.yml'
   workflow_dispatch:
     inputs:
@@ -12,6 +13,16 @@ on:
         required: false
         default: ""
         type: string
+      build_android:
+        description: "是否构建 Android Release APK（默认开启）"
+        required: false
+        default: true
+        type: boolean
+      build_ios:
+        description: "是否额外构建 iOS 未签名 IPA（默认关闭，仅在需要更新 iOS 端时开启）"
+        required: false
+        default: false
+        type: boolean
       publish_to_latest_release:
         description: "构建完成后直接上传/覆盖到当前最新 GitHub Release"
         required: false
@@ -24,6 +35,16 @@ on:
         required: false
         default: ""
         type: string
+      build_android:
+        description: "是否构建 Android Release APK（默认开启）"
+        required: false
+        default: true
+        type: boolean
+      build_ios:
+        description: "是否额外构建 iOS 未签名 IPA（默认关闭，仅在需要更新 iOS 端时开启）"
+        required: false
+        default: false
+        type: boolean
     outputs:
       signing_mode:
         description: "Android APK 签名模式（release 或 fallback）"
@@ -42,6 +63,7 @@ concurrency:
 jobs:
   build-android:
     name: 构建 Android Release APK
+    if: ${{ github.event_name == 'pull_request' || inputs.build_android != false }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -204,6 +226,7 @@ jobs:
 
   build-ios:
     name: 构建 iOS 未签名 IPA (SideStore/AltStore)
+    if: ${{ inputs.build_ios == true }}
     runs-on: macos-latest
     permissions:
       contents: read
@@ -285,13 +308,19 @@ jobs:
 
   upload-to-latest-release:
     name: 上传/覆盖移动端安装包至最新 Release
-    if: github.event_name == 'workflow_dispatch' && inputs.publish_to_latest_release == true
+    if: >-
+      ${{ !cancelled() &&
+          github.event_name == 'workflow_dispatch' &&
+          inputs.publish_to_latest_release == true &&
+          (needs.build-android.result == 'success' || needs.build-android.result == 'skipped') &&
+          (needs.build-ios.result == 'success' || needs.build-ios.result == 'skipped') &&
+          (needs.build-android.result == 'success' || needs.build-ios.result == 'success') }}
     needs: [build-android, build-ios]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
-      - name: 下载双端产物
+      - name: 下载移动端产物
         uses: actions/download-artifact@v8
         with:
           pattern: MeloKeep-*
@@ -320,17 +349,19 @@ jobs:
             exit 1
           fi
 
-          ANDROID_SRC="/tmp/mobile-assets/$ANDROID_ASSET"
-          IOS_SRC="/tmp/mobile-assets/$IOS_ASSET"
-          ANDROID_DST="/tmp/mobile-assets/MeloKeep-${TARGET_TAG}-android.apk"
-          IOS_DST="/tmp/mobile-assets/MeloKeep-${TARGET_TAG}-ios-unsigned.ipa"
-
-          [ -f "$ANDROID_SRC" ] && [ "$ANDROID_SRC" != "$ANDROID_DST" ] && mv "$ANDROID_SRC" "$ANDROID_DST"
-          [ -f "$IOS_SRC" ] && [ "$IOS_SRC" != "$IOS_DST" ] && mv "$IOS_SRC" "$IOS_DST"
-
           files=()
-          [ -f "$ANDROID_DST" ] && files+=("$ANDROID_DST")
-          [ -f "$IOS_DST" ] && files+=("$IOS_DST")
+          if [ -n "${ANDROID_ASSET:-}" ]; then
+            ANDROID_SRC="/tmp/mobile-assets/$ANDROID_ASSET"
+            ANDROID_DST="/tmp/mobile-assets/MeloKeep-${TARGET_TAG}-android.apk"
+            [ -f "$ANDROID_SRC" ] && [ "$ANDROID_SRC" != "$ANDROID_DST" ] && mv "$ANDROID_SRC" "$ANDROID_DST"
+            [ -f "$ANDROID_DST" ] && files+=("$ANDROID_DST")
+          fi
+          if [ -n "${IOS_ASSET:-}" ]; then
+            IOS_SRC="/tmp/mobile-assets/$IOS_ASSET"
+            IOS_DST="/tmp/mobile-assets/MeloKeep-${TARGET_TAG}-ios-unsigned.ipa"
+            [ -f "$IOS_SRC" ] && [ "$IOS_SRC" != "$IOS_DST" ] && mv "$IOS_SRC" "$IOS_DST"
+            [ -f "$IOS_DST" ] && files+=("$IOS_DST")
+          fi
           if [ "${#files[@]}" -eq 0 ]; then
             echo "未找到可上传的安装包资产" >&2
             exit 1
