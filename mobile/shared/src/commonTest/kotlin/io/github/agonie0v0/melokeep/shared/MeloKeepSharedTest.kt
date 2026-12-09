@@ -1091,16 +1091,17 @@ class MeloKeepSharedTest {
 			}
 		}
 
-		var deletedCallbackCalled = false
+		val deletedCallback = CompletableDeferred<Unit>()
 		controller.confirmNavidromeSongDeletion("nd-9", "rev-1") {
-			deletedCallbackCalled = true
+			deletedCallback.complete(Unit)
 		}
 		withContext(Dispatchers.Default) {
 			withTimeout(5_000L) {
 				controller.state.first { it.navidromeDeletePreview == null && it.navidromeDeletingTrackId == null && it.scanStatus?.count == 87L }
+				deletedCallback.await()
 			}
 		}
-		assertTrue(deletedCallbackCalled)
+		assertTrue(deletedCallback.isCompleted)
 
 		controllerScope.cancel()
 		client.close()
