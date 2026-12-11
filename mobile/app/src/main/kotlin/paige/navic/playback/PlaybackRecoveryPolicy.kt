@@ -241,3 +241,51 @@ object PlaybackRecoveryPolicy {
 		}
 	}
 }
+
+/**
+ * Tracks the single active and in-flight MediaController connection future without a loose boolean flag.
+ */
+internal class ControllerConnectionGate<F : Any> {
+	var activeFuture: F? = null
+		private set
+	var connectingFuture: F? = null
+		private set
+
+	fun hasInFlightConnect(isDone: (F) -> Boolean): Boolean {
+		val current = connectingFuture ?: return false
+		if (isDone(current)) {
+			connectingFuture = null
+			return false
+		}
+		return true
+	}
+
+	fun beginConnect(future: F) {
+		activeFuture = future
+		connectingFuture = future
+	}
+
+	fun completeConnect(future: F): Boolean {
+		if (connectingFuture === future) {
+			connectingFuture = null
+		}
+		return activeFuture === future
+	}
+
+	fun failConnect(future: F) {
+		if (connectingFuture === future) {
+			connectingFuture = null
+		}
+		if (activeFuture === future) {
+			activeFuture = null
+		}
+	}
+
+	fun clearCurrent() {
+		val previous = activeFuture
+		activeFuture = null
+		if (connectingFuture === previous) {
+			connectingFuture = null
+		}
+	}
+}
