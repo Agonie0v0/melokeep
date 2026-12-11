@@ -1,0 +1,407 @@
+/*
+ * Navic, a Subsonic music streaming app for Android
+ * Copyright (c) 2026 paige
+ * SPDX-License-Identifier: GPL-3.0-only
+ */
+
+package paige.navic.playback
+
+import androidx.media3.common.Player
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+class MediaPlayerRecoveryTest {
+
+	@Test
+	fun isPlayerPausedTreatsStateIdleAndStateEndedAsPaused() {
+		assertTrue(PlaybackRecoveryPolicy.isPlayerPaused(playWhenReady = true, playbackState = Player.STATE_IDLE))
+		assertTrue(PlaybackRecoveryPolicy.isPlayerPaused(playWhenReady = true, playbackState = Player.STATE_ENDED))
+		assertTrue(PlaybackRecoveryPolicy.isPlayerPaused(playWhenReady = false, playbackState = Player.STATE_READY))
+		assertTrue(PlaybackRecoveryPolicy.isPlayerPaused(playWhenReady = false, playbackState = Player.STATE_BUFFERING))
+
+		assertFalse(PlaybackRecoveryPolicy.isPlayerPaused(playWhenReady = true, playbackState = Player.STATE_READY))
+		assertFalse(PlaybackRecoveryPolicy.isPlayerPaused(playWhenReady = true, playbackState = Player.STATE_BUFFERING))
+	}
+
+	@Test
+	fun playbackErrorRetriesOnceThenSkipsUpToLimitAndResetsOnSuccess() {
+		var state = PlaybackRecoveryState()
+
+		// Track 1: first error -> retry once
+		val track1First = PlaybackRecoveryPolicy.onPlaybackError(
+			state = state,
+			mediaId = "song-1",
+			hasNextTrack = true
+		)
+		assertEquals(
+			PlaybackRecoveryAction.RetryCurrentTrack(PlaybackRecoveryPolicy.RETRY_DELAY_MS),
+			track1First.action
+		)
+		assertEquals("song-1", track1First.nextState.lastFailedMediaId)
+		assertEquals(1, track1First.nextState.sameTrackRetryCount)
+		assertEquals(0, track1First.nextState.consecutiveAutoSkipCount)
+		state = track1First.nextState
+
+		// Track 1: second error -> auto skip #1
+		val track1Second = PlaybackRecoveryPolicy.onPlaybackError(
+			state = state,
+			mediaId = "song-1",
+			hasNextTrack = true
+		)
+		assertEquals(PlaybackRecoveryAction.SkipToNextTrack, track1Second.action)
+		assertNull(track1Second.nextState.lastFailedMediaId)
+		assertEquals(0, track1Second.nextState.sameTrackRetryCount)
+		assertEquals(1, track1Second.nextState.consecutiveAutoSkipCount)
+		state = track1Second.nextState
+
+		// Track 2: first error retries, second error -> auto skip #2
+		state = PlaybackRecoveryPolicy.onPlaybackError(state, "song-2", hasNextTrack = true).let {
+			assertEquals(
+				PlaybackRecoveryAction.RetryCurrentTrack(PlaybackRecoveryPolicy.RETRY_DELAY_MS),
+				it.action
+			)
+			it.nextState
+		}
+		state = PlaybackRecoveryPolicy.onPlaybackError(state, "song-2", hasNextTrack = true).let {
+			assertEquals(PlaybackRecoveryAction.SkipToNextTrack, it.action)
+			assertEquals(2, it.nextState.consecutiveAutoSkipCount)
+			it.nextState
+		}
+
+		// Track 3: first error retries, second error -> auto skip #3 (reaches cap)
+		state = PlaybackRecoveryPolicy.onPlaybackError(state, "song-3", hasNextTrack = true).let {
+			assertEquals(
+				PlaybackRecoveryAction.RetryCurrentTrack(PlaybackRecoveryPolicy.RETRY_DELAY_MS),
+				it.action
+			)
+			it.nextState
+		}
+		state = PlaybackRecoveryPolicy.onPlaybackError(state, "song-3", hasNextTrack = true).let {
+			assertEquals(PlaybackRecoveryAction.SkipToNextTrack, it.action)
+			assertEquals(3, it.nextState.consecutiveAutoSkipCount)
+			it.nextState
+		}
+
+		// Track 4: first error still gets 1 retry, second error hits skip limit -> stop
+		state = PlaybackRecoveryPolicy.onPlaybackError(state, "song-4", hasNextTrack = true).let {
+			assertEquals(
+				PlaybackRecoveryAction.RetryCurrentTrack(PlaybackRecoveryPolicy.RETRY_DELAY_MS),
+				it.action
+			)
+			it.nextState
+		}
+		val track4Second = PlaybackRecoveryPolicy.onPlaybackError(state, "song-4", hasNextTrack = true)
+		assertEquals(PlaybackRecoveryAction.StopWithError(reachedSkipLimit = true), track4Second.action)
+
+		// Recovery success resets all counters
+		val resetState = PlaybackRecoveryPolicy.onPlaybackSuccess()
+		assertEquals(PlaybackRecoveryState(), resetState)
+
+		val afterResetFirst = PlaybackRecoveryPolicy.onPlaybackError(resetState, "song-5", hasNextTrack = true)
+		assertEquals(
+			PlaybackRecoveryAction.RetryCurrentTrack(PlaybackRecoveryPolicy.RETRY_DELAY_MS),
+			afterResetFirst.action
+		)
+		val afterResetSecond = PlaybackRecoveryPolicy.onPlaybackError(
+			afterResetFirst.nextState,
+			"song-5",
+			hasNextTrack = true
+		)
+		assertEquals(PlaybackRecoveryAction.SkipToNextTrack, afterResetSecond.action)
+		assertEquals(1, afterResetSecond.nextState.consecutiveAutoSkipCount)
+	}
+
+	@Test
+	fun playbackErrorAtQueueEndRetriesOnceThenStopsWithoutSkipLimitFlag() {
+		val first = PlaybackRecoveryPolicy.onPlaybackError(
+			state = PlaybackRecoveryState(),
+			mediaId = "last-song",
+			hasNextTrack = false
+		)
+		assertEquals(
+			PlaybackRecoveryAction.RetryCurrentTrack(PlaybackRecoveryPolicy.RETRY_DELAY_MS),
+			first.action
+		)
+
+		val second = PlaybackRecoveryPolicy.onPlaybackError(
+			state = first.nextState,
+			mediaId = "last-song",
+			hasNextTrack = false
+		)
+		assertEquals(PlaybackRecoveryAction.StopWithError(reachedSkipLimit = false), second.action)
+	}
+
+	@Test
+	fun playbackErrorWhilePausedDoesNotAutoRecoverOrMutateCounters() {
+		val initial = PlaybackRecoveryState(
+			lastFailedMediaId = "song-prev",
+			sameTrackRetryCount = 1,
+			consecutiveAutoSkipCount = 2
+		)
+		val decision = PlaybackRecoveryPolicy.onPlaybackError(
+			state = initial,
+			mediaId = "song-paused",
+			hasNextTrack = true,
+			playWhenReady = false
+		)
+		assertEquals(PlaybackRecoveryAction.IdleNoAutoRecover, decision.action)
+		assertEquals(initial, decision.nextState)
+	}
+
+	@Test
+	fun playbackErrorWithNullMediaIdStillCapsSameTrackRetries() {
+		val first = PlaybackRecoveryPolicy.onPlaybackError(
+			state = PlaybackRecoveryState(),
+			mediaId = null,
+			hasNextTrack = false
+		)
+		assertTrue(first.action is PlaybackRecoveryAction.RetryCurrentTrack)
+
+		val second = PlaybackRecoveryPolicy.onPlaybackError(
+			state = first.nextState,
+			mediaId = null,
+			hasNextTrack = false
+		)
+		assertEquals(PlaybackRecoveryAction.StopWithError(reachedSkipLimit = false), second.action)
+	}
+
+	@Test
+	fun needsPrepareAndAutoPlayAfterSkipCoverIdleEndedAndErrorRecovery() {
+		assertTrue(PlaybackRecoveryPolicy.needsPrepare(Player.STATE_IDLE, hasPlayerError = false))
+		assertTrue(PlaybackRecoveryPolicy.needsPrepare(Player.STATE_ENDED, hasPlayerError = false))
+		assertTrue(PlaybackRecoveryPolicy.needsPrepare(Player.STATE_READY, hasPlayerError = true))
+		assertFalse(PlaybackRecoveryPolicy.needsPrepare(Player.STATE_READY, hasPlayerError = false))
+		assertFalse(PlaybackRecoveryPolicy.needsPrepare(Player.STATE_BUFFERING, hasPlayerError = false))
+
+		// Stopped on error / IDLE / ENDED should auto-play after skipping
+		assertTrue(
+			PlaybackRecoveryPolicy.shouldAutoPlayAfterSkip(
+				playWhenReady = false,
+				isPlaying = false,
+				playbackState = Player.STATE_IDLE,
+				hasPlayerError = true
+			)
+		)
+		assertTrue(
+			PlaybackRecoveryPolicy.shouldAutoPlayAfterSkip(
+				playWhenReady = false,
+				isPlaying = false,
+				playbackState = Player.STATE_ENDED,
+				hasPlayerError = false
+			)
+		)
+		assertTrue(
+			PlaybackRecoveryPolicy.shouldAutoPlayAfterSkip(
+				playWhenReady = true,
+				isPlaying = true,
+				playbackState = Player.STATE_READY,
+				hasPlayerError = false
+			)
+		)
+		// Deliberate pause in READY state stays paused when skipping
+		assertFalse(
+			PlaybackRecoveryPolicy.shouldAutoPlayAfterSkip(
+				playWhenReady = false,
+				isPlaying = false,
+				playbackState = Player.STATE_READY,
+				hasPlayerError = false
+			)
+		)
+	}
+
+	@Test
+	fun resolveNextTrackActionHandlesDirectNextFallbackShuffleAndWrapAround() {
+		// 1. Player reports next media item directly
+		assertEquals(
+			NextTrackAction.SeekToNextMediaItem,
+			PlaybackRecoveryPolicy.resolveNextTrackAction(
+				hasNextMediaItem = true,
+				mediaItemCount = 3,
+				playbackState = Player.STATE_READY,
+				hasPlayerError = false,
+				activeIndex = 0,
+				activeQueueSize = 3,
+				isShuffled = false,
+				shuffleOrder = emptyList()
+			)
+		)
+
+		// 2. Player desynced (hasNextMediaItem == false) in normal order, UI queue still has next
+		assertEquals(
+			NextTrackAction.SeekToIndex(2),
+			PlaybackRecoveryPolicy.resolveNextTrackAction(
+				hasNextMediaItem = false,
+				mediaItemCount = 4,
+				playbackState = Player.STATE_ENDED,
+				hasPlayerError = false,
+				activeIndex = 1,
+				activeQueueSize = 4,
+				isShuffled = false,
+				shuffleOrder = emptyList()
+			)
+		)
+
+		// 3. Player desynced in shuffle mode: shuffleOrder=[2, 0, 3, 1], currently at activeIndex=0 (normal 2) -> next is normal 0
+		assertEquals(
+			NextTrackAction.SeekToIndex(0),
+			PlaybackRecoveryPolicy.resolveNextTrackAction(
+				hasNextMediaItem = false,
+				mediaItemCount = 4,
+				playbackState = Player.STATE_IDLE,
+				hasPlayerError = true,
+				activeIndex = 0,
+				activeQueueSize = 4,
+				isShuffled = true,
+				shuffleOrder = listOf(2, 0, 3, 1)
+			)
+		)
+
+		// 4. At queue end in shuffle mode -> wrap around to shuffleOrder.first()
+		assertEquals(
+			NextTrackAction.SeekToIndex(2),
+			PlaybackRecoveryPolicy.resolveNextTrackAction(
+				hasNextMediaItem = false,
+				mediaItemCount = 4,
+				playbackState = Player.STATE_ENDED,
+				hasPlayerError = false,
+				activeIndex = 3,
+				activeQueueSize = 4,
+				isShuffled = true,
+				shuffleOrder = listOf(2, 0, 3, 1)
+			)
+		)
+
+		// 5. At queue end in normal order -> wrap around to 0
+		assertEquals(
+			NextTrackAction.SeekToIndex(0),
+			PlaybackRecoveryPolicy.resolveNextTrackAction(
+				hasNextMediaItem = false,
+				mediaItemCount = 3,
+				playbackState = Player.STATE_ENDED,
+				hasPlayerError = false,
+				activeIndex = 2,
+				activeQueueSize = 3,
+				isShuffled = false,
+				shuffleOrder = emptyList()
+			)
+		)
+
+		// 6. Single-track queue in STATE_ENDED or STATE_IDLE restarts at index 0
+		assertEquals(
+			NextTrackAction.SeekToIndex(0),
+			PlaybackRecoveryPolicy.resolveNextTrackAction(
+				hasNextMediaItem = false,
+				mediaItemCount = 1,
+				playbackState = Player.STATE_ENDED,
+				hasPlayerError = false,
+				activeIndex = 0,
+				activeQueueSize = 1,
+				isShuffled = false,
+				shuffleOrder = emptyList()
+			)
+		)
+		assertEquals(
+			NextTrackAction.SeekToIndex(0),
+			PlaybackRecoveryPolicy.resolveNextTrackAction(
+				hasNextMediaItem = false,
+				mediaItemCount = 1,
+				playbackState = Player.STATE_IDLE,
+				hasPlayerError = true,
+				activeIndex = 0,
+				activeQueueSize = 1,
+				isShuffled = false,
+				shuffleOrder = emptyList()
+			)
+		)
+
+		// 7. Single-track queue healthy in STATE_READY -> NoOp
+		assertEquals(
+			NextTrackAction.NoOp,
+			PlaybackRecoveryPolicy.resolveNextTrackAction(
+				hasNextMediaItem = false,
+				mediaItemCount = 1,
+				playbackState = Player.STATE_READY,
+				hasPlayerError = false,
+				activeIndex = 0,
+				activeQueueSize = 1,
+				isShuffled = false,
+				shuffleOrder = emptyList()
+			)
+		)
+	}
+
+	@Test
+	fun resolveAutoSkipTargetNeverWrapsAroundAtEndOfQueue() {
+		assertEquals(
+			NextTrackAction.NoOp,
+			PlaybackRecoveryPolicy.resolveAutoSkipTarget(
+				hasNextMediaItem = false,
+				mediaItemCount = 3,
+				activeIndex = 2,
+				activeQueueSize = 3,
+				isShuffled = false,
+				shuffleOrder = emptyList()
+			)
+		)
+		assertEquals(
+			NextTrackAction.SeekToIndex(3),
+			PlaybackRecoveryPolicy.resolveAutoSkipTarget(
+				hasNextMediaItem = false,
+				mediaItemCount = 4,
+				activeIndex = 1,
+				activeQueueSize = 4,
+				isShuffled = true,
+				shuffleOrder = listOf(2, 0, 3, 1)
+			)
+		)
+	}
+
+	@Test
+	fun resolvePreviousTrackActionSupportsDesyncFallbackAndRestartThreshold() {
+		assertEquals(
+			PreviousTrackAction.SeekToPreviousMediaItem,
+			PlaybackRecoveryPolicy.resolvePreviousTrackAction(
+				hasPreviousMediaItem = true,
+				currentPositionMs = 500L,
+				mediaItemCount = 3,
+				activeIndex = 1,
+				isShuffled = false,
+				shuffleOrder = emptyList()
+			)
+		)
+		assertEquals(
+			PreviousTrackAction.SeekToIndex(2),
+			PlaybackRecoveryPolicy.resolvePreviousTrackAction(
+				hasPreviousMediaItem = false,
+				currentPositionMs = 0L,
+				mediaItemCount = 3,
+				activeIndex = 1,
+				isShuffled = true,
+				shuffleOrder = listOf(2, 0, 1)
+			)
+		)
+		assertEquals(
+			PreviousTrackAction.RestartCurrentTrack,
+			PlaybackRecoveryPolicy.resolvePreviousTrackAction(
+				hasPreviousMediaItem = true,
+				currentPositionMs = 5_000L,
+				mediaItemCount = 3,
+				activeIndex = 1,
+				isShuffled = false,
+				shuffleOrder = emptyList()
+			)
+		)
+	}
+
+	@Test
+	fun reconnectDelayUsesBoundedBackoff() {
+		assertEquals(500L, PlaybackRecoveryPolicy.reconnectDelayMs(1))
+		assertEquals(1_000L, PlaybackRecoveryPolicy.reconnectDelayMs(2))
+		assertEquals(2_000L, PlaybackRecoveryPolicy.reconnectDelayMs(3))
+		assertEquals(5_000L, PlaybackRecoveryPolicy.reconnectDelayMs(4))
+		assertEquals(5_000L, PlaybackRecoveryPolicy.reconnectDelayMs(10))
+	}
+}
