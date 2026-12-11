@@ -12,6 +12,8 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.Process
 import android.provider.Settings
 import android.widget.Toast
@@ -80,7 +82,11 @@ class ExoStateHolder : KoinComponent {
 	private val storageManager: StorageManager by inject()
 	private val mutex = Mutex()
 
+	@Volatile
 	private var isInitialized = false
+
+	@Volatile
+	private var activePlayer: ExoPlayer? = null
 
 	// ExoPlaybackService and AudioGainManager depends on these fields below
 	lateinit var playerInstance: ExoPlayer
@@ -301,26 +307,10 @@ class ExoStateHolder : KoinComponent {
 						.build(),
 					true
 				)
-
-				trackSelectionParameters =
-					trackSelectionParameters.buildUpon().setAudioOffloadPreferences(
-						TrackSelectionParameters.AudioOffloadPreferences
-							.Builder()
-							.setIsGaplessSupportRequired(preferenceManager.gaplessPlayback)
-							.setAudioOffloadMode(
-								if (preferenceManager.audioOffload) {
-									TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_ENABLED
-								} else {
-									TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_DISABLED
-								}
-							)
-							.build()
-					).build()
 			}
 			.also { player ->
-				player.preloadConfiguration = ExoPlayer.PreloadConfiguration(
-					10.seconds.toLong(DurationUnit.MICROSECONDS)
-				)
+				activePlayer = player
+				applyPlaybackEnginePreferencesTo(player)
 
 				player.addListener(object : Player.Listener {
 					override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
@@ -386,12 +376,54 @@ class ExoStateHolder : KoinComponent {
 	fun destroySession() {
 		if (!isInitialized) return
 
+		activePlayer = null
 		mediaSession.let {
 			it.player.stop()
 			it.player.release()
 			it.release()
 		}
 		isInitialized = !isInitialized
+	}
+
+	fun applyPlaybackEnginePreferences() {
+		if (!isInitialized) return
+		val player = activePlayer ?: return
+		applyPlaybackEnginePreferencesTo(player)
+	}
+
+	private fun applyPlaybackEnginePreferencesTo(player: ExoPlayer) {
+		val applyAction = {
+			val gaplessPlayback = preferenceManager.gaplessPlayback
+			val audioOffload = preferenceManager.audioOffload
+			player.trackSelectionParameters = player.trackSelectionParameters
+				.buildUpon()
+				.setAudioOffloadPreferences(
+					TrackSelectionParameters.AudioOffloadPreferences
+						.Builder()
+						.setIsGaplessSupportRequired(gaplessPlayback)
+						.setAudioOffloadMode(
+							if (audioOffload) {
+								TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_ENABLED
+							} else {
+								TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_DISABLED
+							}
+						)
+						.build()
+				)
+				.build()
+			player.preloadConfiguration = buildPreloadConfiguration(gaplessPlayback)
+		}
+
+		val playerLooper = player.applicationLooper
+		if (Looper.myLooper() == playerLooper) {
+			applyAction()
+		} else {
+			Handler(playerLooper).post {
+				if (activePlayer === player) {
+					applyAction()
+				}
+			}
+		}
 	}
 
 	fun reloadNetworkDataSource() {
@@ -437,6 +469,17 @@ class ExoStateHolder : KoinComponent {
 		const val COMMAND_REPEAT = "COMMAND_REPEAT"
 		const val COMMAND_SET_SHUFFLE_ORDER = "COMMAND_SET_SHUFFLE_ORDER"
 		const val KEY_SHUFFLE_ORDER = "KEY_SHUFFLE_ORDER"
+		private val GAPLESS_PRELOAD_DURATION = 5.seconds
+
+		internal fun buildPreloadConfiguration(gaplessPlayback: Boolean): ExoPlayer.PreloadConfiguration {
+			return if (gaplessPlayback) {
+				ExoPlayer.PreloadConfiguration(
+					GAPLESS_PRELOAD_DURATION.toLong(DurationUnit.MICROSECONDS)
+				)
+			} else {
+				ExoPlayer.PreloadConfiguration.DEFAULT
+			}
+		}
 
 		fun newSessionToken(context: Context): SessionToken {
 			return SessionToken(context, ComponentName(context, ExoPlaybackService::class.java))

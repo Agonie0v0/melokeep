@@ -8,7 +8,6 @@ package paige.navic.playback.exoplayer.impl.playback
 
 import androidx.media3.common.C
 import androidx.media3.common.audio.AudioProcessor
-import androidx.media3.common.audio.AudioProcessor.StreamMetadata
 import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.UnstableApi
 import paige.navic.domain.model.DomainReplayGain
@@ -25,59 +24,86 @@ class ExoAudioGainProcessor : BaseAudioProcessor() {
 		const val DEFAULT_GAIN_DB = 0f
 	}
 
+	private val gainLock = Any()
+
+	@Volatile
 	private var replayGainMetadata: DomainReplayGain? = null
+
+	@Volatile
 	private var isReplayGainActive = false
 
-	private val finalVolume: Float
-		get() = (if (isReplayGainActive) volume + rgAmpValue else ampValue).decibelsToLinear()
-
-	// we should ONLY flush if the gain has changed, flushing needlessly will cause some "bits" of the music to skip
-	// flushing the stream is needed because otherwise the user might hear some crackling after changing values
+	@Volatile
 	private var volume = DEFAULT_GAIN_DB
-		set(value) {
-			if (field != value) flush(StreamMetadata.DEFAULT)
-			field = value
-		}
 
+	@Volatile
 	var rgAmpValue = 0f
 		set(value) {
-			if (field != value) flush(StreamMetadata.DEFAULT)
-			field = value
+			synchronized(gainLock) {
+				field = value
+				refreshFinalVolumeLocked()
+			}
 		}
 
+	@Volatile
 	var ampValue = 0f
 		set(value) {
-			if (field != value) flush(StreamMetadata.DEFAULT)
-			field = value
+			synchronized(gainLock) {
+				field = value
+				refreshFinalVolumeLocked()
+			}
 		}
 
+	@Volatile
+	private var cachedFinalVolume: Float = 1.0f
+
+	private val finalVolume: Float
+		get() = cachedFinalVolume
+
+	private fun refreshFinalVolumeLocked() {
+		val gainDb = if (isReplayGainActive) volume + rgAmpValue else ampValue
+		cachedFinalVolume = gainDb.decibelsToLinear()
+	}
+
 	fun applyGainMode(mode: ReplayGainMode) {
-		if (mode == ReplayGainMode.Off) {
-			resetGain()
-			return
-		}
-		val gain = replayGainMetadata?.effectiveGain(mode)
-		if (gain != null) {
-			isReplayGainActive = true
-			volume = gain
-		} else {
-			isReplayGainActive = false
-			volume = DEFAULT_GAIN_DB
+		synchronized(gainLock) {
+			if (mode == ReplayGainMode.Off) {
+				resetGainLocked()
+				return
+			}
+			val gain = replayGainMetadata?.effectiveGain(mode)
+			if (gain != null) {
+				isReplayGainActive = true
+				volume = gain
+			} else {
+				isReplayGainActive = false
+				volume = DEFAULT_GAIN_DB
+			}
+			refreshFinalVolumeLocked()
 		}
 	}
 
 	fun setReplayGainMetadata(metadata: DomainReplayGain?) {
-		replayGainMetadata = metadata
-		if (metadata == null) {
-			isReplayGainActive = false
-			volume = DEFAULT_GAIN_DB
+		synchronized(gainLock) {
+			replayGainMetadata = metadata
+			if (metadata == null) {
+				isReplayGainActive = false
+				volume = DEFAULT_GAIN_DB
+			}
+			refreshFinalVolumeLocked()
 		}
 	}
 
 	fun resetGain() {
+		synchronized(gainLock) {
+			resetGainLocked()
+		}
+	}
+
+	private fun resetGainLocked() {
 		replayGainMetadata = null
 		isReplayGainActive = false
 		volume = DEFAULT_GAIN_DB
+		refreshFinalVolumeLocked()
 	}
 
 	override fun isActive(): Boolean {
