@@ -33,6 +33,7 @@ import paige.navic.di.LocalNavStack
 import paige.navic.domain.manager.playback.AudioGainManager
 import paige.navic.domain.manager.runtime.PreferenceManager
 import paige.navic.domain.model.settings.ReplayGainMode
+import paige.navic.playback.exoplayer.ExoStateHolder
 import paige.navic.ui.component.common.SegmentedListItem
 import paige.navic.ui.component.common.SegmentedListItemDefaults
 import paige.navic.ui.component.layout.NestedTopBar
@@ -52,6 +53,7 @@ import kotlin.math.round
 fun AudioEffectsScreen() {
 	val preferenceManager = koinInject<PreferenceManager>()
 	val audioGainManager = koinInject<AudioGainManager>()
+	val exoStateHolder = koinInject<ExoStateHolder>()
 	val backStack = LocalNavStack.current
 
 	Scaffold(
@@ -97,14 +99,20 @@ fun AudioEffectsScreen() {
 					)
 					SettingsToggleItem(
 						checked = preferenceManager.gaplessPlayback,
-						onCheckedChange = { preferenceManager.gaplessPlayback = it },
+						onCheckedChange = {
+							preferenceManager.gaplessPlayback = it
+							exoStateHolder.applyPlaybackEnginePreferences()
+						},
 						content = { Text(stringResource(R.string.option_gapless_playback)) },
 						supportingContent = { Text(stringResource(R.string.subtitle_gapless_playback)) },
 						shapes = SegmentedListItemDefaults.segmentedShapes(index = 2, count = 4)
 					)
 					SettingsToggleItem(
 						checked = preferenceManager.audioOffload,
-						onCheckedChange = { preferenceManager.audioOffload = it },
+						onCheckedChange = {
+							preferenceManager.audioOffload = it
+							exoStateHolder.applyPlaybackEnginePreferences()
+						},
 						content = { Text(stringResource(R.string.option_audio_offload)) },
 						supportingContent = { Text(stringResource(R.string.subtitle_audio_offload)) },
 						shapes = SegmentedListItemDefaults.segmentedShapes(index = 3, count = 4)

@@ -1921,6 +1921,7 @@ internal fun SettingsPlaybackAndQualityPanel(
 ) {
 	val preferenceManager = koinInject<PreferenceManager>()
 	val player = koinInject<MediaPlayer>()
+	val exoStateHolder = koinInject<ExoStateHolder>()
 	val progressController = koinInject<MeloPlaybackProgressController>()
 	val progressState by progressController.state.collectAsStateWithLifecycle()
 
@@ -2002,7 +2003,10 @@ internal fun SettingsPlaybackAndQualityPanel(
 						title = "无缝播放",
 						subtitle = "曲目衔接零间隙过渡",
 						checked = preferenceManager.gaplessPlayback,
-						onCheckedChange = { preferenceManager.gaplessPlayback = it }
+						onCheckedChange = {
+							preferenceManager.gaplessPlayback = it
+							exoStateHolder.applyPlaybackEnginePreferences()
+						}
 					)
 					MeloHairlineDivider(startIndent = 16.dp)
 					SettingsToggleRow(
@@ -2044,7 +2048,10 @@ internal fun SettingsPlaybackAndQualityPanel(
 						title = "硬件直通 (Audio Offload)",
 						subtitle = "交由系统 DSP 硬件解码以降低功耗",
 						checked = preferenceManager.audioOffload,
-						onCheckedChange = { preferenceManager.audioOffload = it }
+						onCheckedChange = {
+							preferenceManager.audioOffload = it
+							exoStateHolder.applyPlaybackEnginePreferences()
+						}
 					)
 				}
 			}
