@@ -404,4 +404,89 @@ class MediaPlayerRecoveryTest {
 		assertEquals(5_000L, PlaybackRecoveryPolicy.reconnectDelayMs(4))
 		assertEquals(5_000L, PlaybackRecoveryPolicy.reconnectDelayMs(10))
 	}
+
+	private class FakeConnectFuture(var done: Boolean = false)
+
+	@Test
+	fun connectionGateAsyncCompletionSucceedsAndClearsInFlightState() {
+		val gate = ControllerConnectionGate<FakeConnectFuture>()
+		val future = FakeConnectFuture(done = false)
+
+		assertFalse(gate.hasInFlightConnect { it.done })
+		gate.beginConnect(future)
+		assertTrue(gate.hasInFlightConnect { it.done })
+		assertEquals(future, gate.activeFuture)
+		assertEquals(future, gate.connectingFuture)
+
+		future.done = true
+		assertTrue(gate.completeConnect(future))
+		assertNull(gate.connectingFuture)
+		assertEquals(future, gate.activeFuture)
+		assertFalse(gate.hasInFlightConnect { it.done })
+	}
+
+	@Test
+	fun connectionGateStaleFutureAfterClearAndReconnectDoesNotClobberNewConnection() {
+		val gate = ControllerConnectionGate<FakeConnectFuture>()
+		val staleFuture = FakeConnectFuture(done = false)
+		val freshFuture = FakeConnectFuture(done = false)
+
+		gate.beginConnect(staleFuture)
+		gate.clearCurrent()
+		assertNull(gate.activeFuture)
+		assertNull(gate.connectingFuture)
+		assertFalse(gate.hasInFlightConnect { it.done })
+
+		gate.beginConnect(freshFuture)
+		assertTrue(gate.hasInFlightConnect { it.done })
+
+		staleFuture.done = true
+		assertFalse(gate.completeConnect(staleFuture))
+		assertEquals(freshFuture, gate.connectingFuture)
+		assertEquals(freshFuture, gate.activeFuture)
+		assertTrue(gate.hasInFlightConnect { it.done })
+
+		freshFuture.done = true
+		assertTrue(gate.completeConnect(freshFuture))
+		assertNull(gate.connectingFuture)
+		assertEquals(freshFuture, gate.activeFuture)
+	}
+
+	@Test
+	fun connectionGateFailedConnectClearsInFlightAndAllowsImmediateRetry() {
+		val gate = ControllerConnectionGate<FakeConnectFuture>()
+		val failedFuture = FakeConnectFuture(done = true)
+
+		gate.beginConnect(failedFuture)
+		assertTrue(gate.completeConnect(failedFuture))
+		gate.failConnect(failedFuture)
+
+		assertNull(gate.connectingFuture)
+		assertNull(gate.activeFuture)
+		assertFalse(gate.hasInFlightConnect { it.done })
+
+		val retryFuture = FakeConnectFuture(done = false)
+		gate.beginConnect(retryFuture)
+		assertTrue(gate.hasInFlightConnect { it.done })
+		assertEquals(retryFuture, gate.activeFuture)
+	}
+
+	@Test
+	fun connectionGateDoneUnnotifiedFutureDoesNotBlockNewConnectAttempt() {
+		val gate = ControllerConnectionGate<FakeConnectFuture>()
+		val abandonedFuture = FakeConnectFuture(done = false)
+
+		gate.beginConnect(abandonedFuture)
+		assertTrue(gate.hasInFlightConnect { it.done })
+
+		abandonedFuture.done = true
+		assertFalse(gate.hasInFlightConnect { it.done })
+		assertNull(gate.connectingFuture)
+
+		val newFuture = FakeConnectFuture(done = false)
+		gate.beginConnect(newFuture)
+		assertFalse(gate.completeConnect(abandonedFuture))
+		assertEquals(newFuture, gate.connectingFuture)
+		assertEquals(newFuture, gate.activeFuture)
+	}
 }

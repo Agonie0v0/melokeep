@@ -9,6 +9,7 @@ package paige.navic.playback
 import android.app.Application
 import android.content.Intent
 import android.os.Bundle
+import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
 import androidx.media3.common.C
 import androidx.media3.common.Format
@@ -23,11 +24,11 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionCommand
 import com.google.common.util.concurrent.ListenableFuture
-import com.google.common.util.concurrent.MoreExecutors
 import io.github.agonie0v0.melokeep.shared.MeloPlaybackProgressPolicy
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -93,17 +94,17 @@ class MediaPlayer(
 	val bufferedProgressFlow: StateFlow<Float> = _bufferedProgressFlow.asStateFlow()
 	private val _networkSpeedBytesPerSecFlow = MutableStateFlow(0L)
 	val networkSpeedBytesPerSecFlow: StateFlow<Long> = _networkSpeedBytesPerSecFlow.asStateFlow()
-	private val scope = CoroutineScope(Dispatchers.Main)
+	private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
 	private var controller: MediaController? = null
-	private var controllerFuture: ListenableFuture<MediaController>? = null
-	private var isConnectingController: Boolean = false
+	private val connectionGate = ControllerConnectionGate<ListenableFuture<MediaController>>()
 	private var reconnectJob: Job? = null
 	private var reconnectAttemptCount: Int = 0
 
 	private var loadingCollectionId: String? = null
 
 	private var pendingSyncState: PlayerUiState? = null
+	private var pendingSyncForceReplace: Boolean = false
 	private var progressLoopJob: Job? = null
 	private var autoFillJob: Job? = null
 	private var errorRecoveryJob: Job? = null
@@ -218,11 +219,16 @@ class MediaPlayer(
 				)
 			}
 
-			val player = ensureControllerConnected()
-			if (player != null) {
-				if (songs.isEmpty()) {
-					player.clearMediaItems()
-				} else {
+			if (songs.isEmpty()) {
+				controller?.takeIf { it.isConnected }?.clearMediaItems()
+				pendingSyncState = null
+				pendingSyncForceReplace = false
+			} else {
+				val player = ensureControllerConnected(
+					pendingState = _uiState.value.copy(progress = initialProgress),
+					forceReplaceTimeline = true
+				)
+				if (player != null) {
 					player.setMediaItems(items, index, safeStartPosMs)
 					if (order.isNotEmpty()) pushShuffleOrder(order)
 					player.shuffleModeEnabled = shuffle
@@ -234,10 +240,6 @@ class MediaPlayer(
 						)
 					}
 				}
-			} else if (songs.isEmpty()) {
-				pendingSyncState = null
-			} else {
-				pendingSyncState = _uiState.value.copy(progress = initialProgress)
 			}
 			checkAndAutoFillQueue()
 		}
@@ -461,7 +463,10 @@ class MediaPlayer(
 		}
 	}
 
-	private fun ensureControllerConnected(): MediaController? {
+	private fun ensureControllerConnected(
+		pendingState: PlayerUiState? = null,
+		forceReplaceTimeline: Boolean = false
+	): MediaController? {
 		val current = controller
 		if (current != null && current.isConnected) {
 			return current
@@ -472,55 +477,76 @@ class MediaPlayer(
 		)
 		if (current != null && !current.isConnected) {
 			controller = null
-			controllerFuture = null
+			connectionGate.clearCurrent()
 		}
-		val state = _uiState.value
-		if (state.queue.isNotEmpty() && pendingSyncState == null) {
-			pendingSyncState = state.copy(progress = _progressFlow.value)
+		if (pendingState != null && pendingState.queue.isNotEmpty()) {
+			pendingSyncState = pendingState
+			pendingSyncForceReplace = pendingSyncForceReplace || forceReplaceTimeline
+		} else if (pendingSyncState == null) {
+			val state = _uiState.value
+			if (state.queue.isNotEmpty()) {
+				pendingSyncState = state.copy(progress = _progressFlow.value)
+			}
 		}
 		reconnectAttemptCount = 0
 		connectService()
 		return null
 	}
 
-	private fun connectService(): Unit = launch {
-		if (controller?.isConnected == true) return@launch
-		if (isConnectingController) return@launch
-		isConnectingController = true
-		reconnectJob?.cancel()
-		reconnectJob = null
+	private fun connectService(): Unit {
+		scope.launch(Dispatchers.Main.immediate) {
+			if (controller?.isConnected == true) return@launch
+			if (connectionGate.hasInFlightConnect { it.isDone }) return@launch
+			reconnectJob?.cancel()
+			reconnectJob = null
 
-		val sessionToken = ExoStateHolder.newSessionToken(application)
-		val future = MediaController.Builder(application, sessionToken)
-			.setListener(object : MediaController.Listener {
-				override fun onDisconnected(controller: MediaController) {
-					handleControllerDisconnected(controller)
-				}
-			})
-			.buildAsync()
-		controllerFuture = future
-
-		future.addListener({
-			launch {
-				if (controllerFuture !== future) {
-					runCatching { MediaController.releaseFuture(future) }
-					return@launch
-				}
-				isConnectingController = false
-				val connectedController = runCatching { future.get() }
-					.onFailure { error ->
-						Logger.e(TAG, "Failed to connect MediaController", error)
-						controllerFuture = null
-						scheduleReconnect()
+			val sessionToken = ExoStateHolder.newSessionToken(application)
+			val future = MediaController.Builder(application, sessionToken)
+				.setListener(object : MediaController.Listener {
+					override fun onDisconnected(controller: MediaController) {
+						handleControllerDisconnected(controller)
 					}
-					.getOrNull()
-					?: return@launch
+				})
+				.buildAsync()
+			connectionGate.beginConnect(future)
 
-				reconnectAttemptCount = 0
-				controller = connectedController
-				setupController(connectedController)
+			future.addListener(
+				{ onControllerFutureReady(future) },
+				ContextCompat.getMainExecutor(application)
+			)
+		}
+	}
+
+	private fun onControllerFutureReady(future: ListenableFuture<MediaController>) {
+		val isCurrentRequest = connectionGate.completeConnect(future)
+		if (!isCurrentRequest) {
+			runCatching { MediaController.releaseFuture(future) }
+			return
+		}
+		val connectedController = runCatching { future.get() }
+			.onFailure { error ->
+				Logger.e(TAG, "Failed to connect MediaController", error)
+				connectionGate.failConnect(future)
+				scheduleReconnect()
 			}
-		}, MoreExecutors.directExecutor())
+			.getOrNull()
+			?: return
+
+		if (!connectedController.isConnected) {
+			Logger.w(TAG, "Connected MediaController reported isConnected=false, scheduling reconnect")
+			connectionGate.failConnect(future)
+			runCatching { MediaController.releaseFuture(future) }
+			scheduleReconnect()
+			return
+		}
+
+		reconnectAttemptCount = 0
+		controller = connectedController
+		Logger.i(
+			TAG,
+			"MediaController connected (mediaItemCount=${connectedController.mediaItemCount})"
+		)
+		setupController(connectedController)
 	}
 
 	private fun handleControllerDisconnected(disconnectedController: MediaController): Unit = launch {
@@ -534,7 +560,7 @@ class MediaPlayer(
 		}
 		if (matchesCurrent) {
 			controller = null
-			controllerFuture = null
+			connectionGate.clearCurrent()
 		}
 		cancelPendingErrorRecovery(resetCounters = false)
 
@@ -553,7 +579,11 @@ class MediaPlayer(
 	}
 
 	private fun scheduleReconnect() {
-		if (controller?.isConnected == true || isConnectingController || reconnectJob?.isActive == true) {
+		if (
+			controller?.isConnected == true ||
+			connectionGate.hasInFlightConnect { it.isDone } ||
+			reconnectJob?.isActive == true
+		) {
 			return
 		}
 		if (reconnectAttemptCount >= PlaybackRecoveryPolicy.MAX_AUTO_RECONNECT_ATTEMPTS) {
@@ -782,8 +812,10 @@ class MediaPlayer(
 			downloadManager.allDownloads.first()
 			if (controller !== targetController) return@launch
 			pendingSyncState?.let { state ->
+				val forceReplace = pendingSyncForceReplace
 				pendingSyncState = null
-				syncPlayerWithState(state)
+				pendingSyncForceReplace = false
+				syncPlayerWithState(state, forceReplace = forceReplace)
 			}
 			checkAndAutoFillQueue()
 		}
@@ -1044,18 +1076,30 @@ class MediaPlayer(
 		resetGain()
 	}
 
-	fun syncPlayerWithState(state: PlayerUiState): Unit = launch {
+	fun syncPlayerWithState(state: PlayerUiState, forceReplace: Boolean = false): Unit = launch {
 		val player = controller?.takeIf { it.isConnected }
 
 		if (player == null) {
 			pendingSyncState = state
+			pendingSyncForceReplace = pendingSyncForceReplace || forceReplace
 			connectService()
 			return@launch
 		}
 
-		if (state.queue.isEmpty() || player.mediaItemCount > 0) {
+		if (state.queue.isEmpty()) {
+			updatePlaybackState()
+			return@launch
+		}
+
+		if (!forceReplace && player.mediaItemCount > 0) {
 			updatePlaybackState()
 			ensureShuffleOrder()
+			if (!state.isPaused) {
+				if (PlaybackRecoveryPolicy.needsPrepare(player.playbackState, player.playerError != null)) {
+					player.prepare()
+				}
+				player.play()
+			}
 			triggerPreloadForCurrentSong(forceRestart = false)
 			ensureProgressAndBufferLoop(immediate = true)
 			return@launch
@@ -1443,6 +1487,7 @@ class MediaPlayer(
 	fun clearQueue() = this@MediaPlayer.launch {
 		cancelPendingErrorRecovery(resetCounters = true)
 		pendingSyncState = null
+		pendingSyncForceReplace = false
 		lastPreloadedSongId = null
 		streamPreloadManager.cancel()
 		_progressFlow.value = 0f
@@ -1471,7 +1516,15 @@ class MediaPlayer(
 		} else {
 			index
 		}
-		val player = ensureControllerConnected() ?: return@launch
+		val player = ensureControllerConnected(
+			pendingState = state.copy(
+				currentIndex = normalIndex,
+				currentSong = state.queue.getOrNull(normalIndex),
+				isPaused = false,
+				progress = 0f
+			),
+			forceReplaceTimeline = true
+		) ?: return@launch
 		if (player.mediaItemCount == 0 && normalIndex in state.queue.indices) {
 			Logger.w(TAG, "playAt(): player timeline empty while UI queue has ${state.queue.size} items, resyncing")
 			syncPlayerWithState(
@@ -1661,15 +1714,16 @@ class MediaPlayer(
 			)
 		}
 
-		val player = ensureControllerConnected()
+		val player = ensureControllerConnected(
+			pendingState = _uiState.value.copy(progress = 0f),
+			forceReplaceTimeline = true
+		)
 		if (player != null) {
 			player.setMediaItems(items, startIndex, 0L)
 			pushShuffleOrder(order)
 			player.shuffleModeEnabled = true
 			player.prepare()
 			player.play()
-		} else {
-			pendingSyncState = _uiState.value.copy(progress = 0f)
 		}
 	}
 
@@ -1679,10 +1733,42 @@ class MediaPlayer(
 		controller?.pause()
 	}
 
+	private fun buildAdjacentTrackPendingState(
+		state: PlayerUiState,
+		forward: Boolean
+	): PlayerUiState? {
+		if (state.queue.isEmpty()) return null
+		val targetActiveIndex = when {
+			forward && state.activeIndex in 0 until (state.activeQueue.size - 1) -> state.activeIndex + 1
+			forward -> 0
+			state.activeIndex > 0 -> state.activeIndex - 1
+			else -> 0
+		}
+		val targetNormalIndex = (
+			if (state.isShuffled) {
+				state.shuffleOrder.getOrNull(targetActiveIndex)
+			} else {
+				targetActiveIndex
+			} ?: state.currentIndex.takeIf { it in state.queue.indices } ?: 0
+		).coerceIn(0, state.queue.lastIndex)
+		return state.copy(
+			currentIndex = targetNormalIndex,
+			currentSong = state.queue.getOrNull(targetNormalIndex),
+			isPaused = false,
+			progress = 0f
+		)
+	}
+
 	fun resume() = launch(Dispatchers.Main.immediate) {
 		cancelPendingErrorRecovery(resetCounters = true)
-		val player = ensureControllerConnected() ?: return@launch
 		val state = _uiState.value
+		val pendingResumeState = state
+			.takeIf { it.queue.isNotEmpty() }
+			?.copy(isPaused = false, progress = _progressFlow.value)
+		val player = ensureControllerConnected(
+			pendingState = pendingResumeState,
+			forceReplaceTimeline = false
+		) ?: return@launch
 		if (player.mediaItemCount == 0) {
 			if (state.queue.isNotEmpty()) {
 				Logger.w(TAG, "resume(): player timeline empty while UI queue has ${state.queue.size} items, resyncing")
@@ -1722,29 +1808,16 @@ class MediaPlayer(
 
 	fun next() = launch(Dispatchers.Main.immediate) {
 		cancelPendingErrorRecovery(resetCounters = true)
-		val player = ensureControllerConnected() ?: return@launch
 		val state = _uiState.value
+		val nextPendingState = buildAdjacentTrackPendingState(state, forward = true)
+		val player = ensureControllerConnected(
+			pendingState = nextPendingState,
+			forceReplaceTimeline = true
+		) ?: return@launch
 		if (player.mediaItemCount <= 0) {
-			if (state.queue.isNotEmpty()) {
-				val targetActiveIndex = if (state.activeIndex in 0 until (state.activeQueue.size - 1)) {
-					state.activeIndex + 1
-				} else {
-					0
-				}
-				val targetNormalIndex = if (state.isShuffled) {
-					state.shuffleOrder.getOrNull(targetActiveIndex) ?: 0
-				} else {
-					targetActiveIndex
-				}
-				Logger.w(TAG, "next(): player timeline empty, resyncing queue at index=$targetNormalIndex")
-				syncPlayerWithState(
-					state.copy(
-						currentIndex = targetNormalIndex,
-						currentSong = state.queue.getOrNull(targetNormalIndex),
-						isPaused = false,
-						progress = 0f
-					)
-				)
+			nextPendingState?.let { targetState ->
+				Logger.w(TAG, "next(): player timeline empty, resyncing queue at index=${targetState.currentIndex}")
+				syncPlayerWithState(targetState, forceReplace = true)
 			}
 			return@launch
 		}
@@ -1812,10 +1885,19 @@ class MediaPlayer(
 
 	fun previous() = launch(Dispatchers.Main.immediate) {
 		cancelPendingErrorRecovery(resetCounters = true)
-		val player = ensureControllerConnected() ?: return@launch
-		if (player.mediaItemCount <= 0) return@launch
-
 		val state = _uiState.value
+		val prevPendingState = buildAdjacentTrackPendingState(state, forward = false)
+		val player = ensureControllerConnected(
+			pendingState = prevPendingState,
+			forceReplaceTimeline = true
+		) ?: return@launch
+		if (player.mediaItemCount <= 0) {
+			prevPendingState?.let { targetState ->
+				Logger.w(TAG, "previous(): player timeline empty, resyncing queue at index=${targetState.currentIndex}")
+				syncPlayerWithState(targetState, forceReplace = true)
+			}
+			return@launch
+		}
 		val hadError = player.playerError != null
 		val prevPlaybackState = player.playbackState
 		val shouldResume = PlaybackRecoveryPolicy.shouldAutoPlayAfterSkip(
