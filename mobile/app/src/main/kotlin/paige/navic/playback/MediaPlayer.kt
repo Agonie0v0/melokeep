@@ -14,6 +14,7 @@ import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
@@ -96,11 +97,17 @@ class MediaPlayer(
 
 	private var controller: MediaController? = null
 	private var controllerFuture: ListenableFuture<MediaController>? = null
+	private var isConnectingController: Boolean = false
+	private var reconnectJob: Job? = null
+	private var reconnectAttemptCount: Int = 0
 
 	private var loadingCollectionId: String? = null
 
 	private var pendingSyncState: PlayerUiState? = null
 	private var progressLoopJob: Job? = null
+	private var autoFillJob: Job? = null
+	private var errorRecoveryJob: Job? = null
+	private var recoveryState: PlaybackRecoveryState = PlaybackRecoveryState()
 	private var pendingSeekHoldUntilMs: Long = 0L
 	private var lastPreloadedSongId: String? = null
 
@@ -160,6 +167,7 @@ class MediaPlayer(
 		fallbackDurationMs: Long = 0L
 	) =
 		this@MediaPlayer.launch {
+			cancelPendingErrorRecovery(resetCounters = true)
 			val shuffle = uiState.value.isShuffleEnabled
 			val index = startIndex.coerceIn(0, (songs.size - 1).coerceAtLeast(0))
 			val order =
@@ -210,7 +218,8 @@ class MediaPlayer(
 				)
 			}
 
-			controller?.let { player ->
+			val player = ensureControllerConnected()
+			if (player != null) {
 				if (songs.isEmpty()) {
 					player.clearMediaItems()
 				} else {
@@ -225,6 +234,10 @@ class MediaPlayer(
 						)
 					}
 				}
+			} else if (songs.isEmpty()) {
+				pendingSyncState = null
+			} else {
+				pendingSyncState = _uiState.value.copy(progress = initialProgress)
 			}
 			checkAndAutoFillQueue()
 		}
@@ -315,6 +328,7 @@ class MediaPlayer(
 
 	private fun checkAndAutoFillQueue() {
 		if (!preferenceManager.autoFillQueue) return
+		if (autoFillJob?.isActive == true) return
 
 		val state = uiState.value
 		if (state.activeQueue.isEmpty()) return
@@ -322,9 +336,43 @@ class MediaPlayer(
 		val remainingCount = state.activeQueue.size - state.activeIndex
 
 		if (remainingCount <= 1) {
-			scope.launch {
-				val randomSongs = songRepository.getRandomSongsList(1)
-				addToQueue(randomSongs, notify = false)
+			autoFillJob = scope.launch {
+				val randomSongs = runCatching {
+					songRepository.getRandomSongsList(1)
+				}.onFailure { error ->
+					Logger.w(TAG, "checkAndAutoFillQueue failed to fetch random songs", error)
+				}.getOrNull().orEmpty()
+
+				if (randomSongs.isEmpty()) return@launch
+
+				val playerBeforeAppend = controller
+				val wasEndedWithAutoPlay = playerBeforeAppend != null &&
+					playerBeforeAppend.isConnected &&
+					playerBeforeAppend.playbackState == Player.STATE_ENDED &&
+					playerBeforeAppend.playWhenReady &&
+					playerBeforeAppend.playerError == null
+
+				val firstAddedNormalIndex = appendSongsToQueueInternal(randomSongs, notify = false)
+				if (wasEndedWithAutoPlay && firstAddedNormalIndex != null) {
+					val activePlayer = controller
+					if (
+						activePlayer != null &&
+						activePlayer.isConnected &&
+						activePlayer.playbackState == Player.STATE_ENDED &&
+						activePlayer.playWhenReady &&
+						firstAddedNormalIndex in 0 until activePlayer.mediaItemCount
+					) {
+						Logger.i(
+							TAG,
+							"checkAndAutoFillQueue: advancing from STATE_ENDED to auto-filled index=$firstAddedNormalIndex"
+						)
+						_progressFlow.value = 0f
+						_uiState.update { it.copy(isPaused = false) }
+						activePlayer.seekTo(firstAddedNormalIndex, 0L)
+						activePlayer.prepare()
+						activePlayer.play()
+					}
+				}
 			}
 		}
 	}
@@ -383,19 +431,157 @@ class MediaPlayer(
 		)
 	}
 
-	private fun connectService() = launch {
+	private fun cancelPendingErrorRecovery(resetCounters: Boolean) {
+		errorRecoveryJob?.cancel()
+		errorRecoveryJob = null
+		if (resetCounters) {
+			recoveryState = PlaybackRecoveryPolicy.onPlaybackSuccess()
+		}
+	}
+
+	private fun resetRecoveryState() {
+		if (errorRecoveryJob != null || recoveryState != PlaybackRecoveryState()) {
+			cancelPendingErrorRecovery(resetCounters = true)
+		}
+	}
+
+	private fun evictCurrentSongUrlCache(songId: String?) {
+		val cleanId = songId?.trim().orEmpty()
+		if (cleanId.isEmpty() || cleanId.startsWith("device:") || cleanId.startsWith("radio_")) {
+			return
+		}
+		val (bitrateKbps, format) = NavicDataSource.getCurrentQuality(
+			preferenceManager,
+			connectivityManager
+		)
+		val urlCacheKey = "$cleanId|$bitrateKbps|${format.orEmpty()}"
+		val removed = sessionManager.ttlLruCache.remove(urlCacheKey)
+		if (removed != null) {
+			Logger.i(TAG, "evicted cached stream URL for key=$urlCacheKey")
+		}
+	}
+
+	private fun ensureControllerConnected(): MediaController? {
+		val current = controller
+		if (current != null && current.isConnected) {
+			return current
+		}
+		Logger.w(
+			TAG,
+			"MediaController not connected (null=${current == null}, connected=${current?.isConnected == true}), triggering reconnect"
+		)
+		if (current != null && !current.isConnected) {
+			controller = null
+			controllerFuture = null
+		}
+		val state = _uiState.value
+		if (state.queue.isNotEmpty() && pendingSyncState == null) {
+			pendingSyncState = state.copy(progress = _progressFlow.value)
+		}
+		reconnectAttemptCount = 0
+		connectService()
+		return null
+	}
+
+	private fun connectService(): Unit = launch {
+		if (controller?.isConnected == true) return@launch
+		if (isConnectingController) return@launch
+		isConnectingController = true
+		reconnectJob?.cancel()
+		reconnectJob = null
+
 		val sessionToken = ExoStateHolder.newSessionToken(application)
-		controllerFuture = MediaController.Builder(application, sessionToken).buildAsync()
-		controllerFuture?.addListener({
-			controller = controllerFuture?.get()
-			setupController()
+		val future = MediaController.Builder(application, sessionToken)
+			.setListener(object : MediaController.Listener {
+				override fun onDisconnected(controller: MediaController) {
+					handleControllerDisconnected(controller)
+				}
+			})
+			.buildAsync()
+		controllerFuture = future
+
+		future.addListener({
+			launch {
+				if (controllerFuture !== future) {
+					runCatching { MediaController.releaseFuture(future) }
+					return@launch
+				}
+				isConnectingController = false
+				val connectedController = runCatching { future.get() }
+					.onFailure { error ->
+						Logger.e(TAG, "Failed to connect MediaController", error)
+						controllerFuture = null
+						scheduleReconnect()
+					}
+					.getOrNull()
+					?: return@launch
+
+				reconnectAttemptCount = 0
+				controller = connectedController
+				setupController(connectedController)
+			}
 		}, MoreExecutors.directExecutor())
 	}
 
-	private fun setupController() = launch {
-		controller?.apply {
+	private fun handleControllerDisconnected(disconnectedController: MediaController): Unit = launch {
+		val matchesCurrent = controller === disconnectedController
+		Logger.w(
+			TAG,
+			"MediaController disconnected (matchesCurrent=$matchesCurrent, queueSize=${_uiState.value.queue.size})"
+		)
+		if (!matchesCurrent && controller?.isConnected == true) {
+			return@launch
+		}
+		if (matchesCurrent) {
+			controller = null
+			controllerFuture = null
+		}
+		cancelPendingErrorRecovery(resetCounters = false)
+
+		val currentState = _uiState.value
+		if (currentState.queue.isNotEmpty() && pendingSyncState == null) {
+			pendingSyncState = currentState.copy(progress = _progressFlow.value)
+		}
+		_uiState.update {
+			it.copy(
+				isPaused = true,
+				isActuallyPlaying = false,
+				isLoading = false
+			)
+		}
+		scheduleReconnect()
+	}
+
+	private fun scheduleReconnect() {
+		if (controller?.isConnected == true || isConnectingController || reconnectJob?.isActive == true) {
+			return
+		}
+		if (reconnectAttemptCount >= PlaybackRecoveryPolicy.MAX_AUTO_RECONNECT_ATTEMPTS) {
+			Logger.e(
+				TAG,
+				"Stopped auto-reconnecting MediaController after $reconnectAttemptCount failed attempts; manual action will retry"
+			)
+			return
+		}
+		reconnectAttemptCount += 1
+		val delayMs = PlaybackRecoveryPolicy.reconnectDelayMs(reconnectAttemptCount)
+		Logger.w(
+			TAG,
+			"Scheduling MediaController reconnect in ${delayMs}ms (attempt=$reconnectAttemptCount)"
+		)
+		reconnectJob = scope.launch {
+			delay(delayMs)
+			reconnectJob = null
+			connectService()
+		}
+	}
+
+	private fun setupController(targetController: MediaController): Unit = launch {
+		if (controller !== targetController) return@launch
+		targetController.apply {
 			addListener(object : Player.Listener {
 				override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+					if (controller !== targetController) return
 					pendingSeekHoldUntilMs = 0L
 					updatePlaybackState()
 					skipUnavailableSong()
@@ -405,7 +591,11 @@ class MediaPlayer(
 				}
 
 				override fun onIsPlayingChanged(isPlaying: Boolean) {
-					_uiState.update { it.copy(isActuallyPlaying = controller?.isPlaying == true) }
+					if (controller !== targetController) return
+					if (isPlaying) {
+						resetRecoveryState()
+					}
+					_uiState.update { it.copy(isActuallyPlaying = targetController.isPlaying) }
 					ensureProgressAndBufferLoop(immediate = isPlaying)
 
 					val currentSong = _uiState.value.currentSong
@@ -439,14 +629,45 @@ class MediaPlayer(
 				}
 
 				override fun onPlaybackStateChanged(playbackState: Int) {
+					if (controller !== targetController) return
+					if (playbackState == Player.STATE_READY && targetController.isPlaying) {
+						resetRecoveryState()
+					}
+					if (playbackState == Player.STATE_ENDED) {
+						val state = _uiState.value
+						if (state.activeIndex in 0 until (state.activeQueue.size - 1)) {
+							Logger.w(
+								TAG,
+								"Unexpected STATE_ENDED while queue still has next track: " +
+									"songId=${state.currentSong?.id}, title=${state.currentSong?.title}, " +
+									"uiCurrentIndex=${state.currentIndex}, activeIndex=${state.activeIndex}, " +
+									"activeQueueSize=${state.activeQueue.size}, isShuffled=${state.isShuffled}, " +
+									"playerIndex=${targetController.currentMediaItemIndex}, " +
+									"playerCount=${targetController.mediaItemCount}, " +
+									"hasNext=${targetController.hasNextMediaItem()}, " +
+									"repeatMode=${targetController.repeatMode}, " +
+									"playWhenReady=${targetController.playWhenReady}, " +
+									"playerError=${targetController.playerError?.errorCodeName}"
+							)
+						}
+					}
 					_uiState.update {
 						it.copy(
 							isLoading = playbackState == Player.STATE_BUFFERING,
-							isActuallyPlaying = controller?.isPlaying == true
+							isActuallyPlaying = targetController.isPlaying,
+							isPaused = PlaybackRecoveryPolicy.isPlayerPaused(
+								playWhenReady = targetController.playWhenReady,
+								playbackState = playbackState
+							)
 						)
 					}
 					updatePlaybackState()
 					ensureProgressAndBufferLoop(immediate = false)
+				}
+
+				override fun onPlayerError(error: PlaybackException) {
+					if (controller !== targetController) return
+					handlePlayerError(targetController, error)
 				}
 
 				override fun onPositionDiscontinuity(
@@ -454,6 +675,7 @@ class MediaPlayer(
 					newPosition: Player.PositionInfo,
 					reason: Int
 				) {
+					if (controller !== targetController) return
 					if (reason == Player.DISCONTINUITY_REASON_SEEK) {
 						pendingSeekHoldUntilMs = 0L
 						updateProgress()
@@ -461,10 +683,12 @@ class MediaPlayer(
 				}
 
 				override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+					if (controller !== targetController) return
 					updatePlaybackState()
 				}
 
 				override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
+					if (controller !== targetController) return
 					if (shuffleModeEnabled) {
 						val state = _uiState.value
 						val order = if (!state.isShuffleEnabled || !isValidShuffleOrder(
@@ -493,18 +717,22 @@ class MediaPlayer(
 				}
 
 				override fun onRepeatModeChanged(repeatMode: Int) {
+					if (controller !== targetController) return
 					_uiState.update { it.copy(repeatMode = repeatMode) }
 				}
 
 				override fun onTracksChanged(tracks: Tracks) {
+					if (controller !== targetController) return
 					updatePlaybackProperties(tracks)
 				}
 
 				override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+					if (controller !== targetController) return
 					updatePlaybackState()
 				}
 
 				override fun onMediaMetadataChanged(mediaMetadata: MediaMetadata) {
+					if (controller !== targetController) return
 					val currentSong = _uiState.value.currentSong ?: return
 					if (currentSong.id.startsWith("radio_")) {
 						val rawTitle = mediaMetadata.title?.toString()?.takeIf { it.isNotBlank() }
@@ -552,11 +780,134 @@ class MediaPlayer(
 			})
 
 			downloadManager.allDownloads.first()
+			if (controller !== targetController) return@launch
 			pendingSyncState?.let { state ->
-				syncPlayerWithState(state)
 				pendingSyncState = null
+				syncPlayerWithState(state)
 			}
 			checkAndAutoFillQueue()
+		}
+	}
+
+	private fun handlePlayerError(player: MediaController, error: PlaybackException) {
+		cancelPendingErrorRecovery(resetCounters = false)
+
+		val state = _uiState.value
+		val currentIndex = player.currentMediaItemIndex
+		val currentSong = state.queue.getOrNull(currentIndex) ?: state.currentSong
+		val currentMediaId = player.currentMediaItem?.mediaId ?: currentSong?.id
+		val currentTitle = currentSong?.title?.takeIf { it.isNotBlank() }
+			?: player.currentMediaItem?.mediaMetadata?.title?.toString()?.takeIf { it.isNotBlank() }
+			?: "当前曲目"
+
+		Logger.e(
+			TAG,
+			"onPlayerError: songId=$currentMediaId, title=$currentTitle, " +
+				"index=$currentIndex/${player.mediaItemCount}, " +
+				"playbackState=${PlaybackRecoveryPolicy.playbackStateName(player.playbackState)}, " +
+				"playWhenReady=${player.playWhenReady}, " +
+				"errorCode=${error.errorCodeName}(${error.errorCode}), " +
+				"message=${error.message}",
+			error
+		)
+
+		evictCurrentSongUrlCache(currentMediaId)
+		_uiState.update {
+			it.copy(
+				isPaused = true,
+				isActuallyPlaying = false,
+				isLoading = false
+			)
+		}
+
+		val skipTarget = PlaybackRecoveryPolicy.resolveAutoSkipTarget(
+			hasNextMediaItem = player.hasNextMediaItem(),
+			mediaItemCount = player.mediaItemCount,
+			activeIndex = state.activeIndex,
+			activeQueueSize = state.activeQueue.size,
+			isShuffled = state.isShuffled,
+			shuffleOrder = state.shuffleOrder
+		)
+		val trackKey = currentMediaId?.takeIf { it.isNotBlank() } ?: "index:$currentIndex"
+		val decision = PlaybackRecoveryPolicy.onPlaybackError(
+			state = recoveryState,
+			mediaId = trackKey,
+			hasNextTrack = skipTarget != NextTrackAction.NoOp,
+			playWhenReady = player.playWhenReady
+		)
+		recoveryState = decision.nextState
+
+		when (val action = decision.action) {
+			PlaybackRecoveryAction.IdleNoAutoRecover -> {
+				Logger.i(
+					TAG,
+					"onPlayerError: playWhenReady=false, skipping auto-recovery for songId=$currentMediaId"
+				)
+			}
+
+			is PlaybackRecoveryAction.RetryCurrentTrack -> {
+				Logger.w(
+					TAG,
+					"onPlayerError: scheduling retry #${recoveryState.sameTrackRetryCount} " +
+						"for songId=$currentMediaId in ${action.delayMs}ms"
+				)
+				val expectedMediaId = currentMediaId
+				val expectedIndex = currentIndex
+				errorRecoveryJob = scope.launch {
+					delay(action.delayMs)
+					errorRecoveryJob = null
+					val activePlayer = controller ?: return@launch
+					if (activePlayer !== player || !activePlayer.isConnected) return@launch
+					val activeMediaId = activePlayer.currentMediaItem?.mediaId ?: _uiState.value.currentSong?.id
+					val isSameTrack = if (!expectedMediaId.isNullOrBlank()) {
+						activeMediaId == expectedMediaId
+					} else {
+						activePlayer.currentMediaItemIndex == expectedIndex
+					}
+					if (!isSameTrack) return@launch
+					if (activePlayer.playbackState == Player.STATE_IDLE || activePlayer.playerError != null) {
+						Logger.i(
+							TAG,
+							"onPlayerError: executing automatic retry for songId=$activeMediaId"
+						)
+						evictCurrentSongUrlCache(activeMediaId)
+						_uiState.update { it.copy(isPaused = false) }
+						activePlayer.prepare()
+						activePlayer.play()
+					}
+				}
+			}
+
+			PlaybackRecoveryAction.SkipToNextTrack -> {
+				Logger.w(
+					TAG,
+					"onPlayerError: retry exhausted for songId=$currentMediaId, " +
+						"auto-skipping to next track (consecutiveSkips=${recoveryState.consecutiveAutoSkipCount}, target=$skipTarget)"
+				)
+				snackBarManager.show("《${currentTitle}》播放异常，已自动切换下一首")
+				when (skipTarget) {
+					NextTrackAction.SeekToNextMediaItem -> {
+						player.seekToNextMediaItem()
+					}
+					is NextTrackAction.SeekToIndex -> {
+						_progressFlow.value = 0f
+						player.seekTo(skipTarget.normalIndex, 0L)
+					}
+					NextTrackAction.NoOp -> return
+				}
+				_uiState.update { it.copy(isPaused = false) }
+				player.prepare()
+				player.play()
+			}
+
+			is PlaybackRecoveryAction.StopWithError -> {
+				Logger.e(
+					TAG,
+					"onPlayerError: stopping auto-recovery for songId=$currentMediaId " +
+						"(reachedSkipLimit=${action.reachedSkipLimit}, consecutiveSkips=${recoveryState.consecutiveAutoSkipCount})"
+				)
+				snackBarManager.show("播放出错（${error.errorCodeName}），请检查网络或手动切换")
+			}
 		}
 	}
 
@@ -651,7 +1002,10 @@ class MediaPlayer(
 				currentIndex = index,
 				currentSong = currentSong,
 				currentCollection = derivedCollection ?: state.currentCollection,
-				isPaused = (!controller.playWhenReady || controller.playbackState == Player.STATE_ENDED),
+				isPaused = PlaybackRecoveryPolicy.isPlayerPaused(
+					playWhenReady = controller.playWhenReady,
+					playbackState = controller.playbackState
+				),
 				isActuallyPlaying = controller.isPlaying,
 				isShuffleEnabled = controller.shuffleModeEnabled,
 				repeatMode = controller.repeatMode
@@ -690,11 +1044,12 @@ class MediaPlayer(
 		resetGain()
 	}
 
-	fun syncPlayerWithState(state: PlayerUiState) = launch {
-		val player = controller
+	fun syncPlayerWithState(state: PlayerUiState): Unit = launch {
+		val player = controller?.takeIf { it.isConnected }
 
 		if (player == null) {
 			pendingSyncState = state
+			connectService()
 			return@launch
 		}
 
@@ -976,9 +1331,17 @@ class MediaPlayer(
 	}
 
 	fun addToQueue(songs: List<DomainSong>, notify: Boolean = true) = this@MediaPlayer.launch {
-		if (songs.isEmpty()) return@launch
-		val order = appendedShuffleOrder(_uiState.value, songs)
+		appendSongsToQueueInternal(songs, notify)
+	}
+
+	private suspend fun appendSongsToQueueInternal(
+		songs: List<DomainSong>,
+		notify: Boolean
+	): Int? {
+		if (songs.isEmpty()) return null
 		val items = withContext(Dispatchers.Default) { songs.map { it.toMediaItem() } }
+		val stateBefore = _uiState.value
+		val order = appendedShuffleOrder(stateBefore, songs)
 		_uiState.update {
 			it.copy(
 				queue = it.queue + songs,
@@ -987,9 +1350,12 @@ class MediaPlayer(
 				currentSong = if (it.currentIndex == -1) songs.first() else it.currentSong
 			)
 		}
-		controller?.addMediaItems(items)
+		val player = controller?.takeIf { it.isConnected }
+		val insertedIndex = player?.mediaItemCount ?: stateBefore.queue.size
+		player?.addMediaItems(items)
 		if (order.isNotEmpty()) pushShuffleOrder(order)
 		if (notify) snackBarManager.notifyAddedToQueue()
+		return insertedIndex
 	}
 
 	fun removeFromQueue(index: Int) = this@MediaPlayer.launch {
@@ -1075,6 +1441,8 @@ class MediaPlayer(
 	}
 
 	fun clearQueue() = this@MediaPlayer.launch {
+		cancelPendingErrorRecovery(resetCounters = true)
+		pendingSyncState = null
 		lastPreloadedSongId = null
 		streamPreloadManager.cancel()
 		_progressFlow.value = 0f
@@ -1096,26 +1464,46 @@ class MediaPlayer(
 	}
 
 	fun playAt(index: Int) = this@MediaPlayer.launch {
+		cancelPendingErrorRecovery(resetCounters = true)
 		val state = _uiState.value
 		val normalIndex = if (state.isShuffled) {
 			state.shuffleOrder.getOrNull(index) ?: return@launch
 		} else {
 			index
 		}
-		controller?.let { player ->
-			if (normalIndex in 0 until player.mediaItemCount) {
-				_progressFlow.value = 0f
-				_uiState.update {
-					it.copy(
-						currentIndex = normalIndex,
-						currentSong = it.queue.getOrNull(normalIndex),
-						isPaused = false,
-						progress = 0f
-					)
-				}
-				player.seekTo(normalIndex, 0L)
-				player.play()
+		val player = ensureControllerConnected() ?: return@launch
+		if (player.mediaItemCount == 0 && normalIndex in state.queue.indices) {
+			Logger.w(TAG, "playAt(): player timeline empty while UI queue has ${state.queue.size} items, resyncing")
+			syncPlayerWithState(
+				state.copy(
+					currentIndex = normalIndex,
+					currentSong = state.queue.getOrNull(normalIndex),
+					isPaused = false,
+					progress = 0f
+				)
+			)
+			return@launch
+		}
+		if (normalIndex in 0 until player.mediaItemCount) {
+			val hadError = player.playerError != null
+			val neededPrepare = PlaybackRecoveryPolicy.needsPrepare(player.playbackState, hadError)
+			if (hadError) {
+				evictCurrentSongUrlCache(player.currentMediaItem?.mediaId ?: state.currentSong?.id)
 			}
+			_progressFlow.value = 0f
+			_uiState.update {
+				it.copy(
+					currentIndex = normalIndex,
+					currentSong = it.queue.getOrNull(normalIndex),
+					isPaused = false,
+					progress = 0f
+				)
+			}
+			player.seekTo(normalIndex, 0L)
+			if (neededPrepare || PlaybackRecoveryPolicy.needsPrepare(player.playbackState, player.playerError != null)) {
+				player.prepare()
+			}
+			player.play()
 		}
 	}
 
@@ -1164,6 +1552,7 @@ class MediaPlayer(
 	}
 
 	fun playRadio(radio: DomainRadio) = this@MediaPlayer.launch {
+		cancelPendingErrorRecovery(resetCounters = true)
 		val radioId = "radio_${radio.name.hashCode()}"
 
 		val dummyRadioSong = DomainSong(
@@ -1248,6 +1637,7 @@ class MediaPlayer(
 	}
 
 	fun shufflePlay(collection: DomainSongCollection) = this@MediaPlayer.launch {
+		cancelPendingErrorRecovery(resetCounters = true)
 		val songs = collection.sortedSongs()
 		if (songs.isEmpty()) {
 			clearQueue()
@@ -1271,43 +1661,214 @@ class MediaPlayer(
 			)
 		}
 
-		controller?.let { player ->
+		val player = ensureControllerConnected()
+		if (player != null) {
 			player.setMediaItems(items, startIndex, 0L)
 			pushShuffleOrder(order)
 			player.shuffleModeEnabled = true
 			player.prepare()
 			player.play()
+		} else {
+			pendingSyncState = _uiState.value.copy(progress = 0f)
 		}
 	}
 
 	fun pause() = launch(Dispatchers.Main.immediate) {
+		cancelPendingErrorRecovery(resetCounters = true)
 		_uiState.update { it.copy(isPaused = true, isActuallyPlaying = false, isLoading = false) }
 		controller?.pause()
 	}
 
 	fun resume() = launch(Dispatchers.Main.immediate) {
-		controller?.let { player ->
-			if (player.playbackState == Player.STATE_ENDED) {
-				player.seekTo(uiState.value.shuffleOrder.firstOrNull() ?: 0, 0L)
+		cancelPendingErrorRecovery(resetCounters = true)
+		val player = ensureControllerConnected() ?: return@launch
+		val state = _uiState.value
+		if (player.mediaItemCount == 0) {
+			if (state.queue.isNotEmpty()) {
+				Logger.w(TAG, "resume(): player timeline empty while UI queue has ${state.queue.size} items, resyncing")
+				syncPlayerWithState(state.copy(isPaused = false))
 			}
-			if (player.mediaItemCount > 0 && uiState.value.currentSong != null) {
-				_uiState.update { it.copy(isPaused = false) }
+			return@launch
+		}
+
+		val hadError = player.playerError != null
+		val playbackState = player.playbackState
+		if (playbackState == Player.STATE_IDLE || hadError) {
+			val songId = player.currentMediaItem?.mediaId ?: state.currentSong?.id
+			Logger.i(
+				TAG,
+				"resume(): recovering from ${PlaybackRecoveryPolicy.playbackStateName(playbackState)} " +
+					"(hadError=$hadError, songId=$songId)"
+			)
+			evictCurrentSongUrlCache(songId)
+			player.prepare()
+		} else if (playbackState == Player.STATE_ENDED) {
+			val firstIndex = (if (state.isShuffled) state.shuffleOrder.firstOrNull() else 0)
+				?.takeIf { it in 0 until player.mediaItemCount }
+				?: 0
+			Logger.i(TAG, "resume(): restarting from STATE_ENDED at index=$firstIndex")
+			_progressFlow.value = 0f
+			player.seekTo(firstIndex, 0L)
+			if (PlaybackRecoveryPolicy.needsPrepare(player.playbackState, player.playerError != null)) {
+				player.prepare()
 			}
+		}
+
+		if (player.mediaItemCount > 0 && _uiState.value.currentSong != null) {
+			_uiState.update { it.copy(isPaused = false) }
+		}
+		player.play()
+	}
+
+	fun next() = launch(Dispatchers.Main.immediate) {
+		cancelPendingErrorRecovery(resetCounters = true)
+		val player = ensureControllerConnected() ?: return@launch
+		val state = _uiState.value
+		if (player.mediaItemCount <= 0) {
+			if (state.queue.isNotEmpty()) {
+				val targetActiveIndex = if (state.activeIndex in 0 until (state.activeQueue.size - 1)) {
+					state.activeIndex + 1
+				} else {
+					0
+				}
+				val targetNormalIndex = if (state.isShuffled) {
+					state.shuffleOrder.getOrNull(targetActiveIndex) ?: 0
+				} else {
+					targetActiveIndex
+				}
+				Logger.w(TAG, "next(): player timeline empty, resyncing queue at index=$targetNormalIndex")
+				syncPlayerWithState(
+					state.copy(
+						currentIndex = targetNormalIndex,
+						currentSong = state.queue.getOrNull(targetNormalIndex),
+						isPaused = false,
+						progress = 0f
+					)
+				)
+			}
+			return@launch
+		}
+
+		val hadError = player.playerError != null
+		val prevPlaybackState = player.playbackState
+		val shouldResume = PlaybackRecoveryPolicy.shouldAutoPlayAfterSkip(
+			playWhenReady = player.playWhenReady,
+			isPlaying = player.isPlaying,
+			playbackState = prevPlaybackState,
+			hasPlayerError = hadError
+		)
+		val neededPrepare = PlaybackRecoveryPolicy.needsPrepare(prevPlaybackState, hadError)
+
+		if (hadError) {
+			evictCurrentSongUrlCache(player.currentMediaItem?.mediaId ?: state.currentSong?.id)
+		}
+
+		val action = PlaybackRecoveryPolicy.resolveNextTrackAction(
+			hasNextMediaItem = player.hasNextMediaItem(),
+			mediaItemCount = player.mediaItemCount,
+			playbackState = prevPlaybackState,
+			hasPlayerError = hadError,
+			activeIndex = state.activeIndex,
+			activeQueueSize = state.activeQueue.size,
+			isShuffled = state.isShuffled,
+			shuffleOrder = state.shuffleOrder
+		)
+
+		when (action) {
+			NextTrackAction.SeekToNextMediaItem -> {
+				Logger.i(
+					TAG,
+					"next(): seekToNextMediaItem (state=${PlaybackRecoveryPolicy.playbackStateName(prevPlaybackState)}, " +
+						"hadError=$hadError, shouldResume=$shouldResume)"
+				)
+				player.seekToNextMediaItem()
+			}
+			is NextTrackAction.SeekToIndex -> {
+				Logger.i(
+					TAG,
+					"next(): seekTo(index=${action.normalIndex}) (state=${PlaybackRecoveryPolicy.playbackStateName(prevPlaybackState)}, " +
+						"hadError=$hadError, shouldResume=$shouldResume)"
+				)
+				_progressFlow.value = 0f
+				player.seekTo(action.normalIndex, 0L)
+			}
+			NextTrackAction.NoOp -> {
+				Logger.i(
+					TAG,
+					"next(): no-op (count=${player.mediaItemCount}, state=${PlaybackRecoveryPolicy.playbackStateName(prevPlaybackState)})"
+				)
+				return@launch
+			}
+		}
+
+		if (neededPrepare || PlaybackRecoveryPolicy.needsPrepare(player.playbackState, player.playerError != null)) {
+			player.prepare()
+		}
+		if (shouldResume) {
+			_uiState.update { it.copy(isPaused = false) }
 			player.play()
 		}
 	}
 
-	fun next() = launch(Dispatchers.Main.immediate) {
-		if (controller?.hasNextMediaItem() == true) controller?.seekToNextMediaItem()
-	}
-
 	fun previous() = launch(Dispatchers.Main.immediate) {
-		val controller = controller ?: return@launch
-		if (controller.hasPreviousMediaItem() && controller.currentPosition <= 1000) {
-			controller.seekToPreviousMediaItem()
-		} else {
-			controller.seekTo(0)
-			_progressFlow.value = 0f
+		cancelPendingErrorRecovery(resetCounters = true)
+		val player = ensureControllerConnected() ?: return@launch
+		if (player.mediaItemCount <= 0) return@launch
+
+		val state = _uiState.value
+		val hadError = player.playerError != null
+		val prevPlaybackState = player.playbackState
+		val shouldResume = PlaybackRecoveryPolicy.shouldAutoPlayAfterSkip(
+			playWhenReady = player.playWhenReady,
+			isPlaying = player.isPlaying,
+			playbackState = prevPlaybackState,
+			hasPlayerError = hadError
+		)
+		val neededPrepare = PlaybackRecoveryPolicy.needsPrepare(prevPlaybackState, hadError)
+
+		if (hadError) {
+			evictCurrentSongUrlCache(player.currentMediaItem?.mediaId ?: state.currentSong?.id)
+		}
+
+		val action = PlaybackRecoveryPolicy.resolvePreviousTrackAction(
+			hasPreviousMediaItem = player.hasPreviousMediaItem(),
+			currentPositionMs = player.currentPosition,
+			mediaItemCount = player.mediaItemCount,
+			activeIndex = state.activeIndex,
+			isShuffled = state.isShuffled,
+			shuffleOrder = state.shuffleOrder
+		)
+
+		when (action) {
+			PreviousTrackAction.SeekToPreviousMediaItem -> {
+				Logger.i(
+					TAG,
+					"previous(): seekToPreviousMediaItem (state=${PlaybackRecoveryPolicy.playbackStateName(prevPlaybackState)}, " +
+						"hadError=$hadError, shouldResume=$shouldResume)"
+				)
+				player.seekToPreviousMediaItem()
+			}
+			is PreviousTrackAction.SeekToIndex -> {
+				Logger.i(
+					TAG,
+					"previous(): seekTo(index=${action.normalIndex}) (state=${PlaybackRecoveryPolicy.playbackStateName(prevPlaybackState)}, " +
+						"hadError=$hadError, shouldResume=$shouldResume)"
+				)
+				_progressFlow.value = 0f
+				player.seekTo(action.normalIndex, 0L)
+			}
+			PreviousTrackAction.RestartCurrentTrack -> {
+				player.seekTo(0L)
+				_progressFlow.value = 0f
+			}
+		}
+
+		if (neededPrepare || PlaybackRecoveryPolicy.needsPrepare(player.playbackState, player.playerError != null)) {
+			player.prepare()
+		}
+		if (shouldResume) {
+			_uiState.update { it.copy(isPaused = false) }
+			player.play()
 		}
 	}
 
@@ -1420,6 +1981,7 @@ class MediaPlayer(
 	}
 
 	companion object {
+		private const val TAG = "MediaPlayer"
 		const val EXTRA_EXPLICIT_CONTINUE_RESUME = "melokeep.explicit_continue_resume"
 		const val EXTRA_EXPLICIT_RESUME_POSITION_MS = "melokeep.explicit_resume_position_ms"
 	}
