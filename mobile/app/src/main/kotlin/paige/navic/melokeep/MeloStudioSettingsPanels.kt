@@ -60,6 +60,8 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.SliderState
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -132,6 +134,7 @@ import paige.navic.domain.manager.session.LoginManager
 import paige.navic.domain.manager.session.SessionManager
 import paige.navic.domain.manager.session.SessionState
 import paige.navic.domain.manager.session.SyncManager
+import paige.navic.domain.manager.session.connectivity.LanRouteManager
 import paige.navic.domain.model.settings.BottomBarCollapseMode
 import paige.navic.domain.model.settings.BottomBarVisibilityMode
 import paige.navic.domain.model.settings.CoverArtShape
@@ -238,12 +241,15 @@ private fun panelBottomPadding(nestedInSheet: Boolean) = if (nestedInSheet) 32.d
 
 internal class MeloServerConnectionFormState(
 	private val controller: MeloSettingsController,
+	private val lanRouteManager: LanRouteManager,
 	private val focusManager: FocusManager,
 	private val deviceName: String,
 	private val refreshContext: () -> Unit,
 	private val addingNewServerState: androidx.compose.runtime.MutableState<Boolean>,
 	private val displayNameState: androidx.compose.runtime.MutableState<String>,
 	private val baseUrlState: androidx.compose.runtime.MutableState<String>,
+	private val lanBaseUrlState: androidx.compose.runtime.MutableState<String>,
+	private val autoSwitchLanState: androidx.compose.runtime.MutableState<Boolean>,
 	private val usernameState: androidx.compose.runtime.MutableState<String>,
 	private val passwordState: androidx.compose.runtime.MutableState<String>,
 	private val passwordVisibleState: androidx.compose.runtime.MutableState<Boolean>,
@@ -253,6 +259,8 @@ internal class MeloServerConnectionFormState(
 	var addingNewServer: Boolean by addingNewServerState
 	var displayNameInput: String by displayNameState
 	var baseUrlInput: String by baseUrlState
+	var lanBaseUrlInput: String by lanBaseUrlState
+	var autoSwitchLanInput: Boolean by autoSwitchLanState
 	var usernameInput: String by usernameState
 	var passwordInput: String by passwordState
 	var passwordVisible: Boolean by passwordVisibleState
@@ -266,6 +274,8 @@ internal class MeloServerConnectionFormState(
 		awaitingEditLoginRefresh = false
 		displayNameInput = ""
 		baseUrlInput = ""
+		lanBaseUrlInput = ""
+		autoSwitchLanInput = true
 		usernameInput = ""
 		passwordInput = ""
 		controller.clearError()
@@ -278,6 +288,8 @@ internal class MeloServerConnectionFormState(
 		awaitingEditLoginRefresh = false
 		displayNameInput = cfg.displayName
 		baseUrlInput = cfg.baseUrl
+		lanBaseUrlInput = cfg.lanBaseUrl
+		autoSwitchLanInput = cfg.autoSwitchLan
 		usernameInput = cfg.username
 		passwordInput = ""
 		controller.clearError()
@@ -291,11 +303,14 @@ internal class MeloServerConnectionFormState(
 		passwordInput = ""
 		displayNameInput = profile.config.displayName
 		baseUrlInput = profile.config.baseUrl
+		lanBaseUrlInput = profile.config.lanBaseUrl
+		autoSwitchLanInput = profile.config.autoSwitchLan
 		usernameInput = profile.config.username
 		controller.clearError()
 		if (isDifferentProfile) {
 			controller.switchProfile(profile.id)
 			refreshContext()
+			lanRouteManager.refreshNow()
 		}
 	}
 
@@ -306,6 +321,7 @@ internal class MeloServerConnectionFormState(
 			passwordInput = ""
 		}
 		refreshContext()
+		lanRouteManager.refreshNow()
 	}
 
 	fun commitDisplayNameIfNeeded(currentState: MeloSettingsUiState) {
@@ -319,6 +335,30 @@ internal class MeloServerConnectionFormState(
 		val trimmed = displayNameInput.trim()
 		if (trimmed != currentState.serverConfig.displayName) {
 			controller.updateDisplayName(trimmed)
+		}
+	}
+
+	fun commitLanConfig(currentState: MeloSettingsUiState) {
+		if (addingNewServer || currentState.activeProfileId == null || currentState.testingConnection) {
+			return
+		}
+		suppressNextDisplayNameBlur = true
+		focusManager.clearFocus()
+		controller.updateLanConfig(
+			lanBaseUrl = lanBaseUrlInput,
+			autoSwitchLan = autoSwitchLanInput,
+		)
+		lanRouteManager.refreshNow()
+	}
+
+	fun toggleAutoSwitchLan(currentState: MeloSettingsUiState, enabled: Boolean) {
+		autoSwitchLanInput = enabled
+		if (!addingNewServer && currentState.activeProfileId != null && !currentState.testingConnection) {
+			controller.updateLanConfig(
+				lanBaseUrl = lanBaseUrlInput,
+				autoSwitchLan = enabled,
+			)
+			lanRouteManager.refreshNow()
 		}
 	}
 
@@ -340,7 +380,9 @@ internal class MeloServerConnectionFormState(
 			deviceName = deviceName,
 			displayName = displayNameInput.trim(),
 			profileId = if (addingNewServer) null else currentState.activeProfileId,
-			createNew = addingNewServer
+			createNew = addingNewServer,
+			lanBaseUrl = lanBaseUrlInput,
+			autoSwitchLan = autoSwitchLanInput,
 		)
 	}
 }
@@ -368,6 +410,7 @@ internal fun rememberMeloServerConnectionFormState(
 ): MeloServerConnectionFormState {
 	val focusManager = LocalFocusManager.current
 	val refreshContext = rememberMeloServerContextRefresher()
+	val lanRouteManager = koinInject<LanRouteManager>()
 	val deviceName = remember {
 		listOf(Build.MANUFACTURER, Build.MODEL)
 			.map { it.trim() }
@@ -381,6 +424,8 @@ internal fun rememberMeloServerConnectionFormState(
 	val addingNewServerState = rememberSaveable { mutableStateOf(false) }
 	val displayNameState = rememberSaveable { mutableStateOf(serverConfig.displayName) }
 	val baseUrlState = rememberSaveable { mutableStateOf(serverConfig.baseUrl) }
+	val lanBaseUrlState = rememberSaveable { mutableStateOf(serverConfig.lanBaseUrl) }
+	val autoSwitchLanState = rememberSaveable { mutableStateOf(serverConfig.autoSwitchLan) }
 	val usernameState = rememberSaveable { mutableStateOf(serverConfig.username) }
 	val passwordState = rememberSaveable { mutableStateOf("") }
 	val passwordVisibleState = rememberSaveable { mutableStateOf(false) }
@@ -389,12 +434,15 @@ internal fun rememberMeloServerConnectionFormState(
 
 	val formState = remember(
 		controller,
+		lanRouteManager,
 		focusManager,
 		deviceName,
 		refreshContext,
 		addingNewServerState,
 		displayNameState,
 		baseUrlState,
+		lanBaseUrlState,
+		autoSwitchLanState,
 		usernameState,
 		passwordState,
 		passwordVisibleState,
@@ -403,12 +451,15 @@ internal fun rememberMeloServerConnectionFormState(
 	) {
 		MeloServerConnectionFormState(
 			controller = controller,
+			lanRouteManager = lanRouteManager,
 			focusManager = focusManager,
 			deviceName = deviceName,
 			refreshContext = refreshContext,
 			addingNewServerState = addingNewServerState,
 			displayNameState = displayNameState,
 			baseUrlState = baseUrlState,
+			lanBaseUrlState = lanBaseUrlState,
+			autoSwitchLanState = autoSwitchLanState,
 			usernameState = usernameState,
 			passwordState = passwordState,
 			passwordVisibleState = passwordVisibleState,
@@ -422,11 +473,15 @@ internal fun rememberMeloServerConnectionFormState(
 		state.activeProfileId,
 		serverConfig.baseUrl,
 		serverConfig.displayName,
-		serverConfig.username
+		serverConfig.username,
+		serverConfig.lanBaseUrl,
+		serverConfig.autoSwitchLan
 	) {
 		if (!formState.addingNewServer) {
 			formState.displayNameInput = serverConfig.displayName
 			formState.baseUrlInput = serverConfig.baseUrl
+			formState.lanBaseUrlInput = serverConfig.lanBaseUrl
+			formState.autoSwitchLanInput = serverConfig.autoSwitchLan
 			formState.usernameInput = serverConfig.username
 		}
 	}
@@ -452,6 +507,7 @@ internal fun rememberMeloServerConnectionFormState(
 				formState.addingNewServer = false
 				formState.passwordInput = ""
 				refreshContext()
+				lanRouteManager.refreshNow()
 			} else if (!state.errorMessage.isNullOrBlank()) {
 				formState.pendingNewProfileBaselineKey = null
 			}
@@ -462,6 +518,7 @@ internal fun rememberMeloServerConnectionFormState(
 				formState.awaitingEditLoginRefresh = false
 				formState.passwordInput = ""
 				refreshContext()
+				lanRouteManager.refreshNow()
 			} else if (!state.errorMessage.isNullOrBlank()) {
 				formState.awaitingEditLoginRefresh = false
 			}
@@ -696,6 +753,9 @@ internal fun MeloServerCredentialsSection(
 ) {
 	val serverConfig = state.serverConfig
 	val positiveColor = rememberThemePositiveColor()
+	val lanRouteManager = koinInject<LanRouteManager>()
+	val lanRouteState by lanRouteManager.state.collectAsStateWithLifecycle()
+	val meloViaLan = lanRouteState.meloActiveLanUrl != null || LanRouteManager.isPrivateOrLocalHost(serverConfig.baseUrl)
 	var displayNameHadFocus by remember { mutableStateOf(false) }
 
 	Column(
@@ -713,7 +773,11 @@ internal fun MeloServerCredentialsSection(
 					)
 				} else {
 					Text(
-						text = if (serverConfig.isAuthenticated) "已连接" else "未连接",
+						text = when {
+							!serverConfig.isAuthenticated -> "未连接"
+							meloViaLan -> "已连接 · 局域网直连"
+							else -> "已连接 · 域名连接"
+						},
 						style = MaterialTheme.typography.labelSmall,
 						color = if (serverConfig.isAuthenticated) {
 							positiveColor
@@ -747,12 +811,14 @@ internal fun MeloServerCredentialsSection(
 								}
 							)
 					)
+					val effectiveSummaryUrl = lanRouteState.meloActiveLanUrl ?: serverConfig.baseUrl
+					val channelTag = if (meloViaLan) "局域网直连" else "域名连接"
 					val desc = when {
 						!state.connectionMessage.isNullOrBlank() -> state.connectionMessage.orEmpty()
 						serverConfig.isAuthenticated && serverConfig.authEnabled ->
-							"${serverConfig.baseUrl} · ${serverConfig.username}"
+							"$effectiveSummaryUrl · $channelTag · ${serverConfig.username}"
 						serverConfig.isAuthenticated ->
-							"${serverConfig.baseUrl} · 免密"
+							"$effectiveSummaryUrl · $channelTag · 免密"
 						else -> "未配置服务器地址"
 					}
 					Text(
@@ -810,6 +876,91 @@ internal fun MeloServerCredentialsSection(
 					),
 					shape = RoundedCornerShape(12.dp)
 				)
+
+				val canQuickSaveLan = !formState.addingNewServer &&
+					state.activeProfileId != null &&
+					!state.testingConnection
+				val normalizedLanInput = MeloSettingsStore.normalizeBaseUrl(formState.lanBaseUrlInput)
+				val lanDirty = canQuickSaveLan && normalizedLanInput != serverConfig.lanBaseUrl
+
+				OutlinedTextField(
+					value = formState.lanBaseUrlInput,
+					onValueChange = { formState.lanBaseUrlInput = it },
+					singleLine = true,
+					modifier = Modifier.fillMaxWidth(),
+					label = { Text("局域网地址（可选）") },
+					placeholder = { Text("http://192.168.1.10:8765") },
+					trailingIcon = if (lanDirty) {
+						{
+							TextButton(
+								onClick = { formState.commitLanConfig(state) },
+								contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+								modifier = Modifier.padding(end = 4.dp)
+							) {
+								Text(
+									text = "保存",
+									style = MaterialTheme.typography.labelMedium,
+									fontWeight = FontWeight.SemiBold
+								)
+							}
+						}
+					} else {
+						null
+					},
+					keyboardOptions = KeyboardOptions(
+						autoCorrectEnabled = false,
+						keyboardType = KeyboardType.Uri,
+						imeAction = if (canQuickSaveLan) ImeAction.Done else ImeAction.Next
+					),
+					keyboardActions = KeyboardActions(
+						onDone = {
+							if (canQuickSaveLan) {
+								formState.commitLanConfig(state)
+							}
+						}
+					),
+					shape = RoundedCornerShape(12.dp)
+				)
+
+				Row(
+					modifier = Modifier
+						.fillMaxWidth()
+						.clip(RoundedCornerShape(12.dp))
+						.clickable(enabled = !state.testingConnection) {
+							formState.toggleAutoSwitchLan(state, !formState.autoSwitchLanInput)
+						}
+						.padding(horizontal = 4.dp, vertical = 4.dp),
+					verticalAlignment = Alignment.CenterVertically,
+					horizontalArrangement = Arrangement.spacedBy(12.dp)
+				) {
+					Column(
+						modifier = Modifier.weight(1f),
+						verticalArrangement = Arrangement.spacedBy(2.dp)
+					) {
+						Text(
+							text = "局域网自动切换",
+							style = MaterialTheme.typography.bodyMedium,
+							fontWeight = FontWeight.Medium,
+							color = MaterialTheme.colorScheme.onSurface
+						)
+						Text(
+							text = "仅在 Wi-Fi / 有线网络下探测局域网地址，移动网络自动切回域名",
+							style = MaterialTheme.typography.bodySmall,
+							color = MaterialTheme.colorScheme.onSurfaceVariant
+						)
+					}
+					Switch(
+						checked = formState.autoSwitchLanInput,
+						enabled = !state.testingConnection,
+						onCheckedChange = { enabled ->
+							formState.toggleAutoSwitchLan(state, enabled)
+						},
+						colors = SwitchDefaults.colors(
+							checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+							checkedTrackColor = MaterialTheme.colorScheme.primary
+						)
+					)
+				}
 
 				Row(
 					modifier = Modifier.fillMaxWidth(),
@@ -1151,14 +1302,18 @@ internal fun SettingsNavidromeConnectionPanel(
 	val preferenceManager = koinInject<PreferenceManager>()
 	val exoStateHolder = koinInject<ExoStateHolder>()
 	val meloApiClient = koinInject<MeloKeepApiClient>()
+	val lanRouteManager = koinInject<LanRouteManager>()
 	val focusManager = LocalFocusManager.current
 	val scope = rememberCoroutineScope()
 	val positiveColor = rememberThemePositiveColor()
 
 	val sessionState by sessionManager.sessionState.collectAsStateWithLifecycle()
 	val loginState by loginManager.loginState.collectAsStateWithLifecycle()
+	val lanRouteState by lanRouteManager.state.collectAsStateWithLifecycle()
 	val isConnected = sessionState !is SessionState.Unauthenticated
 	val isBusy = loginState is LoginUiState.Loading || loginState is LoginUiState.Syncing
+	val navidromeViaLan = lanRouteState.navidromeActiveLanUrl != null ||
+		LanRouteManager.isPrivateOrLocalHost(sessionManager.instanceUrl)
 
 	var serverNameInput by rememberSaveable(preferenceManager.navidromeServerName) {
 		mutableStateOf(preferenceManager.navidromeServerName)
@@ -1198,7 +1353,20 @@ internal fun SettingsNavidromeConnectionPanel(
 		// 1. 账号状态与凭据
 		item(key = "navidrome-account") {
 			Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-				MeloSectionLabel(title = "账号")
+				MeloSectionLabel(
+					title = "账号",
+					trailing = if (isConnected) {
+						{
+							Text(
+								text = if (navidromeViaLan) "已连接 · 局域网直连" else "已连接 · 域名连接",
+								style = MaterialTheme.typography.labelSmall,
+								color = positiveColor
+							)
+						}
+					} else {
+						null
+					}
+				)
 				MeloGroupedCard {
 					Row(
 						modifier = Modifier
@@ -1226,7 +1394,12 @@ internal fun SettingsNavidromeConnectionPanel(
 								fontWeight = FontWeight.Medium
 							)
 							Text(
-								text = if (isConnected) sessionManager.instanceUrl else "填写地址与账号登录",
+								text = when {
+									!isConnected -> "填写地址与账号登录"
+									lanRouteState.navidromeActiveLanUrl != null ->
+										"${lanRouteState.navidromeActiveLanUrl}（主地址 ${sessionManager.instanceUrl}）"
+									else -> sessionManager.instanceUrl
+								},
 								style = MaterialTheme.typography.bodySmall,
 								color = MaterialTheme.colorScheme.onSurfaceVariant,
 								maxLines = 1,
@@ -1572,6 +1745,16 @@ internal fun SettingsNavidromeConnectionPanel(
 					}
 				)
 				MeloGroupedCard {
+					SettingsToggleRow(
+						title = "局域网自动切换",
+						subtitle = "Wi-Fi 下优先探测备用地址中的内网地址，移动网络自动回退主域名",
+						checked = preferenceManager.navidromeAutoSwitchLan,
+						onCheckedChange = { enabled ->
+							preferenceManager.navidromeAutoSwitchLan = enabled
+							lanRouteManager.refreshNow()
+						}
+					)
+					MeloHairlineDivider(startIndent = 16.dp)
 					if (altAddresses.isEmpty()) {
 						Text(
 							text = "暂无备用地址",
@@ -1604,12 +1787,14 @@ internal fun SettingsNavidromeConnectionPanel(
 										.clickable {
 											sessionManager.updateInstanceUrl(altUrl)
 											serverUrlInput = altUrl
+											lanRouteManager.refreshNow()
 										}
 										.padding(horizontal = 6.dp, vertical = 4.dp)
 								)
 								IconButton(
 									onClick = {
 										preferenceManager.alternateServerAddresses = altAddresses - altUrl
+										lanRouteManager.refreshNow()
 									},
 									modifier = Modifier.size(28.dp)
 								) {
@@ -1653,6 +1838,7 @@ internal fun SettingsNavidromeConnectionPanel(
 						if (trimmed.isNotBlank()) {
 							preferenceManager.alternateServerAddresses =
 								(preferenceManager.alternateServerAddresses + trimmed).distinct()
+							lanRouteManager.refreshNow()
 						}
 						showAddAltDialog = false
 					}

@@ -10,6 +10,7 @@ import org.koin.android.ext.koin.androidApplication
 import org.koin.core.module.dsl.viewModel
 import org.koin.core.module.dsl.viewModelOf
 import org.koin.dsl.module
+import paige.navic.domain.manager.session.connectivity.LanRouteManager
 import paige.navic.domain.model.DomainAlbumListType
 import paige.navic.domain.model.DomainArtistListType
 import paige.navic.domain.model.DomainFilter
@@ -67,7 +68,9 @@ val viewModelModule = module {
 		NavicDnsResolver(
 			preferenceManager = get(),
 			settings = get(),
-			connectivityManager = get()
+			connectivityManager = get(),
+			lanRouteProvider = { get<LanRouteManager>().effectiveNavidromeLanUrl() },
+			onLanRequestFailed = { get<LanRouteManager>().reportLanFailure(forMelo = false) },
 		)
 	}
 
