@@ -33,6 +33,10 @@ data class MeloServerConfig(
 	val authEnabled: Boolean = false,
 	@SerialName("display_name")
 	val displayName: String = "",
+	@SerialName("lan_base_url")
+	val lanBaseUrl: String = "",
+	@SerialName("auto_switch_lan")
+	val autoSwitchLan: Boolean = true,
 ) {
 	val isConfigured: Boolean
 		get() = enabled && baseUrl.isNotBlank()

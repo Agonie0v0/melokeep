@@ -2191,6 +2191,35 @@ class MeloSettingsController(
 		}
 	}
 
+	fun updateLanConfig(lanBaseUrl: String, autoSwitchLan: Boolean) {
+		try {
+			val updated = apiClient.settingsStore.updateLanConfig(
+				lanBaseUrl = lanBaseUrl,
+				autoSwitchLan = autoSwitchLan,
+			)
+			val notice = when {
+				updated.lanBaseUrl.isBlank() -> "已清除内网直连地址"
+				updated.autoSwitchLan -> "已更新内网直连配置：${updated.lanBaseUrl}"
+				else -> "已保存内网直连地址（自动切换已关闭）"
+			}
+			_state.update {
+				it.copy(
+					serverConfig = updated,
+					profiles = apiClient.settingsStore.profiles.value,
+					activeProfileId = apiClient.settingsStore.activeProfileId.value,
+					errorMessage = null,
+					noticeMessage = notice,
+				)
+			}
+		} catch (e: MeloSecretStorageException) {
+			_state.update {
+				it.copy(
+					errorMessage = "保存服务器配置失败，请检查设备安全存储状态后重试",
+				)
+			}
+		}
+	}
+
 	private fun cancelPendingVerifyAndLoadConfig() {
 		verifyGeneration.update { it + 1 }
 		verifyConnectionJob?.cancel()
@@ -2207,6 +2236,8 @@ class MeloSettingsController(
 		displayName: String? = null,
 		profileId: String? = null,
 		createNew: Boolean = false,
+		lanBaseUrl: String? = null,
+		autoSwitchLan: Boolean? = null,
 	) {
 		cancelPendingVerifyAndLoadConfig()
 		testAndLoginJob?.cancel()
@@ -2229,6 +2260,8 @@ class MeloSettingsController(
 					displayName = displayName,
 					profileId = profileId,
 					createNew = createNew,
+					lanBaseUrl = lanBaseUrl,
+					autoSwitchLan = autoSwitchLan,
 				)
 				val cfg = apiClient.getConfig()
 				val devices = runCatching { apiClient.listDevices() }.getOrDefault(emptyList())
