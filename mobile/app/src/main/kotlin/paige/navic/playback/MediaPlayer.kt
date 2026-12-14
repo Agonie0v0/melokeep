@@ -92,6 +92,8 @@ class MediaPlayer(
 	val progressFlow: StateFlow<Float> = _progressFlow.asStateFlow()
 	private val _bufferedProgressFlow = MutableStateFlow(0f)
 	val bufferedProgressFlow: StateFlow<Float> = _bufferedProgressFlow.asStateFlow()
+	private val _isCurrentSongFullyCachedFlow = MutableStateFlow(false)
+	val isCurrentSongFullyCachedFlow: StateFlow<Boolean> = _isCurrentSongFullyCachedFlow.asStateFlow()
 	private val _networkSpeedBytesPerSecFlow = MutableStateFlow(0L)
 	val networkSpeedBytesPerSecFlow: StateFlow<Long> = _networkSpeedBytesPerSecFlow.asStateFlow()
 	private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -198,6 +200,7 @@ class MediaPlayer(
 
 			_progressFlow.value = initialProgress
 			_bufferedProgressFlow.value = 0f
+			_isCurrentSongFullyCachedFlow.value = false
 			if (safeStartPosMs > 0L) {
 				pendingSeekHoldUntilMs = System.nanoTime() / 1_000_000L + 600L
 			}
@@ -224,6 +227,7 @@ class MediaPlayer(
 				pendingSyncState = null
 				pendingSyncForceReplace = false
 			} else {
+				triggerPreloadForCurrentSong(forceRestart = true, anchorPositionMs = safeStartPosMs)
 				val player = ensureControllerConnected(
 					pendingState = _uiState.value.copy(progress = initialProgress),
 					forceReplaceTimeline = true
@@ -463,6 +467,29 @@ class MediaPlayer(
 		}
 	}
 
+	private suspend fun evictCurrentSongStreamCache(songId: String?) {
+		val cleanId = songId?.trim().orEmpty()
+		if (!NavicDataSource.isRemoteStreamSongId(cleanId)) {
+			return
+		}
+		val (bitrateKbps, format) = NavicDataSource.getCurrentQuality(
+			preferenceManager,
+			connectivityManager
+		)
+		val cacheKey = streamCacheManager.keyFor(cleanId, bitrateKbps, format)
+		withContext(Dispatchers.IO) {
+			runCatching {
+				streamCacheManager.cache.removeResource(cacheKey)
+				Logger.w(
+					TAG,
+					"evicted SimpleCache resource for key=$cacheKey due to POSITION_OUT_OF_RANGE"
+				)
+			}.onFailure { error ->
+				Logger.w(TAG, "failed to evict SimpleCache resource for key=$cacheKey", error)
+			}
+		}
+	}
+
 	private fun ensureControllerConnected(
 		pendingState: PlayerUiState? = null,
 		forceReplaceTimeline: Boolean = false
@@ -615,7 +642,10 @@ class MediaPlayer(
 					pendingSeekHoldUntilMs = 0L
 					updatePlaybackState()
 					skipUnavailableSong()
-					triggerPreloadForCurrentSong(forceRestart = true)
+					triggerPreloadForCurrentSong(
+						forceRestart = true,
+						anchorPositionMs = targetController.currentPosition.coerceAtLeast(0L)
+					)
 					ensureProgressAndBufferLoop(immediate = true)
 					checkAndAutoFillQueue()
 				}
@@ -709,6 +739,11 @@ class MediaPlayer(
 					if (reason == Player.DISCONTINUITY_REASON_SEEK) {
 						pendingSeekHoldUntilMs = 0L
 						updateProgress()
+						triggerPreloadForCurrentSong(
+							forceRestart = true,
+							anchorPositionMs = newPosition.positionMs.coerceAtLeast(0L)
+						)
+						ensureProgressAndBufferLoop(immediate = true)
 					}
 				}
 
@@ -843,7 +878,18 @@ class MediaPlayer(
 			error
 		)
 
+		val isPositionOutOfRange =
+			error.errorCode == PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE ||
+				NavicDataSource.isPositionOutOfRangeError(error)
+
 		evictCurrentSongUrlCache(currentMediaId)
+		if (isPositionOutOfRange) {
+			_bufferedProgressFlow.value = 0f
+			_isCurrentSongFullyCachedFlow.value = false
+			scope.launch {
+				evictCurrentSongStreamCache(currentMediaId)
+			}
+		}
 		_uiState.update {
 			it.copy(
 				isPaused = true,
@@ -903,6 +949,9 @@ class MediaPlayer(
 							"onPlayerError: executing automatic retry for songId=$activeMediaId"
 						)
 						evictCurrentSongUrlCache(activeMediaId)
+						if (isPositionOutOfRange) {
+							evictCurrentSongStreamCache(activeMediaId)
+						}
 						_uiState.update { it.copy(isPaused = false) }
 						activePlayer.prepare()
 						activePlayer.play()
@@ -1100,7 +1149,10 @@ class MediaPlayer(
 				}
 				player.play()
 			}
-			triggerPreloadForCurrentSong(forceRestart = false)
+			triggerPreloadForCurrentSong(
+				forceRestart = false,
+				anchorPositionMs = player.currentPosition.coerceAtLeast(0L)
+			)
 			ensureProgressAndBufferLoop(immediate = true)
 			return@launch
 		}
@@ -1148,16 +1200,22 @@ class MediaPlayer(
 		if (!state.isPaused) {
 			player.play()
 		}
-		triggerPreloadForCurrentSong(forceRestart = false)
+		triggerPreloadForCurrentSong(forceRestart = false, anchorPositionMs = position)
 		ensureProgressAndBufferLoop(immediate = true)
 	}
 
 	fun refreshStreamPreload() {
-		triggerPreloadForCurrentSong(forceRestart = true)
+		triggerPreloadForCurrentSong(
+			forceRestart = true,
+			anchorPositionMs = controller?.currentPosition?.coerceAtLeast(0L) ?: 0L
+		)
 		ensureProgressAndBufferLoop(immediate = true)
 	}
 
-	private fun triggerPreloadForCurrentSong(forceRestart: Boolean) {
+	private fun triggerPreloadForCurrentSong(
+		forceRestart: Boolean,
+		anchorPositionMs: Long = 0L
+	) {
 		val state = _uiState.value
 		val song = state.currentSong
 		if (song == null || isExplicit(song)) {
@@ -1168,14 +1226,33 @@ class MediaPlayer(
 		if (!forceRestart && lastPreloadedSongId == song.id) {
 			return
 		}
+		val isSameSongReanchor = forceRestart && lastPreloadedSongId == song.id
 		lastPreloadedSongId = song.id
 		val playbackBitrateKbps = state.playbackBitrate?.takeIf { it > 0 }?.div(1000)
-		streamPreloadManager.preload(
-			songId = song.id,
-			totalBytes = song.fileSize.takeIf { it > 0L },
-			durationMs = song.duration.inWholeMilliseconds,
-			bitrateKbps = song.bitRate?.takeIf { it > 0 } ?: playbackBitrateKbps
-		)
+		val totalBytes = song.fileSize.takeIf { it > 0L }
+		val durationMs = song.duration.inWholeMilliseconds
+			.takeIf { it > 0L }
+			?: controller?.effectiveDurationMs()?.takeIf { it > 0L }
+			?: 0L
+		val bitrateKbps = song.bitRate?.takeIf { it > 0 } ?: playbackBitrateKbps
+		val safeAnchorMs = anchorPositionMs.coerceAtLeast(0L)
+		if (isSameSongReanchor) {
+			streamPreloadManager.reanchor(
+				songId = song.id,
+				totalBytes = totalBytes,
+				durationMs = durationMs,
+				bitrateKbps = bitrateKbps,
+				anchorPositionMs = safeAnchorMs
+			)
+		} else {
+			streamPreloadManager.preload(
+				songId = song.id,
+				totalBytes = totalBytes,
+				durationMs = durationMs,
+				bitrateKbps = bitrateKbps,
+				anchorPositionMs = safeAnchorMs
+			)
+		}
 	}
 
 	private fun Player.effectiveDurationMs(): Long {
@@ -1235,34 +1312,37 @@ class MediaPlayer(
 			0f
 		}
 
-		val bufferedProgress = when {
-			song == null -> 0f
-			song.id.startsWith("radio_") -> 0f
-			song.id.startsWith("device:") -> 1f
-			song.id in downloadManager.downloadedSongs.value -> 1f
+		val (bufferedProgress, isFullyCached) = when {
+			song == null -> 0f to false
+			song.id.startsWith("radio_") -> 0f to false
+			song.id.startsWith("device:") -> 1f to true
+			song.id in downloadManager.downloadedSongs.value -> 1f to true
 			else -> {
 				val playbackBitrateKbps = state.playbackBitrate?.takeIf { it > 0 }?.div(1000)
 				val songBitrateKbps = song.bitRate?.takeIf { it > 0 } ?: playbackBitrateKbps
 				val songTotalBytes = song.fileSize.takeIf { it > 0L }
 				val songDurationMs = durationMs.takeIf { it > 0L } ?: song.duration.inWholeMilliseconds
-				val cachedFraction = withContext(Dispatchers.IO) {
+				withContext(Dispatchers.IO) {
 					if (downloadManager.getDownloadedFilePath(song.id) != null) {
-						1f
+						1f to true
 					} else {
-						streamPreloadManager.getCachedFraction(
+						val snapshot = streamPreloadManager.getBufferCacheSnapshot(
 							songId = song.id,
+							currentPositionMs = currentPos,
 							totalBytes = songTotalBytes,
 							durationMs = songDurationMs,
 							bitrateKbps = songBitrateKbps
 						)
+						maxOf(exoBuffered, snapshot.contiguousBufferedEndFraction).coerceIn(0f, 1f) to
+							snapshot.isFullyCached
 					}
 				}
-				maxOf(exoBuffered, cachedFraction).coerceIn(0f, 1f)
 			}
 		}
 
 		if (_uiState.value.currentSong?.id == song?.id) {
 			_bufferedProgressFlow.value = bufferedProgress
+			_isCurrentSongFullyCachedFlow.value = isFullyCached
 		}
 
 		return PlaybackPollSnapshot(
@@ -1492,6 +1572,7 @@ class MediaPlayer(
 		streamPreloadManager.cancel()
 		_progressFlow.value = 0f
 		_bufferedProgressFlow.value = 0f
+		_isCurrentSongFullyCachedFlow.value = false
 		_networkSpeedBytesPerSecFlow.value = 0L
 		_uiState.update {
 			it.copy(
@@ -1544,6 +1625,8 @@ class MediaPlayer(
 				evictCurrentSongUrlCache(player.currentMediaItem?.mediaId ?: state.currentSong?.id)
 			}
 			_progressFlow.value = 0f
+			_bufferedProgressFlow.value = 0f
+			_isCurrentSongFullyCachedFlow.value = false
 			_uiState.update {
 				it.copy(
 					currentIndex = normalIndex,
@@ -1673,6 +1756,7 @@ class MediaPlayer(
 		streamPreloadManager.cancel()
 		_progressFlow.value = 0f
 		_bufferedProgressFlow.value = 0f
+		_isCurrentSongFullyCachedFlow.value = false
 		_networkSpeedBytesPerSecFlow.value = 0L
 		_uiState.update { state ->
 			state.copy(
@@ -1702,6 +1786,8 @@ class MediaPlayer(
 		val startIndex = order.first()
 
 		_progressFlow.value = 0f
+		_bufferedProgressFlow.value = 0f
+		_isCurrentSongFullyCachedFlow.value = false
 		_uiState.update {
 			it.copy(
 				queue = songs,
@@ -1787,6 +1873,14 @@ class MediaPlayer(
 					"(hadError=$hadError, songId=$songId)"
 			)
 			evictCurrentSongUrlCache(songId)
+			val lastError = player.playerError
+			if (lastError != null && (
+					lastError.errorCode == PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE ||
+						NavicDataSource.isPositionOutOfRangeError(lastError)
+					)
+			) {
+				evictCurrentSongStreamCache(songId)
+			}
 			player.prepare()
 		} else if (playbackState == Player.STATE_ENDED) {
 			val firstIndex = (if (state.isShuffled) state.shuffleOrder.firstOrNull() else 0)
@@ -1979,7 +2073,8 @@ class MediaPlayer(
 			pendingSeekHoldUntilMs = System.nanoTime() / 1_000_000L + 600L
 			it.seekTo(target)
 			_progressFlow.value = clamped
-			ensureProgressAndBufferLoop(immediate = false)
+			triggerPreloadForCurrentSong(forceRestart = true, anchorPositionMs = target)
+			ensureProgressAndBufferLoop(immediate = true)
 		}
 	}
 
