@@ -11,6 +11,8 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.extractor.metadata.icy.IcyHeaders
+import io.github.agonie0v0.melokeep.shared.MeloSettingsStore
+import org.koin.android.ext.koin.androidContext
 import org.koin.core.module.dsl.singleOf
 import org.koin.dsl.module
 import paige.navic.discord.CoverArtUploadManager
@@ -26,6 +28,8 @@ import paige.navic.domain.manager.runtime.PermissionManager
 import paige.navic.domain.manager.runtime.PreferenceManager
 import paige.navic.domain.manager.runtime.StorageManager
 import paige.navic.domain.manager.session.connectivity.ConnectivityManager
+import paige.navic.domain.manager.session.connectivity.LanRouteManager
+import paige.navic.domain.manager.session.connectivity.LanRouteManager.Companion.applyLanBypassProxy
 import paige.navic.domain.manager.session.connectivity.ReachabilityFlow
 import paige.navic.domain.manager.session.DownloadManager
 import paige.navic.domain.manager.session.LoginManager
@@ -41,7 +45,7 @@ import paige.navic.domain.sync.SyncCoordinator
 import paige.navic.playback.exoplayer.ExoStateHolder
 import paige.navic.playback.exoplayer.impl.cache.NavicDataSource.NavicDataSourceFactory
 import paige.navic.util.network.NavicDnsResolver
-import paige.navic.util.network.createOkHttpClient
+import paige.navic.util.network.buildOkHttpConfig
 import paige.navic.util.network.getProxyUrlOrNull
 
 val managerModule = module {
@@ -69,23 +73,45 @@ val managerModule = module {
 	singleOf(::SyncActionProcessor)
 	singleOf(::SyncCoordinator)
 	single(createdAtStart = true) {
+		LanRouteManager(
+			context = androidContext(),
+			meloSettingsStore = get(),
+			preferenceManager = get(),
+			connectivityManager = get(),
+			settings = get(),
+			sessionManagerProvider = { get() },
+		)
+	}
+	single(createdAtStart = true) {
 		SyncManager(get(), get(), get(), get(), get())
 	}
 	single<() -> DataSource.Factory> {
 		val preferenceManager: PreferenceManager = get()
 		val dnsResolver = get<NavicDnsResolver>()
 		val networkMonitor = get<PlaybackNetworkMonitor>()
+		val settingsStore: MeloSettingsStore = get()
+		val lanRouteProvider = { get<LanRouteManager>() }
 
 		@OptIn(UnstableApi::class)
 		val provider: () -> DataSource.Factory = {
 			// TODO: figure out why KtorDataSource causes #650
 			OkHttpDataSource.Factory(
-				createOkHttpClient(
-					proxyUrl = preferenceManager.proxyUrl.getProxyUrlOrNull(),
+				buildOkHttpConfig(
+					proxyUrl = null,
 					trustAllCerts = preferenceManager.dangerousSslNoopEnabled,
-					dnsResolver,
-					customHeaders = preferenceManager.customHeadersMap()
+					dnsResolver = dnsResolver,
+					customHeaders = preferenceManager.customHeadersMap(),
 				)
+					.applyLanBypassProxy(preferenceManager.proxyUrl.getProxyUrlOrNull())
+					.addInterceptor(
+						LanRouteManager.createMeloLanFailoverInterceptor(
+							activeLanUrlProvider = { lanRouteProvider().state.value.meloActiveLanUrl },
+							logicalBaseUrlProvider = { settingsStore.currentConfig().baseUrl },
+							onLanFailure = { lanRouteProvider().reportLanFailure(forMelo = true) },
+							skipHealthEndpoint = true,
+						)
+					)
+					.build()
 			).setDefaultRequestProperties(
 				mapOf(
 					IcyHeaders.REQUEST_HEADER_ENABLE_METADATA_NAME to
