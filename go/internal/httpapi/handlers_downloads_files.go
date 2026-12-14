@@ -602,7 +602,7 @@ func (s *Server) resolveLibraryTarget(ctx context.Context, rawPath string, audio
 }
 
 var (
-	inlineStreamMaxRangeBytes     int64         = 1 << 20 // 1 MiB per inline Range chunk
+	inlineStreamMaxRangeBytes     int64         = 4 << 20 // 4 MiB per inline Range chunk
 	inlineStreamWriteStallTimeout time.Duration = 10 * time.Second
 	attachmentWriteStallTimeout   time.Duration = 30 * time.Second
 )

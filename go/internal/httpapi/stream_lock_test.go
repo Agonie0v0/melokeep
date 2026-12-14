@@ -63,15 +63,18 @@ func makeCheckBytes(size int, salt byte) []byte {
 }
 
 func TestLocalAudioInlineRangeChunkCapAndHeaders(t *testing.T) {
+	if inlineStreamMaxRangeBytes != 4<<20 {
+		t.Fatalf("inlineStreamMaxRangeBytes = %d, want %d (4 MiB)", inlineStreamMaxRangeBytes, 4<<20)
+	}
 	srv, st, root := newTestServer(t, nil)
-	const totalSize = (2 << 20) + (512 << 10) // 2.5 MiB
+	const totalSize = (10 << 20) + (512 << 10) // 10.5 MiB
 	payload := makeCheckBytes(totalSize, 17)
 	assetID, _ := seedLocalStreamTestAsset(t, st, root, "open-lab/sample.flac", payload)
 
 	audioPath := "/api/files/audio?path=" + url.QueryEscape("asset:"+assetID)
 	contentPath := "/api/files/content?path=" + url.QueryEscape("asset:"+assetID)
 
-	// 1. Open-ended Range "bytes=0-" -> capped to 1 MiB chunk (206), request Header unmodified.
+	// 1. Open-ended Range "bytes=0-" -> capped to 4 MiB chunk (206), request Header unmodified.
 	reqOpen := httptest.NewRequest(http.MethodGet, audioPath, nil)
 	reqOpen.Header.Set("Range", "bytes=0-")
 	recOpen := httptest.NewRecorder()
@@ -102,7 +105,7 @@ func TestLocalAudioInlineRangeChunkCapAndHeaders(t *testing.T) {
 		t.Fatalf("open range body mismatch: len=%d", recOpen.Body.Len())
 	}
 
-	// 2. Oversized closed Range "bytes=0-<size-1>" -> also capped to 1 MiB chunk.
+	// 2. Oversized closed Range "bytes=0-<size-1>" -> also capped to 4 MiB chunk.
 	reqClosed := httptest.NewRequest(http.MethodGet, audioPath, nil)
 	reqClosed.Header.Set("Range", fmt.Sprintf("bytes=0-%d", totalSize-1))
 	recClosed := httptest.NewRecorder()
@@ -114,8 +117,22 @@ func TestLocalAudioInlineRangeChunkCapAndHeaders(t *testing.T) {
 		t.Fatalf("oversized closed range body mismatch")
 	}
 
-	// 3. Tail open-ended Range "bytes=2097152-" -> exact remaining 512 KiB up to size-1.
-	const tailStart = 2 << 20 // 2097152
+	// 2b. Mid-stream open-ended Range "bytes=4194304-" -> capped to second 4 MiB chunk.
+	const midStart = 4 << 20 // 4194304
+	reqMid := httptest.NewRequest(http.MethodGet, audioPath, nil)
+	reqMid.Header.Set("Range", fmt.Sprintf("bytes=%d-", midStart))
+	recMid := httptest.NewRecorder()
+	srv.ServeHTTP(recMid, reqMid)
+	wantMidCR := fmt.Sprintf("bytes %d-%d/%d", midStart, midStart+inlineStreamMaxRangeBytes-1, totalSize)
+	if recMid.Code != http.StatusPartialContent || recMid.Header().Get("Content-Range") != wantMidCR {
+		t.Fatalf("mid range unexpected: code=%d cr=%q want=%q", recMid.Code, recMid.Header().Get("Content-Range"), wantMidCR)
+	}
+	if recMid.Body.Len() != int(inlineStreamMaxRangeBytes) || !bytes.Equal(recMid.Body.Bytes(), payload[midStart:midStart+inlineStreamMaxRangeBytes]) {
+		t.Fatalf("mid range body mismatch: len=%d", recMid.Body.Len())
+	}
+
+	// 3. Tail open-ended Range "bytes=8388608-" -> exact remaining 2.5 MiB up to size-1.
+	const tailStart = 8 << 20 // 8388608
 	reqTail := httptest.NewRequest(http.MethodGet, audioPath, nil)
 	reqTail.Header.Set("Range", fmt.Sprintf("bytes=%d-", tailStart))
 	recTail := httptest.NewRecorder()
@@ -146,13 +163,15 @@ func TestLocalAudioInlineRangeChunkCapAndHeaders(t *testing.T) {
 		t.Fatalf("suffix range unexpected: code=%d len=%d cr=%q", recSuffix.Code, recSuffix.Body.Len(), recSuffix.Header().Get("Content-Range"))
 	}
 
-	// 6. Out-of-bounds Range "bytes=99999999-" -> 416.
-	reqOOS := httptest.NewRequest(http.MethodGet, audioPath, nil)
-	reqOOS.Header.Set("Range", "bytes=99999999-")
-	recOOS := httptest.NewRecorder()
-	srv.ServeHTTP(recOOS, reqOOS)
-	if recOOS.Code != http.StatusRequestedRangeNotSatisfiable {
-		t.Fatalf("out-of-bounds range status = %d, want 416", recOOS.Code)
+	// 6. Out-of-bounds Range "bytes=99999999-" and "bytes=<totalSize>-" -> 416.
+	for _, oosRange := range []string{"bytes=99999999-", fmt.Sprintf("bytes=%d-", totalSize)} {
+		reqOOS := httptest.NewRequest(http.MethodGet, audioPath, nil)
+		reqOOS.Header.Set("Range", oosRange)
+		recOOS := httptest.NewRecorder()
+		srv.ServeHTTP(recOOS, reqOOS)
+		if recOOS.Code != http.StatusRequestedRangeNotSatisfiable {
+			t.Fatalf("out-of-bounds range %q status = %d, want 416", oosRange, recOOS.Code)
+		}
 	}
 
 	// 7. No Range -> 200 OK full payload.
@@ -163,7 +182,7 @@ func TestLocalAudioInlineRangeChunkCapAndHeaders(t *testing.T) {
 		t.Fatalf("full GET unexpected: code=%d len=%d", recFull.Code, recFull.Body.Len())
 	}
 
-	// 8. Attachment endpoint /api/files/content with Range: bytes=0- -> NOT capped, full 2.5 MiB.
+	// 8. Attachment endpoint /api/files/content with Range: bytes=0- -> NOT capped, full 10.5 MiB.
 	reqAttach := httptest.NewRequest(http.MethodGet, contentPath, nil)
 	reqAttach.Header.Set("Range", "bytes=0-")
 	recAttach := httptest.NewRecorder()
@@ -187,8 +206,9 @@ func TestLocalAudioPlaybackThenImmediateWriteLockSucceeds(t *testing.T) {
 	srv, st, root := newTestServer(t, nil)
 	locks := srv.deps.Files.Locks()
 
+	const oldSize = 6 << 20
 	oldUnit := []byte("OPENLAB-OLD-FRAME-")
-	oldPayload := bytes.Repeat(oldUnit, (3<<20)/len(oldUnit)+1)[:3<<20]
+	oldPayload := bytes.Repeat(oldUnit, oldSize/len(oldUnit)+1)[:oldSize]
 	assetID, absPath := seedLocalStreamTestAsset(t, st, root, "open-lab/morning-breeze.flac", oldPayload)
 
 	ts := httptest.NewServer(srv)
@@ -369,8 +389,8 @@ func TestServeLocalPathStalledClientReleasesReadLock(t *testing.T) {
 }
 
 func TestCapInlineRangeHeader(t *testing.T) {
-	const total = 3 << 20
-	const chunk = 1 << 20
+	const total int64 = 10 << 20
+	chunk := inlineStreamMaxRangeBytes
 	cases := []struct {
 		name      string
 		raw       string
@@ -391,6 +411,8 @@ func TestCapInlineRangeHeader(t *testing.T) {
 		{name: "exact chunk size untouched", raw: fmt.Sprintf("bytes=0-%d", chunk-1), totalSize: total, maxChunk: chunk},
 		{name: "one byte over chunk capped", raw: fmt.Sprintf("bytes=0-%d", chunk), totalSize: total, maxChunk: chunk, want: fmt.Sprintf("bytes=0-%d", chunk-1), wantOK: true},
 		{name: "case insensitive open", raw: "BYTES=1024-", totalSize: total, maxChunk: chunk, want: fmt.Sprintf("bytes=1024-%d", 1024+chunk-1), wantOK: true},
+		{name: "mid-stream open capped", raw: fmt.Sprintf("bytes=%d-", chunk), totalSize: total, maxChunk: chunk, want: fmt.Sprintf("bytes=%d-%d", chunk, 2*chunk-1), wantOK: true},
+		{name: "tail within chunk untouched", raw: fmt.Sprintf("bytes=%d-", 8<<20), totalSize: total, maxChunk: chunk},
 		{name: "clamped end still capped", raw: fmt.Sprintf("bytes=0-%d", total*2), totalSize: total, maxChunk: chunk, want: fmt.Sprintf("bytes=0-%d", chunk-1), wantOK: true},
 	}
 	for _, tc := range cases {
