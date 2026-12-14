@@ -3,6 +3,7 @@ import ComposeApp
 
 struct ComposeView: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> UIViewController {
+        LanNetworkMonitor.shared.start()
         let vc = MainViewControllerKt.MainViewController()
         PipLyricsManager.shared.attach(to: vc)
         return vc

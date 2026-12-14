@@ -1080,8 +1080,16 @@ fun IosLibraryRoute(
 			},
 			onEditServer = { srv -> editingServer = srv },
 			onRemoveServer = { subsonicManager.removeServer(it) },
-			onTestAndSave = { name, url, user, pass, editId ->
-				subsonicManager.testAndSaveServer(name, url, user, pass, editId)
+			onTestAndSave = { name, url, user, pass, editId, lanUrl, autoSwitchLan ->
+				subsonicManager.testAndSaveServer(
+					name = name,
+					url = url,
+					username = user,
+					password = pass,
+					editingServerId = editId,
+					lanUrl = lanUrl,
+					autoSwitchLan = autoSwitchLan,
+				)
 			},
 			onDismiss = {
 				editingServer = null

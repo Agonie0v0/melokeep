@@ -212,6 +212,7 @@ fun MeloKeepIosApp(
 	apiClient: MeloKeepApiClient,
 	dailyRecommendController: MeloDailyRecommendController? = null,
 	progressController: MeloPlaybackProgressController? = null,
+	lanRouteManager: IosLanRouteManager? = null,
 ) {
 	val scope = rememberCoroutineScope()
 	val localLibraryController = remember(apiClient, scope) {
@@ -487,6 +488,7 @@ fun MeloKeepIosApp(
 												currentTab = IosRootTab.STUDIO
 											},
 											progressController = activeProgressController,
+											lanRouteManager = lanRouteManager,
 										)
 									}
 								}

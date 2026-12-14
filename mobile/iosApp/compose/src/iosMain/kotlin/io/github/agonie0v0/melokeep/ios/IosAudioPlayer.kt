@@ -56,6 +56,8 @@ import platform.AVFoundation.AVPlayerActionAtItemEndNone
 import platform.AVFoundation.AVPlayerItem
 import platform.AVFoundation.AVPlayerItemAccessLogEvent
 import platform.AVFoundation.AVPlayerItemDidPlayToEndTimeNotification
+import platform.AVFoundation.AVPlayerItemFailedToPlayToEndTimeNotification
+import platform.AVFoundation.AVPlayerItemStatusFailed
 import platform.AVFoundation.AVPlayerTimeControlStatusPlaying
 import platform.AVFoundation.AVPlayerTimeControlStatusWaitingToPlayAtSpecifiedRate
 import platform.AVFoundation.AVQueuePlayer
@@ -213,6 +215,7 @@ class IosAudioPlayer(
 	private val settings: Settings,
 	private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
 	private val progressController: MeloPlaybackProgressController? = null,
+	private val lanRouteManager: IosLanRouteManager? = null,
 ) {
 	private data class IosTrackProgressDescriptor(
 		val itemId: String,
@@ -313,6 +316,8 @@ class IosAudioPlayer(
 	private var activePlayerItem: AVPlayerItem? = null
 	private var activePlayerItemGen: Long = -1L
 	private var isCurrentItemLocalFile: Boolean = false
+	private var activeItemUsedLan: Boolean = false
+	private var lanFallbackRetriedTrackId: String? = null
 	private var appliedPreloadItem: AVPlayerItem? = null
 	private var lastAppliedPreloadDurationSec: Double = -1.0
 	private var lastAppliedDurationHintSec: Double = 0.0
@@ -448,6 +453,17 @@ class IosAudioPlayer(
 		}
 
 		notificationObservers += center.addObserverForName(
+			name = AVPlayerItemFailedToPlayToEndTimeNotification,
+			`object` = null,
+			queue = NSOperationQueue.mainQueue,
+		) { note ->
+			val failedItem = note?.`object` as? AVPlayerItem ?: return@addObserverForName
+			if (failedItem === queuePlayer.currentItem) {
+				maybeFallbackFromLanOnMain(failedItem)
+			}
+		}
+
+		notificationObservers += center.addObserverForName(
 			name = UIApplicationDidEnterBackgroundNotification,
 			`object` = null,
 			queue = NSOperationQueue.mainQueue,
@@ -557,6 +573,11 @@ class IosAudioPlayer(
 				networkBytesPerSec = 0L
 				isLocalCached = true
 			} else {
+				if (currentItem.status == AVPlayerItemStatusFailed &&
+					maybeFallbackFromLanOnMain(currentItem)
+				) {
+					return@addPeriodicTimeObserverForInterval
+				}
 				isLocalCached = false
 				bufferedMs = computeBufferedMsOnMain(
 					item = currentItem,
@@ -1484,8 +1505,12 @@ class IosAudioPlayer(
 	private fun loadAndPlayTrackAt(
 		index: Int,
 		initialPositionMs: Long? = null,
+		isLanFallbackRetry: Boolean = false,
 	) {
 		val track = _state.value.queue.getOrNull(index) ?: return
+		if (!isLanFallbackRetry) {
+			lanFallbackRetriedTrackId = null
+		}
 		loadJob?.cancel()
 		lyricsJob?.cancel()
 		progressLookupJob?.cancel()
@@ -1617,10 +1642,18 @@ class IosAudioPlayer(
 					}
 					configureAudioSessionOnMain()
 					val isLocalFile = nsUrl.isFileURL()
+					val resolvedUrlStr = nsUrl.absoluteString.orEmpty()
+					val usedLan = !isLocalFile && (
+						lanRouteManager?.isUrlMatchingActiveLan(
+							url = resolvedUrlStr,
+							forMelo = track.sourceType == IosTrackSource.MELOKEEP,
+						) == true
+					)
 					val item = AVPlayerItem(uRL = nsUrl)
 					activePlayerItem = item
 					activePlayerItemGen = trackProgressGen
 					isCurrentItemLocalFile = isLocalFile
+					activeItemUsedLan = usedLan
 					appliedPreloadItem = null
 					lastAppliedPreloadDurationSec = -1.0
 					lastAppliedDurationHintSec = 0.0
@@ -1677,6 +1710,31 @@ class IosAudioPlayer(
 				}
 			}
 		}
+	}
+
+	private fun maybeFallbackFromLanOnMain(failedItem: AVPlayerItem): Boolean {
+		if (!activeItemUsedLan || failedItem !== activePlayerItem) {
+			return false
+		}
+		val currentState = _state.value
+		val track = currentState.currentTrack ?: return false
+		val idx = currentState.currentIndex
+		if (idx !in currentState.queue.indices) {
+			return false
+		}
+		if (lanFallbackRetriedTrackId == track.id) {
+			return false
+		}
+		lanFallbackRetriedTrackId = track.id
+		activeItemUsedLan = false
+		lanRouteManager?.reportLanFailure(forMelo = track.sourceType == IosTrackSource.MELOKEEP)
+		val resumePosMs = _progressFlow.value.positionMs.takeIf { it > 1_000L }
+		loadAndPlayTrackAt(
+			index = idx,
+			initialPositionMs = resumePosMs,
+			isLanFallbackRetry = true,
+		)
+		return true
 	}
 
 	private suspend fun resolvePlayableNsUrl(track: IosTrackItem): NSURL? {

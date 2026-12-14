@@ -11,6 +11,7 @@
 		AA0000060000000000000002 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000050000000000000003 /* ContentView.swift */; };
 		AA0000060000000000000003 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = AA0000050000000000000005 /* Assets.xcassets */; };
 		AA0000060000000000000004 /* PipLyricsManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000050000000000000006 /* PipLyricsManager.swift */; };
+		AA0000060000000000000005 /* LanNetworkMonitor.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000050000000000000007 /* LanNetworkMonitor.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -20,6 +21,7 @@
 		AA0000050000000000000004 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		AA0000050000000000000005 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		AA0000050000000000000006 /* PipLyricsManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PipLyricsManager.swift; sourceTree = "<group>"; };
+		AA0000050000000000000007 /* LanNetworkMonitor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LanNetworkMonitor.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -47,6 +49,7 @@
 				AA0000050000000000000002 /* iOSApp.swift */,
 				AA0000050000000000000003 /* ContentView.swift */,
 				AA0000050000000000000006 /* PipLyricsManager.swift */,
+				AA0000050000000000000007 /* LanNetworkMonitor.swift */,
 				AA0000050000000000000005 /* Assets.xcassets */,
 				AA0000050000000000000004 /* Info.plist */,
 			);
@@ -134,6 +137,7 @@
 				AA0000060000000000000001 /* iOSApp.swift in Sources */,
 				AA0000060000000000000002 /* ContentView.swift in Sources */,
 				AA0000060000000000000004 /* PipLyricsManager.swift in Sources */,
+				AA0000060000000000000005 /* LanNetworkMonitor.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -246,6 +250,8 @@
 					"-framework",
 					CFNetwork,
 					"-framework",
+					Network,
+					"-framework",
 					Photos,
 					"-framework",
 					Foundation,
@@ -331,6 +337,8 @@
 					SystemConfiguration,
 					"-framework",
 					CFNetwork,
+					"-framework",
+					Network,
 					"-framework",
 					Photos,
 					"-framework",
