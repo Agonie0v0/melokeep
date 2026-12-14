@@ -6652,6 +6652,447 @@ class MeloKeepSharedTest {
 		controllerScope.cancel()
 		client.close()
 	}
+
+	@Test
+	fun lanConfigPersistsMigratesPreservesAcrossTokenAndProfileUpdates() = runTest {
+		val jsonHeaders = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+
+		// 1. Default values & legacy JSON backward compatibility
+		val defaultCfg = MeloServerConfig()
+		assertEquals("", defaultCfg.lanBaseUrl)
+		assertTrue(defaultCfg.autoSwitchLan)
+
+		val legacyProfileJson = """[{"id":"legacy","config":{"base_url":"https://legacy.example.com","username":"u","enabled":true,"auth_enabled":true,"display_name":"旧版"}}]"""
+		val legacySettings = InMemorySettings()
+		legacySettings.putString(MeloSettingsStore.KEY_SERVER_PROFILES, legacyProfileJson)
+		val legacyStore = MeloSettingsStore(legacySettings, InMemoryMeloSecretStorage())
+		assertEquals("https://legacy.example.com", legacyStore.currentConfig().baseUrl)
+		assertEquals("", legacyStore.currentConfig().lanBaseUrl)
+		assertTrue(legacyStore.currentConfig().autoSwitchLan)
+
+		// 1b. Legacy flat-metadata migration preserves lanBaseUrl & autoSwitchLan
+		val flatSettings = InMemorySettings()
+		flatSettings.putString("melokeep.base_url", "https://flat.example.com")
+		flatSettings.putString("melokeep.lan_base_url", "192.168.2.10:8765/")
+		flatSettings.putBoolean("melokeep.auto_switch_lan", false)
+		flatSettings.putBoolean("melokeep.enabled", true)
+		val flatMigratedStore = MeloSettingsStore(flatSettings, InMemoryMeloSecretStorage())
+		assertEquals("https://flat.example.com", flatMigratedStore.currentConfig().baseUrl)
+		assertEquals("http://192.168.2.10:8765", flatMigratedStore.currentConfig().lanBaseUrl)
+		assertFalse(flatMigratedStore.currentConfig().autoSwitchLan)
+
+		// 2. saveSession normalizes lanBaseUrl, persists across reload, updateMediaToken, and clearSession(keepServerUrl=true)
+		val backing = InMemorySettings()
+		val secrets = InMemoryMeloSecretStorage()
+		val store = MeloSettingsStore(backing, secrets)
+		store.saveSession(
+			baseUrl = "https://melo.example.com/melokeep/",
+			username = "alice",
+			bearerToken = "tok-primary",
+			tokenId = "tid-1",
+			mediaToken = "1800000000.mt-1",
+			mediaTokenExpiresAt = 1800000000L,
+			authEnabled = true,
+			displayName = "家用服务器",
+			profileId = "home",
+			lanBaseUrl = "192.168.31.50:8765/",
+			autoSwitchLan = false,
+		)
+		assertEquals("http://192.168.31.50:8765", store.currentConfig().lanBaseUrl)
+		assertFalse(store.currentConfig().autoSwitchLan)
+
+		val reloaded = MeloSettingsStore(backing, secrets)
+		assertEquals("https://melo.example.com/melokeep", reloaded.currentConfig().baseUrl)
+		assertEquals("http://192.168.31.50:8765", reloaded.currentConfig().lanBaseUrl)
+		assertFalse(reloaded.currentConfig().autoSwitchLan)
+
+		reloaded.updateMediaToken("1900000000.mt-2", 1900000000L)
+		assertEquals("http://192.168.31.50:8765", reloaded.currentConfig().lanBaseUrl)
+		assertFalse(reloaded.currentConfig().autoSwitchLan)
+
+		// 3. updateLanConfig updates active profile without clearing tokens
+		val updatedLan = reloaded.updateLanConfig("  10.0.0.12:8765/api/health  ", autoSwitchLan = true)
+		assertEquals("http://10.0.0.12:8765", updatedLan.lanBaseUrl)
+		assertTrue(updatedLan.autoSwitchLan)
+		assertEquals("tok-primary", updatedLan.bearerToken)
+		assertEquals("1900000000.mt-2", updatedLan.mediaToken)
+		assertTrue(updatedLan.enabled)
+
+		val reloadedAfterLan = MeloSettingsStore(backing, secrets)
+		assertEquals("http://10.0.0.12:8765", reloadedAfterLan.currentConfig().lanBaseUrl)
+		assertTrue(reloadedAfterLan.currentConfig().autoSwitchLan)
+		assertEquals("tok-primary", reloadedAfterLan.currentConfig().bearerToken)
+
+		// 4. saveSession edit preserves existing lanBaseUrl/autoSwitchLan when params are null; createNew uses defaults
+		reloadedAfterLan.updateLanConfig("10.0.0.12:8765", autoSwitchLan = false)
+		reloadedAfterLan.saveSession(
+			baseUrl = "https://melo.example.com/melokeep",
+			username = "alice",
+			bearerToken = "tok-primary-2",
+			tokenId = "tid-2",
+			mediaToken = "1950000000.mt-3",
+			mediaTokenExpiresAt = 1950000000L,
+			authEnabled = true,
+		)
+		assertEquals("http://10.0.0.12:8765", reloadedAfterLan.currentConfig().lanBaseUrl)
+		assertFalse(reloadedAfterLan.currentConfig().autoSwitchLan)
+
+		reloadedAfterLan.saveSession(
+			baseUrl = "https://studio.example.com",
+			username = "bob",
+			bearerToken = "tok-studio",
+			tokenId = "tid-s",
+			mediaToken = "",
+			mediaTokenExpiresAt = 0L,
+			authEnabled = true,
+			createNew = true,
+		)
+		assertEquals("", reloadedAfterLan.currentConfig().lanBaseUrl)
+		assertTrue(reloadedAfterLan.currentConfig().autoSwitchLan)
+		val studioProfileId = reloadedAfterLan.activeProfileId.value!!
+
+		// Editing non-active "home" profile with null lan params preserves "home"'s values (not active "studio"'s)
+		reloadedAfterLan.saveSession(
+			baseUrl = "https://melo.example.com/melokeep",
+			username = "alice",
+			bearerToken = "tok-primary-3",
+			tokenId = "tid-3",
+			mediaToken = "1960000000.mt-4",
+			mediaTokenExpiresAt = 1960000000L,
+			authEnabled = true,
+			profileId = "home",
+		)
+		assertEquals("http://10.0.0.12:8765", reloadedAfterLan.currentConfig().lanBaseUrl)
+		assertFalse(reloadedAfterLan.currentConfig().autoSwitchLan)
+
+		// Switching profiles restores each profile's LAN config
+		reloadedAfterLan.switchProfile(studioProfileId)
+		assertEquals("", reloadedAfterLan.currentConfig().lanBaseUrl)
+		assertTrue(reloadedAfterLan.currentConfig().autoSwitchLan)
+		reloadedAfterLan.switchProfile("home")
+		assertEquals("http://10.0.0.12:8765", reloadedAfterLan.currentConfig().lanBaseUrl)
+		assertFalse(reloadedAfterLan.currentConfig().autoSwitchLan)
+
+		// clearSession(keepServerUrl = true) preserves LAN config; blank updateLanConfig clears it; keepServerUrl = false resets it
+		reloadedAfterLan.clearSession(keepServerUrl = true)
+		assertEquals("https://melo.example.com/melokeep", reloadedAfterLan.currentConfig().baseUrl)
+		assertEquals("http://10.0.0.12:8765", reloadedAfterLan.currentConfig().lanBaseUrl)
+		assertFalse(reloadedAfterLan.currentConfig().autoSwitchLan)
+		assertEquals("", reloadedAfterLan.currentConfig().bearerToken)
+
+		reloadedAfterLan.updateLanConfig("   ", autoSwitchLan = false)
+		assertEquals("", reloadedAfterLan.currentConfig().lanBaseUrl)
+		assertFalse(reloadedAfterLan.currentConfig().autoSwitchLan)
+
+		reloadedAfterLan.clearSession(keepServerUrl = false)
+		assertEquals("", reloadedAfterLan.currentConfig().lanBaseUrl)
+		assertTrue(reloadedAfterLan.currentConfig().autoSwitchLan)
+
+		// 5. MeloSettingsController.updateLanConfig & testAndLogin forwarding
+		val engine = MockEngine { request ->
+			when (request.url.encodedPath) {
+				"/api/health" -> respond(
+					"""{"ok":true,"version":"1.2.6","sources":4}""",
+					HttpStatusCode.OK,
+					jsonHeaders,
+				)
+				"/api/auth/login" -> respond(
+					"""{"success":true,"auth_enabled":true,"token":"ctrl-tok","token_id":"tid-c","media_token":"mt-c","media_token_expires_at":1990000000}""",
+					HttpStatusCode.OK,
+					jsonHeaders,
+				)
+				"/api/config" -> respond("""{"sources":["AudiusMusicClient"],"available_sources":[]}""", HttpStatusCode.OK, jsonHeaders)
+				"/api/auth/devices" -> respond("""{"devices":[]}""", HttpStatusCode.OK, jsonHeaders)
+				else -> respond("{}", HttpStatusCode.NotFound, jsonHeaders)
+			}
+		}
+		val ctrlStore = MeloSettingsStore(InMemorySettings(), InMemoryMeloSecretStorage())
+		val client = MeloKeepApiClient(ctrlStore, engine)
+		val controllerScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+		val controller = MeloSettingsController(client, controllerScope)
+
+		controller.testAndLogin(
+			baseUrl = "https://melo.example.com",
+			username = "admin",
+			password = "secret",
+			displayName = "主服",
+			lanBaseUrl = "192.168.1.50:8765",
+			autoSwitchLan = false,
+		)
+		withContext(Dispatchers.Default) {
+			withTimeout(5_000L) {
+				controller.state.first { !it.testingConnection && it.serverConfig.bearerToken == "ctrl-tok" }
+			}
+		}
+		assertEquals("http://192.168.1.50:8765", controller.state.value.serverConfig.lanBaseUrl)
+		assertFalse(controller.state.value.serverConfig.autoSwitchLan)
+
+		controller.updateLanConfig("192.168.1.60:8765/", autoSwitchLan = true)
+		assertEquals("http://192.168.1.60:8765", controller.state.value.serverConfig.lanBaseUrl)
+		assertTrue(controller.state.value.serverConfig.autoSwitchLan)
+		assertEquals("ctrl-tok", controller.state.value.serverConfig.bearerToken)
+		assertNull(controller.state.value.errorMessage)
+		assertNotNull(controller.state.value.noticeMessage)
+
+		// Controller handles secret storage exception gracefully on updateLanConfig
+		val failingSecretStorage = object : MeloSecretStorage {
+			override fun getSecret(key: String): String? = null
+			override fun putSecret(key: String, value: String) {
+				throw IllegalStateException("Keystore locked")
+			}
+			override fun removeSecret(key: String) = Unit
+		}
+		val throwingStore = MeloSettingsStore(
+			InMemorySettings().apply {
+				putString("melokeep.base_url", "https://safe.example.com")
+				putBoolean("melokeep.enabled", true)
+				putString("melokeep.bearer_token", "safe-tok")
+			},
+			failingSecretStorage,
+		)
+		val errClient = MeloKeepApiClient(throwingStore, engine)
+		val errController = MeloSettingsController(errClient, controllerScope)
+		errController.updateLanConfig("192.168.1.77:8765", autoSwitchLan = true)
+		assertNotNull(errController.state.value.errorMessage)
+		assertEquals("", errController.state.value.serverConfig.lanBaseUrl)
+		errClient.close()
+
+		controllerScope.cancel()
+		client.close()
+	}
+
+	@Test
+	fun effectiveBaseUrlProviderRoutesApiMediaAndHealthWithoutBreakingLogicalIdentity() = runTest {
+		val jsonHeaders = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+		val store = MeloSettingsStore(InMemorySettings(), InMemoryMeloSecretStorage())
+		store.saveSession(
+			baseUrl = "https://nas.example.com/melokeep",
+			username = "alice",
+			bearerToken = "tok-1",
+			tokenId = "tid-1",
+			mediaToken = "1900000000.mt-1",
+			mediaTokenExpiresAt = 1900000000L,
+			authEnabled = true,
+			lanBaseUrl = "http://192.168.1.50:8765",
+			autoSwitchLan = true,
+		)
+
+		var activeRoute = ""
+		var nextVerifyAuthenticated = true
+		val verifyGate = MutableStateFlow<CompletableDeferred<Unit>?>(null)
+		val verifyGateReached = MutableStateFlow<CompletableDeferred<Unit>?>(null)
+		val requestedUrls = mutableListOf<String>()
+		val authHeaders = mutableListOf<Pair<String, String?>>()
+
+		val engine = MockEngine { request ->
+			val url = request.url.toString()
+			val host = request.url.host
+			val path = request.url.encodedPath
+			requestedUrls += url
+			authHeaders += url to request.headers[HttpHeaders.Authorization]
+			when {
+				path.endsWith("/api/health") -> respond(
+					"""{"ok":true,"version":"1.2.6","sources":3}""",
+					HttpStatusCode.OK,
+					jsonHeaders,
+				)
+				path.endsWith("/api/auth/status") -> {
+					val gate = verifyGate.value
+					if (gate != null) {
+						verifyGateReached.value?.complete(Unit)
+						gate.await()
+					}
+					respond(
+						"""{"required":true,"authenticated":$nextVerifyAuthenticated}""",
+						HttpStatusCode.OK,
+						jsonHeaders,
+					)
+				}
+				path.endsWith("/api/config") -> respond(
+					"""{"sources":["AudiusMusicClient"],"available_sources":[]}""",
+					HttpStatusCode.OK,
+					jsonHeaders,
+				)
+				path.endsWith("/api/auth/media-token") -> respond(
+					"""{"media_token":"1950000000.mt-refreshed","expires_at":1950000000}""",
+					HttpStatusCode.OK,
+					jsonHeaders,
+				)
+				path.endsWith("/api/search/jobs") && request.method == HttpMethod.Post -> respond(
+					"""{"id":"job-lan-1"}""",
+					HttpStatusCode.OK,
+					jsonHeaders,
+				)
+				path.endsWith("/api/search/jobs/job-lan-1/events") -> respond(
+					content = "event: done\ndata: {\"cancelled\":false}\n\n",
+					status = HttpStatusCode.OK,
+					headers = headersOf(HttpHeaders.ContentType, ContentType.Text.EventStream.toString()),
+				)
+				path.endsWith("/api/search/jobs/job-lan-1") && request.method == HttpMethod.Delete -> respond(
+					"""{"cancelled":true}""",
+					HttpStatusCode.OK,
+					jsonHeaders,
+				)
+				path.endsWith("/api/recommendations/daily/jobs/daily-lan-1") && request.method == HttpMethod.Delete -> respond(
+					"""{"cancelled":true}""",
+					HttpStatusCode.OK,
+					jsonHeaders,
+				)
+				path.endsWith("/api/auth/logout") -> respond(
+					"""{"ok":true}""",
+					HttpStatusCode.OK,
+					jsonHeaders,
+				)
+				host == "other.example.com" -> respond(
+					"""{"ok":true,"version":"1.0.0","sources":1}""",
+					HttpStatusCode.OK,
+					jsonHeaders,
+				)
+				else -> respond("{}", HttpStatusCode.NotFound, jsonHeaders)
+			}
+		}
+
+		val client = MeloKeepApiClient(
+			settingsStore = store,
+			httpClientEngine = engine,
+			nowEpochSeconds = { 1800000000L },
+			effectiveBaseUrlProvider = { activeRoute },
+		)
+
+		// 1. Blank provider falls back to primary baseUrl
+		assertEquals("https://nas.example.com/melokeep", client.currentEffectiveBaseUrl())
+		assertEquals(
+			"https://nas.example.com/melokeep/api/stream/trk-1?media_token=1900000000.mt-1",
+			client.resolveMediaUrl("/api/stream/trk-1"),
+		)
+
+		// 2. Switching provider dynamically routes API & media URLs without modifying stored baseUrl
+		activeRoute = "192.168.1.50:8765/"
+		assertEquals("http://192.168.1.50:8765", client.currentEffectiveBaseUrl())
+		assertEquals("https://nas.example.com/melokeep", store.currentConfig().baseUrl)
+
+		assertEquals(
+			"http://192.168.1.50:8765/api/stream/trk-1?media_token=1900000000.mt-1",
+			client.resolveMediaUrl("/api/stream/trk-1"),
+		)
+		// Absolute URL using primary baseUrl+subpath also rewrites cleanly to effective LAN route
+		assertEquals(
+			"http://192.168.1.50:8765/api/files/cover?path=a&media_token=1900000000.mt-1",
+			client.resolveMediaUrl("https://nas.example.com/melokeep/api/files/cover?path=a"),
+		)
+		// Third-party URLs stay untouched
+		assertEquals(
+			"https://cdn.example.org/cover.jpg",
+			client.resolveMediaUrl("https://cdn.example.org/cover.jpg"),
+		)
+		// Sanitize strips both LAN and primary URLs back to relative paths
+		assertEquals(
+			"/api/files/cover?path=a",
+			client.sanitizeMediaUrlForStorage("http://192.168.1.50:8765/api/files/cover?path=a&media_token=tok"),
+		)
+		assertEquals(
+			"/api/files/cover?path=a",
+			client.sanitizeMediaUrlForStorage("https://nas.example.com/melokeep/api/files/cover?path=a&media_token=tok"),
+		)
+
+		// API calls route via currentEffectiveBaseUrl()
+		requestedUrls.clear()
+		client.getConfig()
+		client.searchStream("test", sources = listOf("AudiusMusicClient")).toList()
+		client.cancelDailyRecommendationJob("daily-lan-1")
+		client.probeServer()
+		client.refreshMediaTokenIfNeeded(force = true)
+		assertTrue(
+			requestedUrls.all { it.startsWith("http://192.168.1.50:8765/api/") },
+			"Expected all active server requests to route via LAN, got: $requestedUrls",
+		)
+		assertTrue(requestedUrls.any { it == "http://192.168.1.50:8765/api/search/jobs/job-lan-1" })
+		assertTrue(requestedUrls.any { it == "http://192.168.1.50:8765/api/recommendations/daily/jobs/daily-lan-1" })
+		assertTrue(requestedUrls.any { it == "http://192.168.1.50:8765/api/auth/media-token" })
+
+		// Explicit baseUrl override in probeServer still targets explicit host without leaking bearer token
+		requestedUrls.clear()
+		authHeaders.clear()
+		val otherProbe = client.probeServer("https://other.example.com")
+		assertEquals("https://other.example.com", otherProbe.resolvedBaseUrl)
+		assertEquals(listOf<Pair<String, String?>>("https://other.example.com/api/health" to null), authHeaders)
+
+		// 3. Health origin matching handles primary+subpath, effectiveBaseUrl, and lanBaseUrl origins
+		// Reset to CHECKING via verifyConnection with failing status or direct sync
+		client.syncConnectionHealthForConfigChange()
+		assertEquals(MeloConnectionHealth.CHECKING, client.connectionHealth.value)
+
+		// /api/health on LAN origin must NOT mark CONNECTED
+		client.recordResponseHealth("http://192.168.1.50:8765/api/health", 200)
+		assertEquals(MeloConnectionHealth.CHECKING, client.connectionHealth.value)
+
+		// 200 API response on LAN origin marks CONNECTED
+		client.recordResponseHealth("http://192.168.1.50:8765/api/config", 200)
+		assertEquals(MeloConnectionHealth.CONNECTED, client.connectionHealth.value)
+
+		// 401 on LAN origin marks AUTH_EXPIRED
+		client.recordResponseHealth("http://192.168.1.50:8765/api/favorites/trk-1", 401)
+		assertEquals(MeloConnectionHealth.AUTH_EXPIRED, client.connectionHealth.value)
+
+		// 200 on primary origin+subpath marks CONNECTED
+		client.recordResponseHealth("https://nas.example.com/melokeep/api/config", 200)
+		assertEquals(MeloConnectionHealth.CONNECTED, client.connectionHealth.value)
+
+		// Wrong subpath on primary origin or unrelated host must be ignored
+		client.recordResponseHealth("https://nas.example.com/otherapp/api/config", 401)
+		assertEquals(MeloConnectionHealth.CONNECTED, client.connectionHealth.value)
+		client.recordResponseHealth("https://unrelated.example.com/api/config", 401)
+		assertEquals(MeloConnectionHealth.CONNECTED, client.connectionHealth.value)
+
+		// Even after effective route switches back to primary, in-flight responses from cfg.lanBaseUrl still match
+		activeRoute = ""
+		assertEquals("https://nas.example.com/melokeep", client.currentEffectiveBaseUrl())
+		assertEquals(
+			"https://nas.example.com/melokeep/api/stream/trk-1?media_token=1950000000.mt-refreshed",
+			client.resolveMediaUrl("http://192.168.1.50:8765/api/stream/trk-1"),
+		)
+		client.recordResponseHealth("http://192.168.1.50:8765/api/config", 401)
+		assertEquals(MeloConnectionHealth.AUTH_EXPIRED, client.connectionHealth.value)
+
+		// 4. verifyConnection routes through effective route while keeping logical target tied to cfg.baseUrl
+		activeRoute = "http://192.168.1.50:8765"
+		nextVerifyAuthenticated = true
+		requestedUrls.clear()
+		assertEquals(MeloConnectionHealth.CONNECTED, client.verifyConnection())
+		assertEquals(listOf("http://192.168.1.50:8765/api/auth/status"), requestedUrls)
+
+		// Switching effective route mid-flight while cfg.baseUrl stays identical preserves logical target identity
+		client.syncConnectionHealthForConfigChange()
+		assertEquals(MeloConnectionHealth.CHECKING, client.connectionHealth.value)
+		val midFlightGate = CompletableDeferred<Unit>()
+		val midFlightReached = CompletableDeferred<Unit>()
+		verifyGate.value = midFlightGate
+		verifyGateReached.value = midFlightReached
+		nextVerifyAuthenticated = true
+		val verifyJob = backgroundScope.launch { client.verifyConnection() }
+		withContext(Dispatchers.Default) {
+			withTimeout(5_000L) {
+				midFlightReached.await()
+			}
+		}
+		activeRoute = "" // route changed mid-flight, but logical baseUrl & profileId unchanged
+		midFlightGate.complete(Unit)
+		verifyJob.join()
+		verifyGate.value = null
+		verifyGateReached.value = null
+		assertEquals(MeloConnectionHealth.CONNECTED, client.connectionHealth.value)
+		activeRoute = "http://192.168.1.50:8765"
+
+		// logout routes through effectiveBaseUrl while preserving lanBaseUrl
+		requestedUrls.clear()
+		client.logout()
+		assertEquals(listOf("http://192.168.1.50:8765/api/auth/logout"), requestedUrls)
+		assertEquals("https://nas.example.com/melokeep", store.currentConfig().baseUrl)
+		assertEquals("http://192.168.1.50:8765", store.currentConfig().lanBaseUrl)
+		assertEquals(MeloConnectionHealth.UNCONFIGURED, client.connectionHealth.value)
+
+		client.close()
+	}
 }
 
 class MeloSourceLabelRegistryTest {
