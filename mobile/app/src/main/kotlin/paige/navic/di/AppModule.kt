@@ -12,10 +12,12 @@ import org.koin.core.module.dsl.singleOf
 import org.koin.core.qualifier.named
 import org.koin.dsl.module
 import paige.navic.domain.manager.runtime.PreferenceManager
+import paige.navic.domain.manager.session.connectivity.LanRouteManager
+import paige.navic.domain.manager.session.connectivity.LanRouteManager.Companion.applyLanBypassProxy
 import paige.navic.ui.navigation.PersistentViewModelStoreOwner
 import paige.navic.util.CredentialEncryptorMeloSecretStorage
 import paige.navic.util.network.buildKtorEngine
-import paige.navic.util.network.createOkHttpClient
+import paige.navic.util.network.buildOkHttpConfig
 import paige.navic.util.network.getProxyUrlOrNull
 
 import io.github.agonie0v0.melokeep.shared.MeloAiController
@@ -35,12 +37,14 @@ val appModule = module {
 	single { MeloSettingsStore(get(), get()) }
 	single {
 		val preferenceManager: PreferenceManager = get()
+		val settingsStore: MeloSettingsStore = get()
 		MeloKeepApiClient(
-			settingsStore = get(),
+			settingsStore = settingsStore,
+			effectiveBaseUrlProvider = { get<LanRouteManager>().effectiveMeloBaseUrl() },
 			httpClientEngineFactory = {
 				buildKtorEngine(
-					createOkHttpClient(
-						proxyUrl = preferenceManager.proxyUrl.getProxyUrlOrNull(),
+					buildOkHttpConfig(
+						proxyUrl = null,
 						trustAllCerts = preferenceManager.dangerousSslNoopEnabled,
 						dnsResolver = null,
 						customHeaders = preferenceManager.customHeadersMap(),
@@ -49,6 +53,16 @@ val appModule = module {
 						followRedirects = false,
 						followSslRedirects = false,
 					)
+						.applyLanBypassProxy(preferenceManager.proxyUrl.getProxyUrlOrNull())
+						.addInterceptor(
+							LanRouteManager.createMeloLanFailoverInterceptor(
+								activeLanUrlProvider = { get<LanRouteManager>().state.value.meloActiveLanUrl },
+								logicalBaseUrlProvider = { settingsStore.currentConfig().baseUrl },
+								onLanFailure = { get<LanRouteManager>().reportLanFailure(forMelo = true) },
+								skipHealthEndpoint = true,
+							)
+						)
+						.build()
 				)
 			}
 		)

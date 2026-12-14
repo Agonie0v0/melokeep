@@ -73,6 +73,7 @@ import org.koin.compose.koinInject
 import paige.navic.di.LocalNavStack
 import paige.navic.di.LocalSizeClass
 import paige.navic.di.LocalSnackBarState
+import paige.navic.domain.manager.session.connectivity.LanRouteManager
 import paige.navic.ui.icons.Icons
 import paige.navic.ui.icons.outlined.ChevronForward
 import paige.navic.ui.icons.outlined.Close
@@ -90,6 +91,7 @@ import paige.navic.ui.theme.warning
 @Composable
 fun MeloSettingsScreen() {
 	val controller = koinInject<MeloSettingsController>()
+	val lanRouteManager = koinInject<LanRouteManager>()
 	val sizeClass = LocalSizeClass.current
 	val hideBack = sizeClass.widthSizeClass >= WindowWidthSizeClass.Medium
 	val backStack = LocalNavStack.current
@@ -146,7 +148,10 @@ fun MeloSettingsScreen() {
 				trailing = {
 					if (serverConfig.isAuthenticated) {
 						IconButton(
-							onClick = controller::loadConfig,
+							onClick = {
+								controller.loadConfig()
+								lanRouteManager.refreshNow()
+							},
 							enabled = !state.loadingConfig
 						) {
 							if (state.loadingConfig) {
@@ -584,7 +589,9 @@ fun MeloSettingsScreen() {
 							modifier = Modifier
 								.fillMaxWidth()
 								.clickable {
-									val rawUrl = serverConfig.baseUrl.ifBlank { formState.baseUrlInput }
+									val rawUrl = lanRouteManager.effectiveMeloBaseUrl()
+										.ifBlank { serverConfig.baseUrl }
+										.ifBlank { formState.baseUrlInput }
 									val targetUrl = MeloSettingsStore.normalizeBaseUrl(rawUrl)
 									if (targetUrl.isEmpty()) {
 										scope.launch {
