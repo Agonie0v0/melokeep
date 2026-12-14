@@ -34,6 +34,10 @@ class MeloSettingsStore(
 		val authEnabled: Boolean = false,
 		@SerialName("display_name")
 		val displayName: String = "",
+		@SerialName("lan_base_url")
+		val lanBaseUrl: String = "",
+		@SerialName("auto_switch_lan")
+		val autoSwitchLan: Boolean = true,
 	)
 
 	@Serializable
@@ -135,6 +139,13 @@ class MeloSettingsStore(
 		it.copy(displayName = name.trim())
 	}
 
+	fun updateLanConfig(lanBaseUrl: String, autoSwitchLan: Boolean): MeloServerConfig = updateConfig {
+		it.copy(
+			lanBaseUrl = normalizeBaseUrl(lanBaseUrl),
+			autoSwitchLan = autoSwitchLan,
+		)
+	}
+
 	fun saveSession(
 		baseUrl: String,
 		username: String,
@@ -147,15 +158,33 @@ class MeloSettingsStore(
 		displayName: String? = null,
 		profileId: String? = null,
 		createNew: Boolean = false,
+		lanBaseUrl: String? = null,
+		autoSwitchLan: Boolean? = null,
 	): MeloServerConfig {
 		val cleanProfileId = profileId?.trim()?.takeIf { it.isNotEmpty() }
 		val currentProfiles = _profiles.value
 		val activeId = _activeProfileId.value
+		val normalizedInputBaseUrl = normalizeBaseUrl(baseUrl)
+		val existingTargetForEdit: MeloServerConfig? = when {
+			createNew -> null
+			cleanProfileId != null -> currentProfiles.firstOrNull { it.id == cleanProfileId }?.config
+			activeId != null && currentProfiles.any { it.id == activeId } ->
+				currentProfiles.firstOrNull { it.id == activeId }?.config
+			else -> currentProfiles.firstOrNull {
+				normalizedInputBaseUrl.isNotEmpty() &&
+					it.config.baseUrl.equals(normalizedInputBaseUrl, ignoreCase = true)
+			}?.config ?: if (currentProfiles.isEmpty()) _config.value else null
+		}
 		val resolvedDisplayName = displayName?.trim() ?: when {
 			createNew -> ""
 			cleanProfileId != null -> currentProfiles.firstOrNull { it.id == cleanProfileId }?.config?.displayName.orEmpty()
 			else -> _config.value.displayName
 		}
+		val resolvedLanBaseUrl = lanBaseUrl?.let(::normalizeBaseUrl)
+			?: existingTargetForEdit?.lanBaseUrl.orEmpty()
+		val resolvedAutoSwitchLan = autoSwitchLan
+			?: existingTargetForEdit?.autoSwitchLan
+			?: true
 		val normalized = normalizeServerConfig(
 			MeloServerConfig(
 				baseUrl = baseUrl,
@@ -167,6 +196,8 @@ class MeloSettingsStore(
 				enabled = enabled,
 				authEnabled = authEnabled,
 				displayName = resolvedDisplayName,
+				lanBaseUrl = resolvedLanBaseUrl,
+				autoSwitchLan = resolvedAutoSwitchLan,
 			)
 		)
 		if (normalized.baseUrl.isBlank()) {
@@ -559,6 +590,7 @@ class MeloSettingsStore(
 		bearerToken = cfg.bearerToken.trim(),
 		mediaToken = cfg.mediaToken.trim(),
 		displayName = cfg.displayName.trim(),
+		lanBaseUrl = normalizeBaseUrl(cfg.lanBaseUrl),
 	)
 
 	private fun generateUniqueProfileId(existing: List<MeloServerProfile>): String {
@@ -584,6 +616,8 @@ class MeloSettingsStore(
 		val enabled = settings.getBoolean(KEY_ENABLED, false)
 		val authEnabled = settings.getBoolean(KEY_AUTH_ENABLED, bearerToken.isNotBlank())
 		val displayName = settings.getString(KEY_DISPLAY_NAME, "").trim()
+		val lanBaseUrl = normalizeBaseUrl(settings.getString(KEY_LAN_BASE_URL, ""))
+		val autoSwitchLan = settings.getBoolean(KEY_AUTO_SWITCH_LAN, true)
 		return MeloServerConfig(
 			baseUrl = baseUrl,
 			username = username,
@@ -594,6 +628,8 @@ class MeloSettingsStore(
 			enabled = enabled,
 			authEnabled = authEnabled,
 			displayName = displayName,
+			lanBaseUrl = lanBaseUrl,
+			autoSwitchLan = autoSwitchLan,
 		)
 	}
 
@@ -605,6 +641,8 @@ class MeloSettingsStore(
 		settings.putBoolean(KEY_ENABLED, cfg.enabled)
 		settings.putBoolean(KEY_AUTH_ENABLED, cfg.authEnabled)
 		settings.putString(KEY_DISPLAY_NAME, cfg.displayName.trim())
+		settings.putString(KEY_LAN_BASE_URL, normalizeBaseUrl(cfg.lanBaseUrl))
+		settings.putBoolean(KEY_AUTO_SWITCH_LAN, cfg.autoSwitchLan)
 		scrubLegacyPlaintextFlatTokens()
 	}
 
@@ -629,6 +667,8 @@ class MeloSettingsStore(
 					enabled = profile.config.enabled,
 					authEnabled = profile.config.authEnabled,
 					displayName = profile.config.displayName.trim(),
+					lanBaseUrl = normalizeBaseUrl(profile.config.lanBaseUrl),
+					autoSwitchLan = profile.config.autoSwitchLan,
 				),
 			)
 		}
@@ -994,6 +1034,8 @@ class MeloSettingsStore(
 		private const val KEY_ENABLED = "melokeep.enabled"
 		private const val KEY_AUTH_ENABLED = "melokeep.auth_enabled"
 		private const val KEY_DISPLAY_NAME = "melokeep.display_name"
+		private const val KEY_LAN_BASE_URL = "melokeep.lan_base_url"
+		private const val KEY_AUTO_SWITCH_LAN = "melokeep.auto_switch_lan"
 		internal const val SECRET_KEY_ACTIVE_BEARER_TOKEN = "melokeep.secret.active.bearer_token"
 		internal const val SECRET_KEY_ACTIVE_MEDIA_TOKEN = "melokeep.secret.active.media_token"
 

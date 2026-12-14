@@ -62,6 +62,7 @@ class MeloKeepApiClient(
 	httpClientEngine: HttpClientEngine? = null,
 	private val nowEpochSeconds: () -> Long = { Clock.System.now().epochSeconds },
 	private val httpClientEngineFactory: (() -> HttpClientEngine)? = null,
+	private val effectiveBaseUrlProvider: (() -> String)? = null,
 ) {
 	private val fixedEngine: HttpClientEngine? = httpClientEngine
 
@@ -101,8 +102,19 @@ class MeloKeepApiClient(
 		httpClient.close()
 	}
 
+	fun currentEffectiveBaseUrl(): String {
+		val provided = effectiveBaseUrlProvider?.invoke()
+			?.let { MeloSettingsStore.normalizeBaseUrl(it) }
+			?.trimEnd('/')
+			.orEmpty()
+		if (provided.isNotEmpty()) {
+			return provided
+		}
+		return settingsStore.currentConfig().baseUrl.trimEnd('/')
+	}
+
 	suspend fun probeServer(baseUrl: String? = null): MeloProbeResult {
-		val rawInput = (baseUrl ?: settingsStore.currentConfig().baseUrl)
+		val rawInput = (baseUrl ?: currentEffectiveBaseUrl())
 			.replace('\uFF1A', ':')
 			.replace('\uFF0F', '/')
 			.trim()
@@ -417,7 +429,7 @@ class MeloKeepApiClient(
 		}
 		val nextHealth = try {
 			val status = fetchAuthStatus(
-				baseUrl = cfg.baseUrl,
+				baseUrl = currentEffectiveBaseUrl().ifBlank { cfg.baseUrl },
 				bearerToken = cfg.bearerToken,
 				recordHealth = false,
 			)
@@ -453,6 +465,8 @@ class MeloKeepApiClient(
 		displayName: String? = null,
 		profileId: String? = null,
 		createNew: Boolean = false,
+		lanBaseUrl: String? = null,
+		autoSwitchLan: Boolean? = null,
 	): MeloLoginResponse {
 		val normalizedBase = MeloSettingsStore.normalizeBaseUrl(baseUrl)
 		if (normalizedBase.isEmpty()) {
@@ -552,6 +566,8 @@ class MeloKeepApiClient(
 				displayName = displayName,
 				profileId = profileId,
 				createNew = createNew,
+				lanBaseUrl = lanBaseUrl,
+				autoSwitchLan = autoSwitchLan,
 			)
 		} catch (e: MeloSecretStorageException) {
 			throw MeloApiException(
@@ -578,9 +594,10 @@ class MeloKeepApiClient(
 
 	suspend fun logout() {
 		val cfg = settingsStore.currentConfig()
-		if (cfg.baseUrl.isNotBlank()) {
+		val base = currentEffectiveBaseUrl().ifBlank { cfg.baseUrl.trimEnd('/') }
+		if (base.isNotBlank()) {
 			runCatching {
-				val response = httpClient.post("${cfg.baseUrl}/api/auth/logout") {
+				val response = httpClient.post("$base/api/auth/logout") {
 					applyMeloHeaders(tokenOverride = cfg.bearerToken)
 				}
 				if (response.status.isSuccess()) {
@@ -601,8 +618,9 @@ class MeloKeepApiClient(
 		if (!force && cfg.mediaToken.isNotBlank() && cfg.mediaTokenExpiresAt - now > MEDIA_TOKEN_REFRESH_BUFFER_SECONDS) {
 			return cfg.mediaToken
 		}
+		val base = currentEffectiveBaseUrl().ifBlank { cfg.baseUrl.trimEnd('/') }
 		if (cfg.bearerToken.isNotBlank()) {
-			val response = httpClient.post("${cfg.baseUrl}/api/auth/media-token") {
+			val response = httpClient.post("$base/api/auth/media-token") {
 				applyMeloHeaders(tokenOverride = cfg.bearerToken)
 			}
 			val refreshed: MeloMediaTokenResponse = decodeResponse(response)
@@ -614,7 +632,7 @@ class MeloKeepApiClient(
 			}
 			return refreshed.mediaToken
 		}
-		val status = authStatus(cfg.baseUrl, cfg.bearerToken)
+		val status = authStatus(base, cfg.bearerToken)
 		if (status.mediaToken.isNotBlank()) {
 			try {
 				settingsStore.updateMediaToken(status.mediaToken, status.mediaTokenExpiresAt)
@@ -648,7 +666,7 @@ class MeloKeepApiClient(
 		val trimmed = rawPathOrUrl?.trim() ?: return null
 		if (trimmed.isEmpty()) return null
 		val cfg = settingsStore.currentConfig()
-		val base = cfg.baseUrl.trimEnd('/')
+		val base = currentEffectiveBaseUrl()
 
 		val hasKnownScheme = trimmed.startsWith("http://", ignoreCase = true) ||
 			trimmed.startsWith("https://", ignoreCase = true)
@@ -673,36 +691,31 @@ class MeloKeepApiClient(
 			return trimmed
 		}
 
+		val ownMatch = if (hasKnownScheme) {
+			matchOwnServerBase(trimmed, base, cfg)
+		} else {
+			null
+		}
+		val relativePathPart = when {
+			!hasKnownScheme -> if (trimmed.startsWith("/")) trimmed else "/$trimmed"
+			ownMatch != null -> trimmed.substring(ownMatch.first.length)
+			else -> ""
+		}
 		val fullUrl = when {
-			hasKnownScheme -> trimmed
-			base.isNotEmpty() -> {
-				val normalizedPath = if (trimmed.startsWith("/")) trimmed else "/$trimmed"
-				"$base$normalizedPath"
+			hasKnownScheme && ownMatch != null && !ownMatch.second && base.isNotEmpty() -> {
+				"$base$relativePathPart"
 			}
-			else -> if (trimmed.startsWith("/")) trimmed else "/$trimmed"
+			hasKnownScheme -> trimmed
+			base.isNotEmpty() -> "$base$relativePathPart"
+			else -> relativePathPart
 		}
 
-		val isOwnServerUrl = if (hasKnownScheme) {
-			base.isNotEmpty() &&
-				fullUrl.startsWith(base, ignoreCase = true) &&
-				(fullUrl.length == base.length || fullUrl[base.length] in charArrayOf('/', '?', '#'))
-		} else {
-			true
-		}
+		val isOwnServerUrl = if (hasKnownScheme) ownMatch != null else true
 		if (!isOwnServerUrl || cfg.mediaToken.isBlank()) {
 			return fullUrl
 		}
 
-		val relativePathPart = if (hasKnownScheme && base.isNotEmpty()) {
-			if (fullUrl.startsWith(base, ignoreCase = true)) {
-				fullUrl.substring(base.length)
-			} else {
-				fullUrl.removePrefix(base)
-			}
-		} else {
-			if (trimmed.startsWith("/")) trimmed else "/$trimmed"
-		}
-		val pathOnly = relativePathPart.substringBefore('?').substringBefore('#')
+		val pathOnly = relativePathPart.ifEmpty { "/" }.substringBefore('?').substringBefore('#')
 		if (!isProtectedMediaPath(pathOnly)) {
 			return fullUrl
 		}
@@ -737,13 +750,13 @@ class MeloKeepApiClient(
 			return null
 		}
 		val cfg = settingsStore.currentConfig()
-		val base = cfg.baseUrl.trimEnd('/')
-		val strippedBase = if (hasKnownScheme &&
-			base.isNotEmpty() &&
-			trimmed.startsWith(base, ignoreCase = true) &&
-			(trimmed.length == base.length || trimmed[base.length] in charArrayOf('/', '?', '#'))
-		) {
-			trimmed.substring(base.length).ifEmpty { "/" }
+		val matchedBase = if (hasKnownScheme) {
+			matchOwnServerBase(trimmed, currentEffectiveBaseUrl(), cfg)?.first
+		} else {
+			null
+		}
+		val strippedBase = if (hasKnownScheme && matchedBase != null) {
+			trimmed.substring(matchedBase.length).ifEmpty { "/" }
 		} else if (trimmed.startsWith("api/") || trimmed.startsWith("downloads/")) {
 			"/$trimmed"
 		} else {
@@ -836,7 +849,7 @@ class MeloKeepApiClient(
 
 	private suspend fun deleteSearchJob(jobId: String) {
 		if (jobId.isBlank()) return
-		val base = settingsStore.currentConfig().baseUrl
+		val base = currentEffectiveBaseUrl()
 		if (base.isBlank()) return
 		val url = "$base/api/search/jobs/${jobId.encodeURLPathPart()}"
 		val response = httpClient.delete(url) {
@@ -929,7 +942,7 @@ class MeloKeepApiClient(
 	suspend fun cancelDailyRecommendationJob(jobId: String) {
 		val trimmedJobId = jobId.trim()
 		if (trimmedJobId.isEmpty()) return
-		val base = settingsStore.currentConfig().baseUrl.trimEnd('/')
+		val base = currentEffectiveBaseUrl()
 		if (base.isBlank()) return
 		val url = "$base/api/recommendations/daily/jobs/${trimmedJobId.encodeURLPathPart()}"
 		val response = httpClient.delete(url) {
@@ -1842,11 +1855,42 @@ class MeloKeepApiClient(
 	private fun MeloDailyRecommendation.withResolvedUrls(): MeloDailyRecommendation =
 		copy(items = items.map { it.withResolvedUrls() })
 
+	private fun matchBasePrefix(url: String, base: String): String? {
+		val cleanBase = base.trimEnd('/')
+		if (cleanBase.isEmpty()) return null
+		if (!url.startsWith(cleanBase, ignoreCase = true)) return null
+		return if (url.length == cleanBase.length || url[cleanBase.length] in charArrayOf('/', '?', '#')) {
+			cleanBase
+		} else {
+			null
+		}
+	}
+
+	private fun matchOwnServerBase(
+		url: String,
+		effectiveBase: String,
+		cfg: MeloServerConfig,
+	): Pair<String, Boolean>? {
+		val normalizedEffective = effectiveBase.trimEnd('/')
+		val effectiveMatch = matchBasePrefix(url, normalizedEffective)
+		val otherMatches = listOf(cfg.baseUrl, cfg.lanBaseUrl)
+			.mapNotNull { candidate -> matchBasePrefix(url, candidate) }
+			.filterNot { it.equals(normalizedEffective, ignoreCase = true) }
+		val longestOther = otherMatches.maxByOrNull { it.length }
+		return when {
+			effectiveMatch != null && (longestOther == null || effectiveMatch.length >= longestOther.length) ->
+				effectiveMatch to true
+			longestOther != null ->
+				longestOther to false
+			else -> null
+		}
+	}
+
 	private fun requireBaseUrl(overrideBaseUrl: String? = null): String {
 		val candidate = if (overrideBaseUrl != null) {
 			MeloSettingsStore.normalizeBaseUrl(overrideBaseUrl)
 		} else {
-			settingsStore.currentConfig().baseUrl.trimEnd('/')
+			currentEffectiveBaseUrl()
 		}
 		if (candidate.isEmpty()) {
 			throw MeloApiException(0, "尚未配置 MeloKeep 服务器地址")
@@ -1905,11 +1949,23 @@ class MeloKeepApiClient(
 		if (isLoginAttempt) return
 		val cfg = settingsStore.currentConfig()
 		if (!cfg.isConfigured) return
-		val activeOrigin = parseHttpOrigin(cfg.baseUrl) ?: return
 		val requestOrigin = parseHttpOrigin(requestUrl) ?: return
-		if (!isSameOrigin(activeOrigin, requestOrigin)) return
-
-		val relativePath = extractRelativeApiPath(cfg.baseUrl, requestUrl) ?: return
+		val candidateBases = buildList {
+			add(cfg.baseUrl)
+			val effective = currentEffectiveBaseUrl()
+			if (effective.isNotBlank()) add(effective)
+			if (cfg.lanBaseUrl.isNotBlank()) add(cfg.lanBaseUrl)
+		}.map { it.trimEnd('/') }
+			.filter { it.isNotEmpty() }
+			.distinct()
+			.sortedByDescending { it.length }
+		val relativePath = candidateBases.firstNotNullOfOrNull { candidateBase ->
+			val candidateOrigin = parseHttpOrigin(candidateBase) ?: return@firstNotNullOfOrNull null
+			if (!isSameOrigin(candidateOrigin, requestOrigin)) {
+				return@firstNotNullOfOrNull null
+			}
+			extractRelativeApiPath(candidateBase, requestUrl)
+		} ?: return
 		val normalizedPath = relativePath.trimEnd('/').lowercase()
 
 		when {
