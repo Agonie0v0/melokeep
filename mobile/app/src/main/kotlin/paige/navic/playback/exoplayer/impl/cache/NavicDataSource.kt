@@ -13,14 +13,17 @@ import android.provider.MediaStore
 import androidx.annotation.OptIn
 import androidx.core.net.toUri
 import androidx.media3.common.C
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.BaseDataSource
 import androidx.media3.datasource.ContentDataSource
 import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSourceException
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.FileDataSource
 import androidx.media3.datasource.cache.Cache
 import androidx.media3.datasource.cache.CacheDataSource
+import androidx.media3.datasource.cache.ContentMetadata
 import dev.zt64.subsonic.api.model.MediaType
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -34,6 +37,8 @@ import paige.navic.domain.manager.session.connectivity.ConnectivityManager
 import paige.navic.playback.PlaybackUtils
 import paige.navic.util.Logger
 import java.io.File
+import java.util.Collections
+import java.util.IdentityHashMap
 
 @OptIn(UnstableApi::class)
 data class RemoteStreamTarget(
@@ -54,6 +59,7 @@ class NavicDataSource(
 	upstreamFactoryProvider: () -> DataSource.Factory
 ) : BaseDataSource(true) {
 	private val upstreamFactory = DataSource.Factory { upstreamFactoryProvider().createDataSource() }
+	private val rangeAwareUpstreamFactory = RangeAwareHttpDataSource.Factory(upstreamFactory)
 
 	val ttlLruCache
 		get() = sessionManager.ttlLruCache
@@ -162,6 +168,63 @@ class NavicDataSource(
 			fromUrlCache: Boolean
 		): Boolean {
 			return fromUrlCache || songId.trim().startsWith("mk:")
+		}
+
+		internal fun isCachedLengthCorrupt(
+			cachedLength: Long,
+			requestedPosition: Long
+		): Boolean {
+			return cachedLength > 0L && requestedPosition >= cachedLength
+		}
+
+		internal fun isPositionOutOfRangeError(t: Throwable): Boolean {
+			val visited = Collections.newSetFromMap(IdentityHashMap<Throwable, Boolean>())
+			val queue = ArrayDeque<Throwable>()
+			queue.addLast(t)
+			while (queue.isNotEmpty()) {
+				val current = queue.removeFirst()
+				if (!visited.add(current)) continue
+				if (current is DataSourceException &&
+					current.reason == PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE
+				) {
+					return true
+				}
+				if (current is PlaybackException &&
+					current.errorCode == PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE
+				) {
+					return true
+				}
+				current.cause?.let(queue::addLast)
+				current.suppressed.forEach(queue::addLast)
+			}
+			return false
+		}
+
+		internal inline fun openWithCorruptCacheRecovery(
+			cacheKey: String,
+			requestedPosition: Long,
+			getCachedContentLength: (String) -> Long,
+			removeCacheResource: (String) -> Unit,
+			openSource: () -> Long,
+			onCorruptMetadataDetected: (cachedLength: Long) -> Unit = {},
+			onOutOfRangeRetry: (Throwable) -> Unit = {}
+		): Long {
+			val cachedLength = runCatching { getCachedContentLength(cacheKey) }
+				.getOrDefault(C.LENGTH_UNSET.toLong())
+			if (isCachedLengthCorrupt(cachedLength, requestedPosition)) {
+				onCorruptMetadataDetected(cachedLength)
+				runCatching { removeCacheResource(cacheKey) }
+			}
+			return try {
+				openSource()
+			} catch (e: Exception) {
+				if (e is CancellationException || !isPositionOutOfRangeError(e)) {
+					throw e
+				}
+				onOutOfRangeRetry(e)
+				runCatching { removeCacheResource(cacheKey) }
+				openSource()
+			}
 		}
 
 		internal fun <Target : Any> openRemoteStreamWithFallback(
@@ -358,7 +421,7 @@ class NavicDataSource(
 	private val cacheDataSourceFactory by lazy {
 		CacheDataSource.Factory()
 			.setCache(streamCacheManager.cache)
-			.setUpstreamDataSourceFactory(upstreamFactory)
+			.setUpstreamDataSourceFactory(rangeAwareUpstreamFactory)
 			.setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
 	}
 
@@ -495,12 +558,38 @@ class NavicDataSource(
 
 	private fun openRemoteTargetSource(dataSpec: DataSpec, target: RemoteStreamTarget): Long {
 		val resolvedDataSpec = buildCacheDataSpec(dataSpec, target.uri, target.cacheKey)
-		val source = when (target.uri.scheme) {
-			"content" -> ContentDataSource(context)
-			"file" -> FileDataSource()
-			else -> cacheDataSourceFactory.createDataSource()
+		return when (target.uri.scheme) {
+			"content" -> openWrappedDataSource(ContentDataSource(context), resolvedDataSpec)
+			"file" -> openWrappedDataSource(FileDataSource(), resolvedDataSpec)
+			else -> openWithCorruptCacheRecovery(
+				cacheKey = target.cacheKey,
+				requestedPosition = resolvedDataSpec.position,
+				getCachedContentLength = { key ->
+					ContentMetadata.getContentLength(streamCacheManager.cache.getContentMetadata(key))
+				},
+				removeCacheResource = { key ->
+					streamCacheManager.cache.removeResource(key)
+				},
+				openSource = {
+					openWrappedDataSource(cacheDataSourceFactory.createDataSource(), resolvedDataSpec)
+				},
+				onCorruptMetadataDetected = { cachedLength ->
+					Logger.w(
+						TAG,
+						"evicting corrupt SimpleCache metadata for key=${target.cacheKey} " +
+							"(cachedLength=$cachedLength, requestedPosition=${resolvedDataSpec.position})"
+					)
+				},
+				onOutOfRangeRetry = { error ->
+					Logger.w(
+						TAG,
+						"openRemoteTargetSource hit POSITION_OUT_OF_RANGE for key=${target.cacheKey} " +
+							"at pos=${resolvedDataSpec.position}, evicting SimpleCache and retrying once",
+						error
+					)
+				}
+			)
 		}
-		return openWrappedDataSource(source, resolvedDataSpec)
 	}
 
 	private fun openCacheOnlySource(dataSpec: DataSpec, originalUri: Uri, cacheKey: String): Long {
@@ -514,7 +603,7 @@ class NavicDataSource(
 		val source = when (targetUri.scheme) {
 			"content" -> ContentDataSource(context)
 			"file" -> FileDataSource()
-			else -> upstreamFactory.createDataSource()
+			else -> rangeAwareUpstreamFactory.createDataSource()
 		}
 		return openWrappedDataSource(source, resolvedDataSpec)
 	}

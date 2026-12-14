@@ -61,6 +61,7 @@ fun NowPlayingDurationsRow() {
 	val duration = slice.duration
 	val progress by player.progressFlow.collectAsStateWithLifecycle()
 	val bufferedProgress by player.bufferedProgressFlow.collectAsStateWithLifecycle()
+	val isFullyCached by player.isCurrentSongFullyCachedFlow.collectAsStateWithLifecycle()
 	val networkSpeedBytesPerSec by player.networkSpeedBytesPerSecFlow.collectAsStateWithLifecycle()
 
 	val style = MaterialTheme.typography.bodyMedium
@@ -78,6 +79,7 @@ fun NowPlayingDurationsRow() {
 		duration,
 		slice.isLoading,
 		bufferedProgress,
+		isFullyCached,
 		networkSpeedBytesPerSec
 	) {
 		formatBufferStatusBadge(
@@ -85,6 +87,7 @@ fun NowPlayingDurationsRow() {
 			duration = duration,
 			isLoading = slice.isLoading,
 			bufferedProgress = bufferedProgress,
+			isFullyCached = isFullyCached,
 			networkSpeedBytesPerSec = networkSpeedBytesPerSec
 		)
 	}
@@ -198,6 +201,7 @@ private fun formatBufferStatusBadge(
 	duration: Duration?,
 	isLoading: Boolean,
 	bufferedProgress: Float,
+	isFullyCached: Boolean,
 	networkSpeedBytesPerSec: Long
 ): Pair<String, Boolean>? {
 	if (songId == null || duration == null) return null
@@ -214,7 +218,7 @@ private fun formatBufferStatusBadge(
 	return when {
 		isLoading -> "缓冲中 · $speedText" to true
 		networkSpeedBytesPerSec > 0L -> "↓ $speedText" to true
-		clampedBuffered >= 0.995f -> "已缓存" to false
+		isFullyCached -> "已缓存" to false
 		bufferedPct > 0 -> "已缓冲 $bufferedPct%" to false
 		else -> null
 	}

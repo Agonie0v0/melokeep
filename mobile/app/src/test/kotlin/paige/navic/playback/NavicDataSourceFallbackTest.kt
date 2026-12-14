@@ -6,16 +6,24 @@
 
 package paige.navic.playback
 
+import android.net.Uri
 import androidx.annotation.OptIn
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSourceException
+import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.cache.Cache
 import androidx.media3.datasource.cache.CacheSpan
 import androidx.media3.datasource.cache.ContentMetadata
 import androidx.media3.datasource.cache.ContentMetadataMutations
 import kotlinx.coroutines.CancellationException
 import paige.navic.playback.exoplayer.impl.cache.NavicDataSource
+import java.io.ByteArrayOutputStream
+import java.io.DataOutputStream
 import java.io.File
 import java.io.IOException
+import java.lang.invoke.MethodHandles
 import java.util.NavigableSet
 import java.util.TreeSet
 import kotlin.test.Test
@@ -375,5 +383,170 @@ class NavicDataSourceFallbackTest {
 		assertEquals(listOf(firstError), thrown.suppressed.toList())
 		assertEquals(listOf("song-1|0|", "song-1|0|"), evictedKeys)
 		assertEquals(2, attempts)
+	}
+
+	@Test
+	fun isCachedLengthCorruptDetectsTruncatedLengthsAtOrBeforeRequestedPosition() {
+		assertFalse(NavicDataSource.isCachedLengthCorrupt(-1L, 0L))
+		assertFalse(NavicDataSource.isCachedLengthCorrupt(-1L, 5_000_000L))
+		assertFalse(NavicDataSource.isCachedLengthCorrupt(0L, 0L))
+		assertFalse(NavicDataSource.isCachedLengthCorrupt(0L, 1_000_000L))
+		assertFalse(NavicDataSource.isCachedLengthCorrupt(4_000_000L, 3_999_999L))
+		assertTrue(NavicDataSource.isCachedLengthCorrupt(1_048_576L, 1_048_576L))
+		assertTrue(NavicDataSource.isCachedLengthCorrupt(1_048_576L, 5_000_000L))
+	}
+
+	private fun createTestUri(): Uri {
+		val existing: Uri? = Uri.EMPTY
+		if (existing != null) return existing
+		val loaded = runCatching { Class.forName("android.net.NavicFallbackTestUri") }.getOrNull()
+		if (loaded != null) {
+			return loaded.getDeclaredConstructor().newInstance() as Uri
+		}
+		val baos = ByteArrayOutputStream()
+		DataOutputStream(baos).use { out ->
+			out.writeInt(0xCAFEBABE.toInt())
+			out.writeShort(0)
+			out.writeShort(55)
+			out.writeShort(10)
+			out.writeByte(1); out.writeUTF("android/net/NavicFallbackTestUri")
+			out.writeByte(7); out.writeShort(1)
+			out.writeByte(1); out.writeUTF("android/net/Uri")
+			out.writeByte(7); out.writeShort(3)
+			out.writeByte(1); out.writeUTF("<init>")
+			out.writeByte(1); out.writeUTF("()V")
+			out.writeByte(12); out.writeShort(5); out.writeShort(6)
+			out.writeByte(10); out.writeShort(4); out.writeShort(7)
+			out.writeByte(1); out.writeUTF("Code")
+			out.writeShort(0x0031)
+			out.writeShort(2)
+			out.writeShort(4)
+			out.writeShort(0)
+			out.writeShort(0)
+			out.writeShort(1)
+			out.writeShort(0x0001)
+			out.writeShort(5)
+			out.writeShort(6)
+			out.writeShort(1)
+			out.writeShort(9)
+			out.writeInt(17)
+			out.writeShort(1)
+			out.writeShort(1)
+			out.writeInt(5)
+			out.writeByte(0x2A)
+			out.writeByte(0xB7)
+			out.writeShort(8)
+			out.writeByte(0xB1)
+			out.writeShort(0)
+			out.writeShort(0)
+			out.writeShort(0)
+		}
+		val lookup = MethodHandles.privateLookupIn(Uri::class.java, MethodHandles.lookup())
+		val defineClass = MethodHandles.Lookup::class.java.getMethod("defineClass", ByteArray::class.java)
+		val clazz = defineClass.invoke(lookup, baos.toByteArray()) as Class<*>
+		return clazz.getDeclaredConstructor().newInstance() as Uri
+	}
+
+	@Test
+	fun isPositionOutOfRangeErrorInspectsCauseAndSuppressedChainsSafely() {
+		val direct = DataSourceException(PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE)
+		val wrappedHttp = HttpDataSource.InvalidResponseCodeException(
+			416,
+			"Range Not Satisfiable",
+			direct,
+			emptyMap(),
+			DataSpec(createTestUri(), 5_000_000L, -1L),
+			ByteArray(0)
+		)
+		val nestedIo = IOException("cache open failed", wrappedHttp)
+		val playbackEx = PlaybackException(
+			"range error",
+			null,
+			PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE
+		)
+		val suppressedHolder = IOException("outer").apply { addSuppressed(direct) }
+		val cyclicError = IOException("cycle")
+		cyclicError.initCause(IOException("inner", cyclicError))
+
+		assertTrue(NavicDataSource.isPositionOutOfRangeError(direct))
+		assertTrue(NavicDataSource.isPositionOutOfRangeError(wrappedHttp))
+		assertTrue(NavicDataSource.isPositionOutOfRangeError(nestedIo))
+		assertTrue(NavicDataSource.isPositionOutOfRangeError(playbackEx))
+		assertTrue(NavicDataSource.isPositionOutOfRangeError(suppressedHolder))
+		assertFalse(NavicDataSource.isPositionOutOfRangeError(cyclicError))
+		assertFalse(NavicDataSource.isPositionOutOfRangeError(DataSourceException(PlaybackException.ERROR_CODE_IO_UNSPECIFIED)))
+		assertFalse(NavicDataSource.isPositionOutOfRangeError(IOException("plain network error")))
+	}
+
+	@Test
+	fun openWithCorruptCacheRecoveryEvictsTruncatedMetadataBeforeOpening() {
+		val removedKeys = mutableListOf<String>()
+		var corruptLogged = false
+		var openCalls = 0
+
+		val length = NavicDataSource.openWithCorruptCacheRecovery(
+			cacheKey = "v2/h/song-1|0|",
+			requestedPosition = 5_000_000L,
+			getCachedContentLength = { 1_048_576L },
+			removeCacheResource = { removedKeys += it },
+			openSource = {
+				openCalls += 1
+				25_000_000L
+			},
+			onCorruptMetadataDetected = { corruptLogged = true }
+		)
+
+		assertEquals(25_000_000L, length)
+		assertEquals(listOf("v2/h/song-1|0|"), removedKeys)
+		assertTrue(corruptLogged)
+		assertEquals(1, openCalls)
+	}
+
+	@Test
+	fun openWithCorruptCacheRecoveryEvictsAndRetriesOnceOnPositionOutOfRange() {
+		val removedKeys = mutableListOf<String>()
+		var retryLogged = false
+		var attempts = 0
+
+		val length = NavicDataSource.openWithCorruptCacheRecovery(
+			cacheKey = "v2/h/song-2|0|",
+			requestedPosition = 500_000L,
+			getCachedContentLength = { -1L },
+			removeCacheResource = { removedKeys += it },
+			openSource = {
+				attempts += 1
+				if (attempts == 1) {
+					throw IOException(
+						"wrapped",
+						DataSourceException(PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE)
+					)
+				}
+				19_500_000L
+			},
+			onOutOfRangeRetry = { retryLogged = true }
+		)
+
+		assertEquals(19_500_000L, length)
+		assertEquals(listOf("v2/h/song-2|0|"), removedKeys)
+		assertTrue(retryLogged)
+		assertEquals(2, attempts)
+
+		// Non-2008 errors must not evict or retry
+		val nonRangeRemoved = mutableListOf<String>()
+		var nonRangeAttempts = 0
+		assertFailsWith<IOException> {
+			NavicDataSource.openWithCorruptCacheRecovery(
+				cacheKey = "v2/h/song-3|0|",
+				requestedPosition = 500_000L,
+				getCachedContentLength = { 10_000_000L },
+				removeCacheResource = { nonRangeRemoved += it },
+				openSource = {
+					nonRangeAttempts += 1
+					throw IOException("timeout")
+				}
+			)
+		}
+		assertTrue(nonRangeRemoved.isEmpty())
+		assertEquals(1, nonRangeAttempts)
 	}
 }
