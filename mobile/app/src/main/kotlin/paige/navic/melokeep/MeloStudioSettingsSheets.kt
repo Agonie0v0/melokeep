@@ -88,6 +88,7 @@ import paige.navic.domain.manager.runtime.PreferenceManager
 import paige.navic.domain.manager.session.SessionManager
 import paige.navic.domain.manager.session.SessionState
 import paige.navic.domain.manager.session.SyncManager
+import paige.navic.domain.manager.session.connectivity.LanRouteManager
 import paige.navic.domain.model.settings.BottomBarCollapseMode
 import paige.navic.domain.model.settings.CoverArtShape
 import paige.navic.domain.model.settings.EqualizerMode
@@ -184,6 +185,7 @@ internal fun MeloProfileHubBody(
 	val streamCacheManager = koinInject<StreamCacheManager>()
 	val imageLoader = koinInject<ImageLoader>()
 	val preferenceManager = koinInject<PreferenceManager>()
+	val lanRouteManager = koinInject<LanRouteManager>()
 	val backStack = LocalNavStack.current
 	val snackBarState = LocalSnackBarState.current
 	val context = LocalContext.current
@@ -204,6 +206,7 @@ internal fun MeloProfileHubBody(
 	val eqConfig by equalizerManager.config.collectAsStateWithLifecycle()
 	val checkFeedback by changelogViewModel.checkFeedback.collectAsStateWithLifecycle()
 	val latestRelease by changelogViewModel.latestRelease.collectAsStateWithLifecycle()
+	val lanRouteState by lanRouteManager.state.collectAsStateWithLifecycle()
 	val appVersionName = rememberMeloVersionName()
 	val positiveColor = rememberThemePositiveColor()
 
@@ -219,11 +222,12 @@ internal fun MeloProfileHubBody(
 		meloSettingsController.verifyConnection()
 	}
 
-	DisposableEffect(lifecycleOwner, meloSettingsController) {
+	DisposableEffect(lifecycleOwner, meloSettingsController, lanRouteManager) {
 		val observer = LifecycleEventObserver { _, event ->
 			if (event == Lifecycle.Event.ON_RESUME) {
 				hasOverlayPermission = Settings.canDrawOverlays(context)
 				meloSettingsController.verifyConnection()
+				lanRouteManager.refreshNow()
 			}
 		}
 		lifecycleOwner.lifecycle.addObserver(observer)
@@ -283,12 +287,20 @@ internal fun MeloProfileHubBody(
 	val meloChecking = meloHealth == MeloConnectionHealth.CHECKING
 	val meloUnreachable = meloHealth == MeloConnectionHealth.UNREACHABLE
 
+	val meloViaLan = lanRouteState.meloActiveLanUrl != null ||
+		LanRouteManager.isPrivateOrLocalHost(meloConfig.baseUrl)
+	val navidromeViaLan = lanRouteState.navidromeActiveLanUrl != null ||
+		LanRouteManager.isPrivateOrLocalHost(sessionManager.instanceUrl)
 	val currentSession = sessionState
 	val navidromeOnline = currentSession is SessionState.Authenticated && currentSession.serverInfo != null
 	val navidromeOffline = currentSession is SessionState.Authenticated && currentSession.serverInfo == null
 	val navidromeRestoring = currentSession is SessionState.Restoring
 	val navidromeStatusText = when (currentSession) {
-		is SessionState.Authenticated -> if (currentSession.serverInfo != null) "已连接" else "离线"
+		is SessionState.Authenticated -> when {
+			currentSession.serverInfo == null -> "离线"
+			navidromeViaLan -> "已连接 · 局域网直连"
+			else -> "已连接 · 域名连接"
+		}
 		is SessionState.Restoring -> "连接中"
 		SessionState.Unauthenticated -> "未连接"
 	}
@@ -319,6 +331,7 @@ internal fun MeloProfileHubBody(
 			HubServicesOverviewCard(
 				meloName = meloConfig.effectiveName,
 				meloHealth = meloHealth,
+				meloViaLan = meloViaLan,
 				navidromeName = navidromeDisplayName,
 				navidromeOnline = navidromeOnline,
 				navidromeOffline = navidromeOffline,
@@ -633,6 +646,7 @@ internal fun MeloProfileHubBody(
 private fun HubServicesOverviewCard(
 	meloName: String,
 	meloHealth: MeloConnectionHealth,
+	meloViaLan: Boolean,
 	navidromeName: String,
 	navidromeOnline: Boolean,
 	navidromeOffline: Boolean,
@@ -737,7 +751,11 @@ private fun HubServicesOverviewCard(
 					horizontalArrangement = Arrangement.spacedBy(10.dp)
 				) {
 					val (meloStatusText, meloDotColor, meloStatusColor) = when (meloHealth) {
-						MeloConnectionHealth.CONNECTED -> Triple("已连接", positiveColor, positiveColor)
+						MeloConnectionHealth.CONNECTED -> Triple(
+							if (meloViaLan) "已连接 · 局域网直连" else "已连接 · 域名连接",
+							positiveColor,
+							positiveColor
+						)
 						MeloConnectionHealth.AUTH_EXPIRED -> Triple("需重新登录", errorColor, errorColor)
 						MeloConnectionHealth.UNREACHABLE -> Triple("无法连接", warningColor, warningColor)
 						MeloConnectionHealth.CHECKING -> Triple(

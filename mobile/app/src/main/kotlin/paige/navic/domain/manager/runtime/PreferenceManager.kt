@@ -307,6 +307,7 @@ class PreferenceManager(
 	var proxyUrl by preference("")
 	var dangerousSslNoopEnabled by preference(false)
 	var alternateServerAddresses by jsonPreference<List<String>>(emptyList())
+	var navidromeAutoSwitchLan by preference(true)
 	var navidromeServerName by preference("")
 
 	// device local music scan & sort settings
