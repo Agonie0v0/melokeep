@@ -11,6 +11,7 @@ import dev.zt64.subsonic.api.model.Song
 import dev.zt64.subsonic.client.SubsonicAuth
 import dev.zt64.subsonic.client.SubsonicClient
 import io.github.agonie0v0.melokeep.shared.MeloKeepApiClient
+import io.github.agonie0v0.melokeep.shared.MeloSettingsStore
 import io.github.agonie0v0.melokeep.shared.MeloListeningHistoryRequest
 import io.github.agonie0v0.melokeep.shared.MeloPipLyricsResolver
 import io.github.agonie0v0.melokeep.shared.MeloPlaybackBufferMetrics
@@ -30,6 +31,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
@@ -123,6 +127,8 @@ data class NavidromeServerProfile(
 	val url: String,
 	val username: String,
 	val password: String,
+	val lanUrl: String = "",
+	val autoSwitchLan: Boolean = true,
 )
 
 @Serializable
@@ -294,6 +300,7 @@ class IosSubsonicManager(
 	private val settings: Settings,
 	val meloApiClient: MeloKeepApiClient,
 	private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
+	val lanRouteManager: IosLanRouteManager? = null,
 ) {
 	private val json = Json {
 		ignoreUnknownKeys = true
@@ -301,7 +308,9 @@ class IosSubsonicManager(
 		coerceInputValues = true
 	}
 
-	val rawHttpClient: HttpClient = HttpClient(Darwin) {
+	val rawHttpClient: HttpClient = HttpClient(
+		lanRouteManager?.createCombinedFailoverHttpEngine { _state.value.activeServer } ?: Darwin.create()
+	) {
 		install(HttpTimeout) {
 			connectTimeoutMillis = 15_000L
 			socketTimeoutMillis = 60_000L
@@ -317,9 +326,22 @@ class IosSubsonicManager(
 
 	private var client: SubsonicClient? = null
 	private var clientServerId: String? = null
+	private var clientEffectiveBaseUrl: String? = null
 
 	init {
 		rebuildClient()
+		lanRouteManager?.let { routeMgr ->
+			routeMgr.bindNavidromeServerFlow(_state.map { it.activeServer }.distinctUntilChanged())
+			scope.launch {
+				routeMgr.state
+					.map { it.navidromeActiveLanUrl }
+					.distinctUntilChanged()
+					.drop(1)
+					.collect {
+						onNavidromeRouteChanged()
+					}
+			}
+		}
 		if (_state.value.activeServer != null) {
 			refreshOverview()
 			loadOrGenerateDailyMix(false)
@@ -383,29 +405,123 @@ class IosSubsonicManager(
 		runCatching { settings.putString(KEY_PLAYBACK_PREFS, json.encodeToString(updated)) }
 	}
 
-	private fun rebuildClient() {
+	private fun resolveEffectiveBaseUrl(server: NavidromeServerProfile): String {
+		val routed = lanRouteManager?.effectiveNavidromeBaseUrl(server)?.takeIf { it.isNotBlank() }
+		return normalizeUrl(routed ?: server.url)
+	}
+
+	private fun rebuildClient(): Pair<String?, String?> {
 		val server = _state.value.activeServer
 		if (server == null) {
+			val prevUrl = clientEffectiveBaseUrl
 			client?.close()
 			client = null
 			clientServerId = null
-			return
+			clientEffectiveBaseUrl = null
+			return prevUrl to null
 		}
-		if (clientServerId == server.id && client != null) return
+		val desiredBaseUrl = resolveEffectiveBaseUrl(server)
+		if (clientServerId == server.id && clientEffectiveBaseUrl == desiredBaseUrl && client != null) {
+			return clientEffectiveBaseUrl to desiredBaseUrl
+		}
+		val prevUrl = clientEffectiveBaseUrl
 		client?.close()
-		client = createSubsonicClient(server)
+		client = createSubsonicClient(server, desiredBaseUrl)
 		clientServerId = server.id
+		clientEffectiveBaseUrl = desiredBaseUrl
+		return prevUrl to desiredBaseUrl
 	}
 
-	private fun createSubsonicClient(server: NavidromeServerProfile): SubsonicClient {
+	private fun onNavidromeRouteChanged() {
+		val server = _state.value.activeServer ?: return
+		val (prevUrl, newUrl) = rebuildClient()
+		val targetBaseUrl = newUrl?.takeIf { it.isNotBlank() } ?: return
+		val candidates = listOfNotNull(
+			prevUrl?.takeIf { it.isNotBlank() },
+			normalizeUrl(server.url).takeIf { it.isNotBlank() },
+			normalizeLanUrl(server.lanUrl).takeIf { it.isNotBlank() },
+		).distinct().filterNot { it.equals(targetBaseUrl, ignoreCase = true) }
+		if (candidates.isNotEmpty()) {
+			rewriteCachedUrlsForRouteChange(candidates, targetBaseUrl)
+		}
+		if (_state.value.allAlbums.isEmpty() || !_state.value.errorMessage.isNullOrBlank()) {
+			refreshOverview()
+		}
+	}
+
+	private fun rewriteUrlIfMatchesAny(
+		rawUrl: String?,
+		fromCandidates: List<String>,
+		toBaseUrl: String,
+	): String? {
+		if (rawUrl.isNullOrBlank()) return rawUrl
+		for (candidate in fromCandidates) {
+			val rewritten = IosLanRouteManager.rewriteUrlOriginAndBasePath(
+				rawUrl = rawUrl,
+				fromBaseUrl = candidate,
+				toBaseUrl = toBaseUrl,
+			)
+			if (rewritten != null) return rewritten
+		}
+		return rawUrl
+	}
+
+	private fun rewriteCachedUrlsForRouteChange(
+		fromCandidates: List<String>,
+		targetBaseUrl: String,
+	) {
+		fun mapAlbum(album: IosAlbumSummary): IosAlbumSummary =
+			album.copy(coverUrl = rewriteUrlIfMatchesAny(album.coverUrl, fromCandidates, targetBaseUrl))
+
+		fun mapArtist(artist: IosArtistSummary): IosArtistSummary =
+			artist.copy(coverUrl = rewriteUrlIfMatchesAny(artist.coverUrl, fromCandidates, targetBaseUrl))
+
+		fun mapPlaylist(playlist: IosPlaylistSummary): IosPlaylistSummary =
+			playlist.copy(coverUrl = rewriteUrlIfMatchesAny(playlist.coverUrl, fromCandidates, targetBaseUrl))
+
+		fun mapTrack(track: IosTrackItem): IosTrackItem =
+			if (track.sourceType == IosTrackSource.NAVIDROME) {
+				track.copy(
+					coverUrl = rewriteUrlIfMatchesAny(track.coverUrl, fromCandidates, targetBaseUrl),
+					streamUrl = rewriteUrlIfMatchesAny(track.streamUrl, fromCandidates, targetBaseUrl),
+				)
+			} else {
+				track
+			}
+
+		_state.update { cur ->
+			cur.copy(
+				recentAlbums = cur.recentAlbums.map(::mapAlbum),
+				newestAlbums = cur.newestAlbums.map(::mapAlbum),
+				randomAlbums = cur.randomAlbums.map(::mapAlbum),
+				frequentAlbums = cur.frequentAlbums.map(::mapAlbum),
+				allAlbums = cur.allAlbums.map(::mapAlbum),
+				allSongs = cur.allSongs.map(::mapTrack),
+				artists = cur.artists.map(::mapArtist),
+				playlists = cur.playlists.map(::mapPlaylist),
+				starredSongs = cur.starredSongs.map(::mapTrack),
+				starredAlbums = cur.starredAlbums.map(::mapAlbum),
+				starredArtists = cur.starredArtists.map(::mapArtist),
+				dailyMixTracks = cur.dailyMixTracks.map(::mapTrack),
+				searchAlbums = cur.searchAlbums.map(::mapAlbum),
+				searchArtists = cur.searchArtists.map(::mapArtist),
+				searchSongs = cur.searchSongs.map(::mapTrack),
+			)
+		}
+	}
+
+	private fun createSubsonicClient(
+		server: NavidromeServerProfile,
+		effectiveBaseUrl: String = resolveEffectiveBaseUrl(server),
+	): SubsonicClient {
 		return SubsonicClient(
-			baseUrl = normalizeUrl(server.url),
+			baseUrl = effectiveBaseUrl,
 			auth = SubsonicAuth.Token(
 				username = server.username.trim(),
 				password = server.password,
 			),
 			client = "MeloKeep-iOS",
-			engine = Darwin.create(),
+			engine = lanRouteManager?.createNavidromeFailoverHttpEngine(server) ?: Darwin.create(),
 		)
 	}
 
@@ -415,12 +531,23 @@ class IosSubsonicManager(
 		username: String,
 		password: String,
 		editingServerId: String? = null,
+		lanUrl: String? = null,
+		autoSwitchLan: Boolean? = null,
 	): Result<NavidromeServerProfile> {
 		val normalizedUrl = normalizeUrl(url)
 		val cleanUser = username.trim()
 		if (normalizedUrl.isBlank() || cleanUser.isBlank() || password.isBlank()) {
 			return Result.failure(IllegalArgumentException("请完整填写服务器地址、用户名和密码"))
 		}
+		val existingServer = editingServerId?.let { editId ->
+			_state.value.servers.firstOrNull { it.id == editId }
+		}
+		val resolvedLanUrl = if (lanUrl != null) {
+			normalizeLanUrl(lanUrl)
+		} else {
+			existingServer?.lanUrl.orEmpty()
+		}
+		val resolvedAutoSwitch = autoSwitchLan ?: existingServer?.autoSwitchLan ?: true
 		val id = editingServerId ?: "srv_${Random.nextInt(100000, 999999)}"
 		val profile = NavidromeServerProfile(
 			id = id,
@@ -428,11 +555,24 @@ class IosSubsonicManager(
 			url = normalizedUrl,
 			username = cleanUser,
 			password = password,
+			lanUrl = resolvedLanUrl,
+			autoSwitchLan = resolvedAutoSwitch,
 		)
-		val testClient = createSubsonicClient(profile)
+		val testClient = createSubsonicClient(profile, profile.url)
+		var lanTestClient: SubsonicClient? = null
 		return try {
-			testClient.ping()
-			testClient.close()
+			try {
+				testClient.ping()
+			} catch (primaryErr: Throwable) {
+				if (primaryErr is CancellationException) throw primaryErr
+				if (resolvedLanUrl.isNotBlank() && !resolvedLanUrl.equals(profile.url, ignoreCase = true)) {
+					val lanClient = createSubsonicClient(profile, resolvedLanUrl)
+					lanTestClient = lanClient
+					lanClient.ping()
+				} else {
+					throw primaryErr
+				}
+			}
 			val currentServers = _state.value.servers
 			val nextServers = if (currentServers.any { it.id == profile.id }) {
 				currentServers.map { if (it.id == profile.id) profile else it }
@@ -443,6 +583,7 @@ class IosSubsonicManager(
 			client?.close()
 			client = null
 			clientServerId = null
+			clientEffectiveBaseUrl = null
 			_state.update {
 				it.copy(
 					servers = nextServers,
@@ -452,17 +593,47 @@ class IosSubsonicManager(
 				)
 			}
 			rebuildClient()
+			lanRouteManager?.refreshNow()
 			refreshOverview()
 			Result.success(profile)
 		} catch (e: CancellationException) {
-			testClient.close()
 			throw e
 		} catch (e: Throwable) {
-			testClient.close()
 			val msg = e.message ?: "无法连接 Subsonic/Navidrome 服务器"
 			_state.update { it.copy(errorMessage = msg) }
 			Result.failure(e)
+		} finally {
+			runCatching { testClient.close() }
+			runCatching { lanTestClient?.close() }
 		}
+	}
+
+	fun updateServerLanConfig(
+		serverId: String,
+		lanUrl: String,
+		autoSwitchLan: Boolean,
+	): NavidromeServerProfile? {
+		val target = _state.value.servers.firstOrNull { it.id == serverId } ?: return null
+		val updatedProfile = target.copy(
+			lanUrl = normalizeLanUrl(lanUrl),
+			autoSwitchLan = autoSwitchLan,
+		)
+		val nextServers = _state.value.servers.map {
+			if (it.id == serverId) updatedProfile else it
+		}
+		persistServers(nextServers, _state.value.activeServerId)
+		_state.update {
+			it.copy(
+				servers = nextServers,
+				noticeMessage = when {
+					updatedProfile.lanUrl.isBlank() -> "已清除 ${updatedProfile.name} 的局域网地址"
+					updatedProfile.autoSwitchLan -> "已更新 ${updatedProfile.name} 的局域网配置"
+					else -> "已关闭 ${updatedProfile.name} 的局域网自动切换"
+				},
+			)
+		}
+		lanRouteManager?.refreshNow()
+		return updatedProfile
 	}
 
 	fun switchServer(serverId: String) {
@@ -471,6 +642,7 @@ class IosSubsonicManager(
 		client?.close()
 		client = null
 		clientServerId = null
+		clientEffectiveBaseUrl = null
 		_state.update {
 			it.copy(
 				activeServerId = target.id,
@@ -508,6 +680,7 @@ class IosSubsonicManager(
 		client?.close()
 		client = null
 		clientServerId = null
+		clientEffectiveBaseUrl = null
 		_state.update {
 			it.copy(
 				servers = remaining,
@@ -1461,6 +1634,19 @@ class IosSubsonicManager(
 			coverArtIdOrUrl.startsWith("https://", ignoreCase = true) ||
 			coverArtIdOrUrl.startsWith("/")
 		) {
+			val server = _state.value.activeServer
+			if (server != null &&
+				(coverArtIdOrUrl.startsWith("http://", ignoreCase = true) ||
+					coverArtIdOrUrl.startsWith("https://", ignoreCase = true))
+			) {
+				val targetBase = resolveEffectiveBaseUrl(server)
+				val candidates = listOf(normalizeUrl(server.url), normalizeLanUrl(server.lanUrl))
+					.filter { it.isNotBlank() && !it.equals(targetBase, ignoreCase = true) }
+				val rewritten = rewriteUrlIfMatchesAny(coverArtIdOrUrl, candidates, targetBase)
+				if (rewritten != null && rewritten != coverArtIdOrUrl) {
+					return rewritten
+				}
+			}
 			return meloApiClient.resolveMediaUrl(coverArtIdOrUrl)
 		}
 		return client?.getCoverArtUrl(coverArtIdOrUrl, size = size.toString(), auth = true)
@@ -1691,6 +1877,10 @@ class IosSubsonicManager(
 			val trimmed = raw.trim().trimEnd('/')
 			if (trimmed.isEmpty()) return ""
 			return if ("://" in trimmed) trimmed else "https://$trimmed"
+		}
+
+		fun normalizeLanUrl(raw: String): String {
+			return MeloSettingsStore.normalizeBaseUrl(raw).trimEnd('/')
 		}
 
 		fun parseRawLyrics(rawText: String, provider: String = ""): IosLyricsResult {

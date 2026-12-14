@@ -38,8 +38,11 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Album
@@ -82,6 +85,8 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -107,6 +112,8 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -2254,13 +2261,15 @@ internal fun IosLibNavidromeServerSheet(
 	onSwitchServer: (String) -> Unit,
 	onEditServer: (NavidromeServerProfile) -> Unit,
 	onRemoveServer: (String) -> Unit,
-	onTestAndSave: suspend (name: String, url: String, user: String, pass: String, editId: String?) -> Result<NavidromeServerProfile>,
+	onTestAndSave: suspend (name: String, url: String, user: String, pass: String, editId: String?, lanUrl: String, autoSwitchLan: Boolean) -> Result<NavidromeServerProfile>,
 	onDismiss: () -> Unit,
 ) {
 	val scope = rememberCoroutineScope()
 	var showForm by remember(initialEditing) { mutableStateOf(servers.isEmpty() || initialEditing != null) }
 	var name by remember(initialEditing) { mutableStateOf(initialEditing?.name.orEmpty()) }
 	var url by remember(initialEditing) { mutableStateOf(initialEditing?.url.orEmpty()) }
+	var lanUrl by remember(initialEditing) { mutableStateOf(initialEditing?.lanUrl.orEmpty()) }
+	var autoSwitchLan by remember(initialEditing) { mutableStateOf(initialEditing?.autoSwitchLan ?: true) }
 	var username by remember(initialEditing) { mutableStateOf(initialEditing?.username.orEmpty()) }
 	var password by remember(initialEditing) { mutableStateOf(initialEditing?.password.orEmpty()) }
 	var testing by remember { mutableStateOf(false) }
@@ -2275,6 +2284,7 @@ internal fun IosLibNavidromeServerSheet(
 				.fillMaxWidth()
 				.navigationBarsPadding()
 				.imePadding()
+				.verticalScroll(rememberScrollState())
 				.padding(horizontal = 20.dp, vertical = 12.dp),
 			verticalArrangement = Arrangement.spacedBy(10.dp),
 		) {
@@ -2324,6 +2334,15 @@ internal fun IosLibNavidromeServerSheet(
 									maxLines = 1,
 									overflow = TextOverflow.Ellipsis,
 								)
+								if (srv.lanUrl.isNotBlank()) {
+									Text(
+										text = "内网：${srv.lanUrl}${if (!srv.autoSwitchLan) " · 自动切换已关闭" else ""}",
+										style = MaterialTheme.typography.labelSmall,
+										color = MaterialTheme.colorScheme.onSurfaceVariant,
+										maxLines = 1,
+										overflow = TextOverflow.Ellipsis,
+									)
+								}
 							}
 							IconButton(
 								onClick = {
@@ -2367,9 +2386,58 @@ internal fun IosLibNavidromeServerSheet(
 					onValueChange = { url = it },
 					label = { Text("服务器地址（如 https://music.example.com）") },
 					singleLine = true,
+					keyboardOptions = KeyboardOptions(
+						autoCorrectEnabled = false,
+						keyboardType = KeyboardType.Uri,
+						imeAction = ImeAction.Next,
+					),
 					shape = RoundedCornerShape(12.dp),
 					modifier = Modifier.fillMaxWidth(),
 				)
+				OutlinedTextField(
+					value = lanUrl,
+					onValueChange = { lanUrl = it },
+					label = { Text("局域网地址（可选，如 http://192.168.1.10:4533）") },
+					singleLine = true,
+					keyboardOptions = KeyboardOptions(
+						autoCorrectEnabled = false,
+						keyboardType = KeyboardType.Uri,
+						imeAction = ImeAction.Next,
+					),
+					shape = RoundedCornerShape(12.dp),
+					modifier = Modifier.fillMaxWidth(),
+				)
+				Row(
+					modifier = Modifier
+						.fillMaxWidth()
+						.clip(RoundedCornerShape(10.dp))
+						.clickable(enabled = !testing) { autoSwitchLan = !autoSwitchLan }
+						.padding(horizontal = 4.dp, vertical = 2.dp),
+					verticalAlignment = Alignment.CenterVertically,
+					horizontalArrangement = Arrangement.spacedBy(8.dp),
+				) {
+					Column(modifier = Modifier.weight(1f)) {
+						Text(
+							text = "局域网自动切换",
+							style = MaterialTheme.typography.bodyMedium,
+							fontWeight = FontWeight.Medium,
+						)
+						Text(
+							text = "仅在 Wi-Fi / 有线网络下探测并切换局域网直连",
+							style = MaterialTheme.typography.bodySmall,
+							color = MaterialTheme.colorScheme.onSurfaceVariant,
+						)
+					}
+					Switch(
+						checked = autoSwitchLan,
+						enabled = !testing,
+						onCheckedChange = { autoSwitchLan = it },
+						colors = SwitchDefaults.colors(
+							checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+							checkedTrackColor = MaterialTheme.colorScheme.primary,
+						),
+					)
+				}
 				OutlinedTextField(
 					value = username,
 					onValueChange = { username = it },
@@ -2401,7 +2469,7 @@ internal fun IosLibNavidromeServerSheet(
 							scope.launch {
 								testing = true
 								errorMsg = null
-								val res = onTestAndSave(name, url, username, password, initialEditing?.id)
+								val res = onTestAndSave(name, url, username, password, initialEditing?.id, lanUrl.trim(), autoSwitchLan)
 								testing = false
 								res.onSuccess { onDismiss() }
 									.onFailure { errorMsg = it.message ?: "连接失败" }

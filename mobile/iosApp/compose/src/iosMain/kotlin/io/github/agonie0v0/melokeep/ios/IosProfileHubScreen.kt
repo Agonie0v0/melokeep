@@ -72,6 +72,7 @@ import io.github.agonie0v0.melokeep.shared.MeloStudioController
 import io.github.agonie0v0.melokeep.shared.MeloSystemUpdateSettings
 import io.github.agonie0v0.melokeep.shared.hasIosUpdateFor
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.MutableStateFlow
 
 // =============================================================================
 // 第四 Tab「我的」：双服务状态总览 + 4 大分组工作台
@@ -89,6 +90,7 @@ fun IosHubProfileRoute(
 	bottomPadding: PaddingValues = PaddingValues(0.dp),
 	onOpenPhoneDownloads: (() -> Unit)? = null,
 	progressController: MeloPlaybackProgressController? = null,
+	lanRouteManager: IosLanRouteManager? = null,
 ) {
 	val settingsState by settingsController.state.collectAsState()
 	val studioPreset by settingsStore.studioThemePreset.collectAsState()
@@ -96,6 +98,7 @@ fun IosHubProfileRoute(
 	val prefs by subsonicManager.prefs.collectAsState()
 	val offlineState by audioPlayer.offlineState.collectAsState()
 	val pipActive by IosPipLyricsBridge.isPipActive.collectAsState()
+	val lanState by (lanRouteManager?.state ?: remember { MutableStateFlow(IosLanRouteState()) }).collectAsState()
 
 	val platformContext = LocalPlatformContext.current
 	val imageLoader = remember(platformContext) { SingletonImageLoader.get(platformContext) }
@@ -230,10 +233,14 @@ fun IosHubProfileRoute(
 				}
 				val meloTitle = meloCfg.effectiveName.ifBlank { "MeloKeep" }
 				val navidromeTitle = activeServer?.name?.trim()?.ifBlank { "Navidrome" } ?: "Navidrome"
+				val meloViaLan = !lanState.meloActiveLanUrl.isNullOrBlank() ||
+					(meloCfg.isConfigured && IosLanRouteManager.isPrivateOrLocalHost(meloCfg.baseUrl))
+				val navidromeViaLan = !lanState.navidromeActiveLanUrl.isNullOrBlank() ||
+					(activeServer != null && IosLanRouteManager.isPrivateOrLocalHost(activeServer.url))
 
 				val (meloStatusLabel, meloDotColor, meloStatusTextColor) = when (meloHealth) {
 					MeloConnectionHealth.CONNECTED -> Triple(
-						"已连接",
+						if (meloViaLan) "已连接 · 局域网直连" else "已连接 · 域名连接",
 						MaterialTheme.colorScheme.meloPositive,
 						MaterialTheme.colorScheme.meloPositive,
 					)
@@ -277,7 +284,11 @@ fun IosHubProfileRoute(
 					else -> disconnectedBorder
 				}
 
-				val navidromeStatusLabel = if (navidromeConnected) "已连接" else "未连接"
+				val navidromeStatusLabel = if (navidromeConnected) {
+					if (navidromeViaLan) "已连接 · 局域网直连" else "已连接 · 域名连接"
+				} else {
+					"未连接"
+				}
 				val navidromeDotColor = if (navidromeConnected) {
 					MaterialTheme.colorScheme.meloPositive
 				} else {
@@ -593,10 +604,19 @@ fun IosHubProfileRoute(
 			servers = libState.servers,
 			activeServerId = libState.activeServerId,
 			hostNavBottom = hostNavBottom,
+			lanRouteManager = lanRouteManager,
 			onSwitchServer = { id -> subsonicManager.switchServer(id) },
 			onRemoveServer = { id -> subsonicManager.removeServer(id) },
-			onTestAndSaveNavidrome = { name, url, user, pass, editId ->
-				subsonicManager.testAndSaveServer(name, url, user, pass, editId)
+			onTestAndSaveNavidrome = { name, url, user, pass, editId, lanUrl, autoSwitchLan ->
+				subsonicManager.testAndSaveServer(
+					name = name,
+					url = url,
+					username = user,
+					password = pass,
+					editingServerId = editId,
+					lanUrl = lanUrl,
+					autoSwitchLan = autoSwitchLan,
+				)
 			},
 			onDismiss = { showServerSheet = false },
 		)

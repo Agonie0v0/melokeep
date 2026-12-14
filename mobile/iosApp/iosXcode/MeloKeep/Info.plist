@@ -35,6 +35,8 @@
 	</dict>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>用于选择歌单截图并通过 AI 助手识别导入曲目</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>用于自动检测并直连局域网内的 MeloKeep 与 Navidrome 服务器</string>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>audio</string>

@@ -38,6 +38,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
@@ -96,6 +97,8 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
@@ -121,6 +124,7 @@ import io.github.agonie0v0.melokeep.shared.hasIosUpdateFor
 import io.ktor.http.encodeURLParameter
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import platform.Foundation.NSBundle
 import platform.Foundation.NSURL
@@ -1574,6 +1578,7 @@ internal fun IosSettingsMeloConnectionSheet(
 	settingsState: MeloSettingsUiState,
 	settingsController: MeloSettingsController,
 	hostNavBottom: Dp,
+	lanRouteManager: IosLanRouteManager? = null,
 	onDismiss: () -> Unit,
 ) {
 	val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -1598,6 +1603,7 @@ internal fun IosSettingsMeloConnectionSheet(
 				settingsState = settingsState,
 				settingsController = settingsController,
 				hostNavBottom = hostNavBottom,
+				lanRouteManager = lanRouteManager,
 			)
 		}
 	}
@@ -1608,14 +1614,25 @@ private fun IosMeloConnectionBody(
 	settingsState: MeloSettingsUiState,
 	settingsController: MeloSettingsController,
 	hostNavBottom: Dp,
+	lanRouteManager: IosLanRouteManager? = null,
 ) {
 	var displayName by remember(settingsState.serverConfig.displayName) {
 		mutableStateOf(settingsState.serverConfig.displayName)
 	}
 	var serverUrl by remember(settingsState.serverConfig.baseUrl) { mutableStateOf(settingsState.serverConfig.baseUrl) }
+	var lanBaseUrl by remember(settingsState.serverConfig.lanBaseUrl) {
+		mutableStateOf(settingsState.serverConfig.lanBaseUrl)
+	}
+	var autoSwitchLan by remember(settingsState.serverConfig.autoSwitchLan) {
+		mutableStateOf(settingsState.serverConfig.autoSwitchLan)
+	}
 	var username by remember(settingsState.serverConfig.username) { mutableStateOf(settingsState.serverConfig.username) }
 	var password by remember { mutableStateOf("") }
 	var passVisible by remember { mutableStateOf(false) }
+
+	val lanState by (lanRouteManager?.state ?: remember { MutableStateFlow(IosLanRouteState()) }).collectAsState()
+	val meloViaLan = !lanState.meloActiveLanUrl.isNullOrBlank() ||
+		(settingsState.serverConfig.isConfigured && IosLanRouteManager.isPrivateOrLocalHost(settingsState.serverConfig.baseUrl))
 
 	LaunchedEffect(settingsState.serverConfig.isConfigured) {
 		if (settingsState.serverConfig.isConfigured) {
@@ -1636,6 +1653,53 @@ private fun IosMeloConnectionBody(
 						modifier = Modifier.padding(16.dp),
 						verticalArrangement = Arrangement.spacedBy(10.dp),
 					) {
+						if (settingsState.serverConfig.isConfigured) {
+							val channelLabel = if (meloViaLan) "局域网直连" else "域名连接"
+							val activeEndpoint = lanState.meloActiveLanUrl ?: settingsState.serverConfig.baseUrl
+							Row(
+								modifier = Modifier
+									.fillMaxWidth()
+									.clip(RoundedCornerShape(10.dp))
+									.background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.7f))
+									.padding(horizontal = 10.dp, vertical = 8.dp),
+								verticalAlignment = Alignment.CenterVertically,
+								horizontalArrangement = Arrangement.spacedBy(8.dp),
+							) {
+								Box(
+									modifier = Modifier
+										.size(7.dp)
+										.clip(CircleShape)
+										.background(
+											if (meloViaLan) MaterialTheme.colorScheme.meloPositive
+											else MaterialTheme.colorScheme.primary
+										),
+								)
+								Text(
+									text = "当前通道：$channelLabel · $activeEndpoint",
+									style = MaterialTheme.typography.labelMedium,
+									color = MaterialTheme.colorScheme.onSurfaceVariant,
+									maxLines = 1,
+									overflow = TextOverflow.Ellipsis,
+									modifier = Modifier.weight(1f),
+								)
+								if (lanRouteManager != null) {
+									Text(
+										text = "重测",
+										style = MaterialTheme.typography.labelMedium,
+										color = MaterialTheme.colorScheme.primary,
+										fontWeight = FontWeight.SemiBold,
+										modifier = Modifier
+											.clip(RoundedCornerShape(6.dp))
+											.clickable {
+												lanRouteManager.refreshNow()
+												settingsController.verifyConnection(force = true)
+											}
+											.padding(horizontal = 6.dp, vertical = 2.dp),
+									)
+								}
+							}
+						}
+
 						OutlinedTextField(
 							value = displayName,
 							onValueChange = { displayName = it },
@@ -1650,8 +1714,13 @@ private fun IosMeloConnectionBody(
 							value = serverUrl,
 							onValueChange = { serverUrl = it },
 							label = { Text("服务器地址") },
-							placeholder = { Text("http://192.168.1.10:8765") },
+							placeholder = { Text("https://music.example.com 或 http://192.168.1.10:8765") },
 							singleLine = true,
+							keyboardOptions = KeyboardOptions(
+								autoCorrectEnabled = false,
+								keyboardType = KeyboardType.Uri,
+								imeAction = ImeAction.Next,
+							),
 							shape = RoundedCornerShape(12.dp),
 							modifier = Modifier.fillMaxWidth(),
 						)
@@ -1683,6 +1752,96 @@ private fun IosMeloConnectionBody(
 									)
 								}
 							}
+						}
+
+						val normalizedLanInput = MeloSettingsStore.normalizeBaseUrl(lanBaseUrl)
+						val canQuickSaveLan = settingsState.serverConfig.isConfigured &&
+							!settingsState.testingConnection
+						val lanDirty = canQuickSaveLan &&
+							normalizedLanInput != settingsState.serverConfig.lanBaseUrl
+
+						OutlinedTextField(
+							value = lanBaseUrl,
+							onValueChange = { lanBaseUrl = it },
+							label = { Text("局域网地址（可选）") },
+							placeholder = { Text("http://192.168.1.10:8765") },
+							trailingIcon = if (lanDirty) {
+								{
+									TextButton(
+										onClick = {
+											settingsController.updateLanConfig(lanBaseUrl.trim(), autoSwitchLan)
+											lanRouteManager?.refreshNow()
+										},
+										contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+										modifier = Modifier.padding(end = 4.dp),
+									) {
+										Text(
+											text = "保存",
+											style = MaterialTheme.typography.labelMedium,
+											fontWeight = FontWeight.SemiBold,
+										)
+									}
+								}
+							} else {
+								null
+							},
+							singleLine = true,
+							keyboardOptions = KeyboardOptions(
+								autoCorrectEnabled = false,
+								keyboardType = KeyboardType.Uri,
+								imeAction = ImeAction.Next,
+							),
+							shape = RoundedCornerShape(12.dp),
+							modifier = Modifier.fillMaxWidth(),
+						)
+
+						Row(
+							modifier = Modifier
+								.fillMaxWidth()
+								.clip(RoundedCornerShape(12.dp))
+								.clickable(enabled = !settingsState.testingConnection) {
+									val next = !autoSwitchLan
+									autoSwitchLan = next
+									if (settingsState.serverConfig.isConfigured) {
+										settingsController.updateLanConfig(lanBaseUrl.trim(), next)
+										lanRouteManager?.refreshNow()
+									}
+								}
+								.padding(horizontal = 4.dp, vertical = 4.dp),
+							verticalAlignment = Alignment.CenterVertically,
+							horizontalArrangement = Arrangement.spacedBy(12.dp),
+						) {
+							Column(
+								modifier = Modifier.weight(1f),
+								verticalArrangement = Arrangement.spacedBy(2.dp),
+							) {
+								Text(
+									text = "局域网自动切换",
+									style = MaterialTheme.typography.bodyMedium,
+									fontWeight = FontWeight.Medium,
+									color = MaterialTheme.colorScheme.onSurface,
+								)
+								Text(
+									text = "仅在 Wi-Fi / 有线网络下探测局域网地址，移动网络自动切回域名",
+									style = MaterialTheme.typography.bodySmall,
+									color = MaterialTheme.colorScheme.onSurfaceVariant,
+								)
+							}
+							Switch(
+								checked = autoSwitchLan,
+								enabled = !settingsState.testingConnection,
+								onCheckedChange = { next ->
+									autoSwitchLan = next
+									if (settingsState.serverConfig.isConfigured) {
+										settingsController.updateLanConfig(lanBaseUrl.trim(), next)
+										lanRouteManager?.refreshNow()
+									}
+								},
+								colors = SwitchDefaults.colors(
+									checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+									checkedTrackColor = MaterialTheme.colorScheme.primary,
+								),
+							)
 						}
 
 						Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1722,6 +1881,9 @@ private fun IosMeloConnectionBody(
 						settingsState.connectionMessage?.let {
 							Text(it, color = MaterialTheme.colorScheme.meloPositive, style = MaterialTheme.typography.bodySmall)
 						}
+						settingsState.noticeMessage?.let {
+							Text(it, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
+						}
 
 						Row(
 							modifier = Modifier.fillMaxWidth(),
@@ -1735,7 +1897,10 @@ private fun IosMeloConnectionBody(
 										password = password,
 										deviceName = "MeloKeep iOS",
 										displayName = displayName.trim(),
+										lanBaseUrl = lanBaseUrl.trim(),
+										autoSwitchLan = autoSwitchLan,
 									)
+									lanRouteManager?.refreshNow()
 								},
 								enabled = !settingsState.testingConnection && serverUrl.isNotBlank(),
 								shape = RoundedCornerShape(12.dp),
@@ -1850,6 +2015,8 @@ private class IosNavidromeEditorState {
 	var editTarget by mutableStateOf<NavidromeServerProfile?>(null)
 	var nameInput by mutableStateOf("")
 	var urlInput by mutableStateOf("")
+	var lanUrlInput by mutableStateOf("")
+	var autoSwitchLanInput by mutableStateOf(true)
 	var userInput by mutableStateOf("")
 	var passInput by mutableStateOf("")
 	var saving by mutableStateOf(false)
@@ -1859,6 +2026,8 @@ private class IosNavidromeEditorState {
 		editTarget = server
 		nameInput = server?.name.orEmpty()
 		urlInput = server?.url.orEmpty()
+		lanUrlInput = server?.lanUrl.orEmpty()
+		autoSwitchLanInput = server?.autoSwitchLan ?: true
 		userInput = server?.username.orEmpty()
 		passInput = server?.password.orEmpty()
 		saveError = null
@@ -1903,14 +2072,16 @@ internal fun IosSettingsNavidromeServerSheet(
 	servers: List<NavidromeServerProfile>,
 	activeServerId: String?,
 	hostNavBottom: Dp,
+	lanRouteManager: IosLanRouteManager? = null,
 	onSwitchServer: (String) -> Unit,
 	onRemoveServer: (String) -> Unit,
-	onTestAndSave: suspend (name: String, url: String, user: String, pass: String, editId: String?) -> Result<NavidromeServerProfile>,
+	onTestAndSave: suspend (name: String, url: String, user: String, pass: String, editId: String?, lanUrl: String, autoSwitchLan: Boolean) -> Result<NavidromeServerProfile>,
 	onDismiss: () -> Unit,
 ) {
 	val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 	val scope = rememberCoroutineScope()
 	val editorState = rememberNavidromeEditorState()
+	val lanState by (lanRouteManager?.state ?: remember { MutableStateFlow(IosLanRouteState()) }).collectAsState()
 
 	ModalBottomSheet(
 		onDismissRequest = onDismiss,
@@ -1935,6 +2106,8 @@ internal fun IosSettingsNavidromeServerSheet(
 				servers = servers,
 				activeServerId = activeServerId,
 				editorState = editorState,
+				lanState = lanState,
+				onRefreshLan = lanRouteManager?.let { mgr -> { mgr.refreshNow() } },
 				onSwitchServer = onSwitchServer,
 				onRemoveServer = onRemoveServer,
 			)
@@ -1953,6 +2126,8 @@ private fun IosNavidromeServerBody(
 	servers: List<NavidromeServerProfile>,
 	activeServerId: String?,
 	editorState: IosNavidromeEditorState,
+	lanState: IosLanRouteState = IosLanRouteState(),
+	onRefreshLan: (() -> Unit)? = null,
 	onSwitchServer: (String) -> Unit,
 	onRemoveServer: (String) -> Unit,
 ) {
@@ -1962,7 +2137,55 @@ private fun IosNavidromeServerBody(
 		modifier = Modifier
 			.fillMaxWidth()
 			.padding(horizontal = 16.dp, vertical = 8.dp),
+		verticalArrangement = Arrangement.spacedBy(10.dp),
 	) {
+		val activeServer = servers.firstOrNull { it.id == activeServerId } ?: servers.firstOrNull()
+		if (activeServer != null) {
+			val navViaLan = !lanState.navidromeActiveLanUrl.isNullOrBlank() ||
+				IosLanRouteManager.isPrivateOrLocalHost(activeServer.url)
+			val channelText = if (navViaLan) "局域网直连" else "域名连接"
+			val activeUrl = lanState.navidromeActiveLanUrl ?: activeServer.url
+			Row(
+				modifier = Modifier
+					.fillMaxWidth()
+					.clip(RoundedCornerShape(10.dp))
+					.background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.7f))
+					.padding(horizontal = 12.dp, vertical = 8.dp),
+				verticalAlignment = Alignment.CenterVertically,
+				horizontalArrangement = Arrangement.spacedBy(8.dp),
+			) {
+				Box(
+					modifier = Modifier
+						.size(7.dp)
+						.clip(CircleShape)
+						.background(
+							if (navViaLan) MaterialTheme.colorScheme.meloPositive
+							else MaterialTheme.colorScheme.primary
+						),
+				)
+				Text(
+					text = "当前通道：$channelText · $activeUrl",
+					style = MaterialTheme.typography.labelMedium,
+					color = MaterialTheme.colorScheme.onSurfaceVariant,
+					maxLines = 1,
+					overflow = TextOverflow.Ellipsis,
+					modifier = Modifier.weight(1f),
+				)
+				if (onRefreshLan != null) {
+					Text(
+						text = "重测",
+						style = MaterialTheme.typography.labelMedium,
+						color = MaterialTheme.colorScheme.primary,
+						fontWeight = FontWeight.SemiBold,
+						modifier = Modifier
+							.clip(RoundedCornerShape(6.dp))
+							.clickable { onRefreshLan() }
+							.padding(horizontal = 6.dp, vertical = 2.dp),
+					)
+				}
+			}
+		}
+
 				if (servers.isEmpty()) {
 					IosGroupedCard {
 						IosQuietEmptyState(
@@ -2013,6 +2236,20 @@ private fun IosNavidromeServerBody(
 											maxLines = 1,
 											overflow = TextOverflow.Ellipsis,
 										)
+										if (server.lanUrl.isNotBlank()) {
+											val lanSuffix = if (server.autoSwitchLan) "自动切换已开启" else "自动切换已关闭"
+											Text(
+												text = "内网：${server.lanUrl} · $lanSuffix",
+												style = MaterialTheme.typography.labelSmall,
+												color = if (isActive && !lanState.navidromeActiveLanUrl.isNullOrBlank()) {
+													MaterialTheme.colorScheme.meloPositive
+												} else {
+													MaterialTheme.colorScheme.onSurfaceVariant
+												},
+												maxLines = 1,
+												overflow = TextOverflow.Ellipsis,
+											)
+										}
 									}
 									Row(verticalAlignment = Alignment.CenterVertically) {
 										if (!isActive) {
@@ -2053,7 +2290,7 @@ private fun IosNavidromeServerBody(
 private fun IosNavidromeEditorDialog(
 	editorState: IosNavidromeEditorState,
 	scope: CoroutineScope,
-	onTestAndSave: suspend (name: String, url: String, user: String, pass: String, editId: String?) -> Result<NavidromeServerProfile>,
+	onTestAndSave: suspend (name: String, url: String, user: String, pass: String, editId: String?, lanUrl: String, autoSwitchLan: Boolean) -> Result<NavidromeServerProfile>,
 ) {
 	if (!editorState.showDialog) return
 	AlertDialog(
@@ -2061,7 +2298,10 @@ private fun IosNavidromeEditorDialog(
 		containerColor = meloModalSheetColor(fallback = MaterialTheme.colorScheme.surfaceContainerHigh),
 		title = { Text(if (editorState.editTarget != null) "编辑 Navidrome 服务器" else "添加 Navidrome 服务器") },
 		text = {
-			Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+			Column(
+				modifier = Modifier.verticalScroll(rememberScrollState()),
+				verticalArrangement = Arrangement.spacedBy(8.dp),
+			) {
 				OutlinedTextField(
 					value = editorState.nameInput,
 					onValueChange = { editorState.nameInput = it },
@@ -2074,11 +2314,63 @@ private fun IosNavidromeEditorDialog(
 					value = editorState.urlInput,
 					onValueChange = { editorState.urlInput = it },
 					label = { Text("服务器地址") },
+					placeholder = { Text("https://music.example.com") },
+					singleLine = true,
+					enabled = !editorState.saving,
+					keyboardOptions = KeyboardOptions(
+						autoCorrectEnabled = false,
+						keyboardType = KeyboardType.Uri,
+						imeAction = ImeAction.Next,
+					),
+					shape = RoundedCornerShape(12.dp),
+				)
+				OutlinedTextField(
+					value = editorState.lanUrlInput,
+					onValueChange = { editorState.lanUrlInput = it },
+					label = { Text("局域网地址（可选）") },
 					placeholder = { Text("http://192.168.1.10:4533") },
 					singleLine = true,
 					enabled = !editorState.saving,
+					keyboardOptions = KeyboardOptions(
+						autoCorrectEnabled = false,
+						keyboardType = KeyboardType.Uri,
+						imeAction = ImeAction.Next,
+					),
 					shape = RoundedCornerShape(12.dp),
 				)
+				Row(
+					modifier = Modifier
+						.fillMaxWidth()
+						.clip(RoundedCornerShape(10.dp))
+						.clickable(enabled = !editorState.saving) {
+							editorState.autoSwitchLanInput = !editorState.autoSwitchLanInput
+						}
+						.padding(horizontal = 4.dp, vertical = 2.dp),
+					verticalAlignment = Alignment.CenterVertically,
+					horizontalArrangement = Arrangement.spacedBy(8.dp),
+				) {
+					Column(modifier = Modifier.weight(1f)) {
+						Text(
+							text = "局域网自动切换",
+							style = MaterialTheme.typography.bodyMedium,
+							fontWeight = FontWeight.Medium,
+						)
+						Text(
+							text = "仅在 Wi-Fi / 有线网络下探测并切换局域网直连",
+							style = MaterialTheme.typography.bodySmall,
+							color = MaterialTheme.colorScheme.onSurfaceVariant,
+						)
+					}
+					Switch(
+						checked = editorState.autoSwitchLanInput,
+						enabled = !editorState.saving,
+						onCheckedChange = { editorState.autoSwitchLanInput = it },
+						colors = SwitchDefaults.colors(
+							checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+							checkedTrackColor = MaterialTheme.colorScheme.primary,
+						),
+					)
+				}
 				OutlinedTextField(
 					value = editorState.userInput,
 					onValueChange = { editorState.userInput = it },
@@ -2117,6 +2409,8 @@ private fun IosNavidromeEditorDialog(
 								editorState.userInput.trim(),
 								editorState.passInput,
 								editorState.editTarget?.id,
+								editorState.lanUrlInput.trim(),
+								editorState.autoSwitchLanInput,
 							)
 							editorState.saving = false
 							result.onSuccess {
@@ -2151,14 +2445,16 @@ internal fun IosSettingsServerConnectionsSheet(
 	servers: List<NavidromeServerProfile>,
 	activeServerId: String?,
 	hostNavBottom: Dp,
+	lanRouteManager: IosLanRouteManager? = null,
 	onSwitchServer: (String) -> Unit,
 	onRemoveServer: (String) -> Unit,
-	onTestAndSaveNavidrome: suspend (name: String, url: String, user: String, pass: String, editId: String?) -> Result<NavidromeServerProfile>,
+	onTestAndSaveNavidrome: suspend (name: String, url: String, user: String, pass: String, editId: String?, lanUrl: String, autoSwitchLan: Boolean) -> Result<NavidromeServerProfile>,
 	onDismiss: () -> Unit,
 ) {
 	val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 	val scope = rememberCoroutineScope()
 	val editorState = rememberNavidromeEditorState()
+	val lanState by (lanRouteManager?.state ?: remember { MutableStateFlow(IosLanRouteState()) }).collectAsState()
 	var selectedTab by remember(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 1)) }
 	val meloHealth = if (!settingsState.serverConfig.isConfigured) {
 		MeloConnectionHealth.UNCONFIGURED
@@ -2270,6 +2566,7 @@ internal fun IosSettingsServerConnectionsSheet(
 					settingsState = settingsState,
 					settingsController = settingsController,
 					hostNavBottom = hostNavBottom,
+					lanRouteManager = lanRouteManager,
 				)
 				else -> Box(
 					modifier = Modifier
@@ -2280,6 +2577,8 @@ internal fun IosSettingsServerConnectionsSheet(
 						servers = servers,
 						activeServerId = activeServerId,
 						editorState = editorState,
+						lanState = lanState,
+						onRefreshLan = lanRouteManager?.let { mgr -> { mgr.refreshNow() } },
 						onSwitchServer = onSwitchServer,
 						onRemoveServer = onRemoveServer,
 					)

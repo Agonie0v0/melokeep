@@ -24,13 +24,26 @@ private object IosAppContainer {
 	private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 	private val settings = Settings()
 	val meloSettingsStore = MeloSettingsStore(settings)
-	val meloApiClient = MeloKeepApiClient(meloSettingsStore)
-	val subsonicManager = IosSubsonicManager(settings, meloApiClient)
+	val lanRouteManager = IosLanRouteManager(
+		meloSettingsStore = meloSettingsStore,
+		scope = appScope,
+	)
+	val meloApiClient = MeloKeepApiClient(
+		settingsStore = meloSettingsStore,
+		httpClientEngineFactory = { lanRouteManager.createMeloFailoverHttpEngine() },
+		effectiveBaseUrlProvider = { lanRouteManager.effectiveMeloBaseUrl() },
+	)
+	val subsonicManager = IosSubsonicManager(
+		settings = settings,
+		meloApiClient = meloApiClient,
+		lanRouteManager = lanRouteManager,
+	)
 	val progressController = MeloPlaybackProgressController(meloApiClient, meloSettingsStore, appScope)
 	val audioPlayer = IosAudioPlayer(
 		subsonicManager = subsonicManager,
 		settings = settings,
 		progressController = progressController,
+		lanRouteManager = lanRouteManager,
 	)
 	val searchController = MeloSearchController(meloApiClient, appScope)
 	val studioController = MeloStudioController(meloApiClient, appScope)
@@ -64,6 +77,7 @@ fun MainViewController(): UIViewController {
 			apiClient = IosAppContainer.meloApiClient,
 			dailyRecommendController = IosAppContainer.dailyRecommendController,
 			progressController = IosAppContainer.progressController,
+			lanRouteManager = IosAppContainer.lanRouteManager,
 		)
 	}
 	IosImagePicker.rootHostViewController = vc
