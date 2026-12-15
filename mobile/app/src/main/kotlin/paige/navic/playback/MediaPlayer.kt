@@ -111,6 +111,8 @@ class MediaPlayer(
 	private var autoFillJob: Job? = null
 	private var errorRecoveryJob: Job? = null
 	private var recoveryState: PlaybackRecoveryState = PlaybackRecoveryState()
+	private var consecutiveUnexpectedEndedCount: Int = 0
+	private var pendingUnexpectedEndedRecoveryTransition: Boolean = false
 	private var pendingSeekHoldUntilMs: Long = 0L
 	private var lastPreloadedSongId: String? = null
 
@@ -223,6 +225,7 @@ class MediaPlayer(
 			}
 
 			if (songs.isEmpty()) {
+				clearShuffleOrder()
 				controller?.takeIf { it.isConnected }?.clearMediaItems()
 				pendingSyncState = null
 				pendingSyncForceReplace = false
@@ -234,7 +237,11 @@ class MediaPlayer(
 				)
 				if (player != null) {
 					player.setMediaItems(items, index, safeStartPosMs)
-					if (order.isNotEmpty()) pushShuffleOrder(order)
+					if (order.isNotEmpty()) {
+						pushShuffleOrder(order, songs)
+					} else {
+						clearShuffleOrder()
+					}
 					player.shuffleModeEnabled = shuffle
 					player.prepare()
 					player.play()
@@ -277,6 +284,14 @@ class MediaPlayer(
 		return listOf(firstIndex) + (0 until size).filter { it != firstIndex }.shuffled()
 	}
 
+	private fun doesTimelineMatchQueue(player: Player, queue: List<DomainSong>): Boolean {
+		return ShuffleOrderSync.doesTimelineMatchQueue(
+			mediaItemCount = player.mediaItemCount,
+			mediaIdAt = { player.getMediaItemAt(it).mediaId },
+			queueIds = queue.map { it.id }
+		)
+	}
+
 	private fun ensureShuffleOrder() {
 		val state = _uiState.value
 		if (!state.isShuffleEnabled || state.queue.isEmpty()) return
@@ -286,17 +301,32 @@ class MediaPlayer(
 		if (order != state.shuffleOrder) {
 			_uiState.update { it.copy(shuffleOrder = order) }
 		}
-		pushShuffleOrder(order)
+		pushShuffleOrder(order, state.queue)
 	}
 
-	private fun pushShuffleOrder(order: List<Int> = _uiState.value.shuffleOrder) {
-		val controller = controller ?: return
-		if (order.isEmpty() || !isValidShuffleOrder(order, order.size)) return
+	private fun pushShuffleOrder(
+		order: List<Int> = _uiState.value.shuffleOrder,
+		queue: List<DomainSong> = _uiState.value.queue
+	) {
+		val activeController = controller?.takeIf { it.isConnected } ?: return
+		if (order.isEmpty() || queue.isEmpty() || !isValidShuffleOrder(order, queue.size)) return
 
-		controller.sendCustomCommand(
+		val fingerprint = ShuffleOrderSync.computeQueueFingerprint(queue.size) { queue[it].id }
+		activeController.sendCustomCommand(
 			SessionCommand(ExoStateHolder.COMMAND_SET_SHUFFLE_ORDER, Bundle.EMPTY),
 			Bundle().apply {
 				putIntArray(ExoStateHolder.KEY_SHUFFLE_ORDER, order.toIntArray())
+				putLong(ExoStateHolder.KEY_QUEUE_FINGERPRINT, fingerprint)
+			}
+		)
+	}
+
+	private fun clearShuffleOrder() {
+		val activeController = controller?.takeIf { it.isConnected } ?: return
+		activeController.sendCustomCommand(
+			SessionCommand(ExoStateHolder.COMMAND_SET_SHUFFLE_ORDER, Bundle.EMPTY),
+			Bundle().apply {
+				putIntArray(ExoStateHolder.KEY_SHUFFLE_ORDER, IntArray(0))
 			}
 		)
 	}
@@ -440,13 +470,19 @@ class MediaPlayer(
 	private fun cancelPendingErrorRecovery(resetCounters: Boolean) {
 		errorRecoveryJob?.cancel()
 		errorRecoveryJob = null
+		pendingUnexpectedEndedRecoveryTransition = false
 		if (resetCounters) {
 			recoveryState = PlaybackRecoveryPolicy.onPlaybackSuccess()
+			consecutiveUnexpectedEndedCount = 0
 		}
 	}
 
 	private fun resetRecoveryState() {
-		if (errorRecoveryJob != null || recoveryState != PlaybackRecoveryState()) {
+		if (
+			errorRecoveryJob != null ||
+			recoveryState != PlaybackRecoveryState() ||
+			consecutiveUnexpectedEndedCount != 0
+		) {
 			cancelPendingErrorRecovery(resetCounters = true)
 		}
 	}
@@ -639,6 +675,11 @@ class MediaPlayer(
 			addListener(object : Player.Listener {
 				override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
 					if (controller !== targetController) return
+					if (pendingUnexpectedEndedRecoveryTransition) {
+						pendingUnexpectedEndedRecoveryTransition = false
+					} else {
+						consecutiveUnexpectedEndedCount = 0
+					}
 					pendingSeekHoldUntilMs = 0L
 					updatePlaybackState()
 					skipUnavailableSong()
@@ -653,6 +694,8 @@ class MediaPlayer(
 				override fun onIsPlayingChanged(isPlaying: Boolean) {
 					if (controller !== targetController) return
 					if (isPlaying) {
+						consecutiveUnexpectedEndedCount = 0
+						pendingUnexpectedEndedRecoveryTransition = false
 						resetRecoveryState()
 					}
 					_uiState.update { it.copy(isActuallyPlaying = targetController.isPlaying) }
@@ -691,14 +734,80 @@ class MediaPlayer(
 				override fun onPlaybackStateChanged(playbackState: Int) {
 					if (controller !== targetController) return
 					if (playbackState == Player.STATE_READY && targetController.isPlaying) {
+						consecutiveUnexpectedEndedCount = 0
+						pendingUnexpectedEndedRecoveryTransition = false
 						resetRecoveryState()
 					}
 					if (playbackState == Player.STATE_ENDED) {
 						val state = _uiState.value
+						val currentNormalIndex = targetController.currentMediaItemIndex
+							.takeIf { it in state.queue.indices }
+							?: state.currentIndex
+						val timelineMatches = doesTimelineMatchQueue(targetController, state.queue)
+						val unexpectedEndedAction = PlaybackRecoveryPolicy.resolveUnexpectedEndedAction(
+							playWhenReady = targetController.playWhenReady,
+							hasPlayerError = targetController.playerError != null,
+							repeatMode = targetController.repeatMode,
+							currentNormalIndex = currentNormalIndex,
+							queueSize = state.queue.size,
+							mediaItemCount = targetController.mediaItemCount,
+							timelineMatchesQueue = timelineMatches,
+							isShuffled = state.isShuffled,
+							shuffleOrder = state.shuffleOrder,
+							consecutiveRecoveryCount = consecutiveUnexpectedEndedCount
+						)
+						if (unexpectedEndedAction is UnexpectedEndedAction.AdvanceToIndex) {
+							consecutiveUnexpectedEndedCount += 1
+							val nextNormalIndex = unexpectedEndedAction.normalIndex
+							val needsTimelineResync = unexpectedEndedAction.needsTimelineResync
+							Logger.w(
+								TAG,
+								"Unexpected STATE_ENDED while queue still has next track, recovering: " +
+									"songId=${state.currentSong?.id}, title=${state.currentSong?.title}, " +
+									"uiCurrentIndex=${state.currentIndex}, currentNormalIndex=$currentNormalIndex, " +
+									"activeIndex=${state.activeIndex}, activeQueueSize=${state.activeQueue.size}, " +
+									"isShuffled=${state.isShuffled}, playerIndex=${targetController.currentMediaItemIndex}, " +
+									"playerCount=${targetController.mediaItemCount}, timelineMatches=$timelineMatches, " +
+									"hasNext=${targetController.hasNextMediaItem()}, repeatMode=${targetController.repeatMode}, " +
+									"playWhenReady=${targetController.playWhenReady}, " +
+									"nextNormalIndex=$nextNormalIndex, needsTimelineResync=$needsTimelineResync, " +
+									"consecutiveUnexpectedEndedCount=$consecutiveUnexpectedEndedCount, " +
+									"playerError=${targetController.playerError?.errorCodeName}"
+							)
+							_progressFlow.value = 0f
+							pendingUnexpectedEndedRecoveryTransition = true
+							if (needsTimelineResync) {
+								syncPlayerWithState(
+									state.copy(
+										currentIndex = nextNormalIndex,
+										currentSong = state.queue.getOrNull(nextNormalIndex),
+										isPaused = false,
+										progress = 0f
+									),
+									forceReplace = true
+								)
+							} else {
+								if (state.isShuffled) {
+									pushShuffleOrder(state.shuffleOrder, state.queue)
+								}
+								_uiState.update {
+									it.copy(
+										currentIndex = nextNormalIndex,
+										currentSong = it.queue.getOrNull(nextNormalIndex),
+										isPaused = false,
+										progress = 0f
+									)
+								}
+								targetController.seekTo(nextNormalIndex, 0L)
+								targetController.prepare()
+								targetController.play()
+							}
+							return
+						}
 						if (state.activeIndex in 0 until (state.activeQueue.size - 1)) {
 							Logger.w(
 								TAG,
-								"Unexpected STATE_ENDED while queue still has next track: " +
+								"Unexpected STATE_ENDED while queue still has next track (recovery skipped): " +
 									"songId=${state.currentSong?.id}, title=${state.currentSong?.title}, " +
 									"uiCurrentIndex=${state.currentIndex}, activeIndex=${state.activeIndex}, " +
 									"activeQueueSize=${state.activeQueue.size}, isShuffled=${state.isShuffled}, " +
@@ -707,6 +816,7 @@ class MediaPlayer(
 									"hasNext=${targetController.hasNextMediaItem()}, " +
 									"repeatMode=${targetController.repeatMode}, " +
 									"playWhenReady=${targetController.playWhenReady}, " +
+									"consecutiveUnexpectedEndedCount=$consecutiveUnexpectedEndedCount, " +
 									"playerError=${targetController.playerError?.errorCodeName}"
 							)
 						}
@@ -756,6 +866,9 @@ class MediaPlayer(
 					if (controller !== targetController) return
 					if (shuffleModeEnabled) {
 						val state = _uiState.value
+						val anchorIndex = targetController.currentMediaItemIndex
+							.takeIf { it in state.queue.indices }
+							?: state.currentIndex.coerceAtLeast(0)
 						val order = if (!state.isShuffleEnabled || !isValidShuffleOrder(
 								state.shuffleOrder,
 								state.queue.size
@@ -764,13 +877,13 @@ class MediaPlayer(
 							if (state.queue.isEmpty()) emptyList()
 							else shuffledOrder(
 								state.queue.size,
-								state.currentIndex.coerceAtLeast(0)
+								anchorIndex
 							)
 						} else {
 							state.shuffleOrder
 						}
 						_uiState.update { it.copy(isShuffleEnabled = true, shuffleOrder = order) }
-						pushShuffleOrder(order)
+						pushShuffleOrder(order, state.queue)
 					} else {
 						_uiState.update {
 							it.copy(
@@ -778,6 +891,7 @@ class MediaPlayer(
 								shuffleOrder = emptyList()
 							)
 						}
+						clearShuffleOrder()
 					}
 				}
 
@@ -794,6 +908,23 @@ class MediaPlayer(
 				override fun onTimelineChanged(timeline: Timeline, reason: Int) {
 					if (controller !== targetController) return
 					updatePlaybackState()
+					val state = _uiState.value
+					if (
+						state.isShuffled &&
+						timeline.windowCount == state.queue.size &&
+						doesTimelineMatchQueue(targetController, state.queue)
+					) {
+						val currentTimelineOrder = ShuffleOrderSync.extractTimelineShuffleOrder(timeline)
+						val expectedOrder = state.shuffleOrder.toIntArray()
+						if (!currentTimelineOrder.contentEquals(expectedOrder)) {
+							Logger.w(
+								TAG,
+								"onTimelineChanged(): timeline shuffle order diverged from UI state " +
+									"(reason=$reason, size=${state.queue.size}), repushing desired shuffle order"
+							)
+							pushShuffleOrder(state.shuffleOrder, state.queue)
+						}
+					}
 				}
 
 				override fun onMediaMetadataChanged(mediaMetadata: MediaMetadata) {
@@ -1136,13 +1267,21 @@ class MediaPlayer(
 		}
 
 		if (state.queue.isEmpty()) {
+			if (forceReplace) {
+				clearShuffleOrder()
+				player.clearMediaItems()
+			}
 			updatePlaybackState()
 			return@launch
 		}
 
-		if (!forceReplace && player.mediaItemCount > 0) {
+		if (!forceReplace && player.mediaItemCount > 0 && doesTimelineMatchQueue(player, state.queue)) {
 			updatePlaybackState()
-			ensureShuffleOrder()
+			if (state.isShuffleEnabled) {
+				ensureShuffleOrder()
+			} else {
+				clearShuffleOrder()
+			}
 			if (!state.isPaused) {
 				if (PlaybackRecoveryPolicy.needsPrepare(player.playbackState, player.playerError != null)) {
 					player.prepare()
@@ -1176,29 +1315,52 @@ class MediaPlayer(
 			_uiState.update { it.copy(shuffleOrder = order) }
 		}
 
+		val songDurationMs = state.queue.getOrNull(index)?.duration?.inWholeMilliseconds ?: 0L
+		val savedProgress = state.progress.coerceIn(0f, 1f)
+		val savedPosition = if (songDurationMs > 0) {
+			(savedProgress * songDurationMs).toLong()
+		} else {
+			0L
+		}
+		val preservedPosition = if (
+			!forceReplace &&
+			player.currentMediaItem?.mediaId == state.queue.getOrNull(index)?.id &&
+			player.currentPosition > 0L
+		) {
+			player.currentPosition.coerceAtLeast(0L)
+		} else {
+			null
+		}
+		val position = preservedPosition ?: savedPosition
+		val progress = if (preservedPosition != null) {
+			val effectiveDurationMs = songDurationMs.takeIf { it > 0L }
+				?: player.effectiveDurationMs().takeIf { it > 0L }
+				?: 0L
+			if (effectiveDurationMs > 0L) {
+				(preservedPosition.toFloat() / effectiveDurationMs.toFloat()).coerceIn(0f, 1f)
+			} else {
+				savedProgress
+			}
+		} else {
+			savedProgress
+		}
+		_progressFlow.value = progress
+
 		player.apply {
-			setMediaItems(mediaItems)
-			if (order.isNotEmpty()) pushShuffleOrder(order)
+			setMediaItems(mediaItems, index, position)
+			if (order.isNotEmpty()) {
+				pushShuffleOrder(order, state.queue)
+			} else {
+				clearShuffleOrder()
+			}
 
 			shuffleModeEnabled = state.isShuffleEnabled
 			repeatMode = state.repeatMode
 			playbackParameters = PlaybackParameters(state.playbackSpeed)
-		}
-
-		val songDurationMs = state.queue.getOrNull(index)?.duration?.inWholeMilliseconds ?: 0L
-
-		val progress = state.progress.coerceIn(0f, 1f)
-		val position = if (songDurationMs > 0) {
-			(progress * songDurationMs).toLong()
-		} else {
-			0L
-		}
-		_progressFlow.value = progress
-
-		player.seekTo(index, position)
-		player.prepare()
-		if (!state.isPaused) {
-			player.play()
+			prepare()
+			if (!state.isPaused) {
+				play()
+			}
 		}
 		triggerPreloadForCurrentSong(forceRestart = false, anchorPositionMs = position)
 		ensureProgressAndBufferLoop(immediate = true)
@@ -1435,8 +1597,48 @@ class MediaPlayer(
 		}
 	}
 
+	private fun applyQueueMutationToPlayer(
+		callerName: String,
+		stateBefore: PlayerUiState,
+		updatedState: PlayerUiState,
+		applyIncremental: (MediaController) -> Unit
+	) {
+		val player = controller?.takeIf { it.isConnected }
+		if (player == null) {
+			pendingSyncState = updatedState.copy(progress = _progressFlow.value)
+			pendingSyncForceReplace = true
+			connectService()
+			return
+		}
+		if (!doesTimelineMatchQueue(player, stateBefore.queue)) {
+			Logger.w(
+				TAG,
+				"$callerName(): player timeline desynced " +
+					"(playerCount=${player.mediaItemCount}, queueSize=${stateBefore.queue.size}), resyncing"
+			)
+			if (updatedState.queue.isEmpty()) {
+				clearShuffleOrder()
+				player.clearMediaItems()
+			} else {
+				syncPlayerWithState(
+					updatedState.copy(progress = _progressFlow.value),
+					forceReplace = true
+				)
+			}
+			return
+		}
+		applyIncremental(player)
+		if (updatedState.isShuffled) {
+			pushShuffleOrder(updatedState.shuffleOrder, updatedState.queue)
+		} else if (!updatedState.isShuffleEnabled || updatedState.queue.isEmpty()) {
+			clearShuffleOrder()
+		}
+	}
+
 	fun addToQueueSingle(song: DomainSong, notify: Boolean = true) = this@MediaPlayer.launch {
-		val order = appendedShuffleOrder(_uiState.value, listOf(song))
+		val mediaItem = withContext(Dispatchers.Default) { song.toMediaItem() }
+		val stateBefore = _uiState.value
+		val order = appendedShuffleOrder(stateBefore, listOf(song))
 		_uiState.update {
 			it.copy(
 				queue = it.queue + song,
@@ -1445,8 +1647,13 @@ class MediaPlayer(
 				currentSong = if (it.currentIndex == -1) song else it.currentSong
 			)
 		}
-		controller?.addMediaItem(song.toMediaItem())
-		if (order.isNotEmpty()) pushShuffleOrder(order)
+		applyQueueMutationToPlayer(
+			callerName = "addToQueueSingle",
+			stateBefore = stateBefore,
+			updatedState = _uiState.value
+		) { player ->
+			player.addMediaItem(mediaItem)
+		}
 		if (notify) snackBarManager.notifyAddedToQueue()
 	}
 
@@ -1474,35 +1681,45 @@ class MediaPlayer(
 				currentSong = if (it.currentIndex == -1) songs.first() else it.currentSong
 			)
 		}
-		val player = controller?.takeIf { it.isConnected }
-		val insertedIndex = player?.mediaItemCount ?: stateBefore.queue.size
-		player?.addMediaItems(items)
-		if (order.isNotEmpty()) pushShuffleOrder(order)
+		val updatedState = _uiState.value
+		val activePlayer = controller?.takeIf { it.isConnected }
+		val insertedIndex = if (activePlayer != null && doesTimelineMatchQueue(activePlayer, stateBefore.queue)) {
+			activePlayer.mediaItemCount
+		} else {
+			stateBefore.queue.size
+		}
+		applyQueueMutationToPlayer(
+			callerName = "appendSongsToQueueInternal",
+			stateBefore = stateBefore,
+			updatedState = updatedState
+		) { player ->
+			player.addMediaItems(items)
+		}
 		if (notify) snackBarManager.notifyAddedToQueue()
 		return insertedIndex
 	}
 
 	fun removeFromQueue(index: Int) = this@MediaPlayer.launch {
-		val state = _uiState.value
-		val normalIndex = if (state.isShuffled) {
-			state.shuffleOrder.getOrNull(index) ?: return@launch
+		val stateBefore = _uiState.value
+		val normalIndex = if (stateBefore.isShuffled) {
+			stateBefore.shuffleOrder.getOrNull(index) ?: return@launch
 		} else {
 			index
 		}
-		if (normalIndex !in state.queue.indices) return@launch
+		if (normalIndex !in stateBefore.queue.indices) return@launch
 
-		val newQueue = state.queue.toMutableList().apply { removeAt(normalIndex) }
+		val newQueue = stateBefore.queue.toMutableList().apply { removeAt(normalIndex) }
 		val newIndex = when {
-			state.currentIndex == -1 -> -1
-			normalIndex < state.currentIndex -> state.currentIndex - 1
-			normalIndex == state.currentIndex -> if (newQueue.isEmpty()) -1 else state.currentIndex.coerceAtMost(
+			stateBefore.currentIndex == -1 -> -1
+			normalIndex < stateBefore.currentIndex -> stateBefore.currentIndex - 1
+			normalIndex == stateBefore.currentIndex -> if (newQueue.isEmpty()) -1 else stateBefore.currentIndex.coerceAtMost(
 				newQueue.size - 1
 			)
 
-			else -> state.currentIndex
+			else -> stateBefore.currentIndex
 		}
-		val newOrder = if (state.isShuffleEnabled) {
-			val filtered = state.shuffleOrder
+		val newOrder = if (stateBefore.isShuffleEnabled) {
+			val filtered = stateBefore.shuffleOrder
 				.filter { it != normalIndex }
 				.map { if (it > normalIndex) it - 1 else it }
 			filtered.takeIf { isValidShuffleOrder(it, newQueue.size) }
@@ -1522,46 +1739,67 @@ class MediaPlayer(
 				isLoading = if (newIndex == -1) false else it.isLoading
 			)
 		}
-		controller?.removeMediaItem(normalIndex)
-		if (newOrder.isNotEmpty()) pushShuffleOrder(newOrder)
+		applyQueueMutationToPlayer(
+			callerName = "removeFromQueue",
+			stateBefore = stateBefore,
+			updatedState = _uiState.value
+		) { player ->
+			player.removeMediaItem(normalIndex)
+		}
 	}
 
 	fun moveQueueItem(fromIndex: Int, toIndex: Int) = this@MediaPlayer.launch {
-		val state = _uiState.value
-		if (fromIndex !in state.activeQueue.indices || toIndex !in state.activeQueue.indices) {
+		val stateBefore = _uiState.value
+		if (fromIndex !in stateBefore.activeQueue.indices || toIndex !in stateBefore.activeQueue.indices) {
 			return@launch
 		}
 		if (fromIndex == toIndex) return@launch
 
-		if (state.isShuffled) {
-			val newOrder = state.shuffleOrder.toMutableList().apply {
+		if (stateBefore.isShuffled) {
+			val newOrder = stateBefore.shuffleOrder.toMutableList().apply {
 				add(toIndex, removeAt(fromIndex))
 			}
 			_uiState.update { it.copy(shuffleOrder = newOrder) }
-			pushShuffleOrder(newOrder)
+			applyQueueMutationToPlayer(
+				callerName = "moveQueueItem",
+				stateBefore = stateBefore,
+				updatedState = _uiState.value
+			) {
+				// Shuffle reorder only updates the shuffle order; the underlying timeline order stays unchanged.
+			}
 			return@launch
 		}
 
-		val newQueue = state.queue.toMutableList().apply {
+		val newQueue = stateBefore.queue.toMutableList().apply {
 			val item = removeAt(fromIndex)
 			add(toIndex, item)
 		}
-		val newIndex = when (state.currentIndex) {
+		val newIndex = when (stateBefore.currentIndex) {
 			fromIndex -> toIndex
-			in (fromIndex + 1)..toIndex -> state.currentIndex - 1
-			in toIndex until fromIndex -> state.currentIndex + 1
-			else -> state.currentIndex
+			in (fromIndex + 1)..toIndex -> stateBefore.currentIndex - 1
+			in toIndex until fromIndex -> stateBefore.currentIndex + 1
+			else -> stateBefore.currentIndex
+		}
+		val newOrder = if (stateBefore.isShuffleEnabled && newQueue.isNotEmpty()) {
+			shuffledOrder(newQueue.size, newIndex.coerceAtLeast(0))
+		} else {
+			emptyList()
 		}
 		_uiState.update {
 			it.copy(
 				queue = newQueue,
-				shuffleOrder = emptyList(),
+				shuffleOrder = newOrder,
 				currentIndex = newIndex,
 				currentSong = if (newIndex == -1) null else newQueue[newIndex]
 			)
 		}
-		controller?.moveMediaItem(fromIndex, toIndex)
-		if (state.isShuffleEnabled) ensureShuffleOrder()
+		applyQueueMutationToPlayer(
+			callerName = "moveQueueItem",
+			stateBefore = stateBefore,
+			updatedState = _uiState.value
+		) { player ->
+			player.moveMediaItem(fromIndex, toIndex)
+		}
 	}
 
 	fun clearQueue() = this@MediaPlayer.launch {
@@ -1586,7 +1824,8 @@ class MediaPlayer(
 				progress = 0f
 			)
 		}
-		controller?.clearMediaItems()
+		clearShuffleOrder()
+		controller?.takeIf { it.isConnected }?.clearMediaItems()
 	}
 
 	fun playAt(index: Int) = this@MediaPlayer.launch {
@@ -1597,25 +1836,24 @@ class MediaPlayer(
 		} else {
 			index
 		}
+		if (normalIndex !in state.queue.indices) return@launch
+		val targetState = state.copy(
+			currentIndex = normalIndex,
+			currentSong = state.queue.getOrNull(normalIndex),
+			isPaused = false,
+			progress = 0f
+		)
 		val player = ensureControllerConnected(
-			pendingState = state.copy(
-				currentIndex = normalIndex,
-				currentSong = state.queue.getOrNull(normalIndex),
-				isPaused = false,
-				progress = 0f
-			),
+			pendingState = targetState,
 			forceReplaceTimeline = true
 		) ?: return@launch
-		if (player.mediaItemCount == 0 && normalIndex in state.queue.indices) {
-			Logger.w(TAG, "playAt(): player timeline empty while UI queue has ${state.queue.size} items, resyncing")
-			syncPlayerWithState(
-				state.copy(
-					currentIndex = normalIndex,
-					currentSong = state.queue.getOrNull(normalIndex),
-					isPaused = false,
-					progress = 0f
-				)
+		if (player.mediaItemCount <= 0 || !doesTimelineMatchQueue(player, state.queue)) {
+			Logger.w(
+				TAG,
+				"playAt(): player timeline desynced " +
+					"(playerCount=${player.mediaItemCount}, queueSize=${state.queue.size}), resyncing"
 			)
+			syncPlayerWithState(targetState, forceReplace = true)
 			return@launch
 		}
 		if (normalIndex in 0 until player.mediaItemCount) {
@@ -1644,10 +1882,11 @@ class MediaPlayer(
 	}
 
 	fun playNextSingle(song: DomainSong) = this@MediaPlayer.launch {
-		val state = _uiState.value
-		val insertAt = (state.currentIndex + 1).coerceIn(0, state.queue.size)
-		val newQueue = state.queue.toMutableList().apply { add(insertAt, song) }
-		val newOrder = insertedShuffleOrder(state, insertAt, listOf(song))
+		val mediaItem = withContext(Dispatchers.Default) { song.toMediaItem() }
+		val stateBefore = _uiState.value
+		val insertAt = (stateBefore.currentIndex + 1).coerceIn(0, stateBefore.queue.size)
+		val newQueue = stateBefore.queue.toMutableList().apply { add(insertAt, song) }
+		val newOrder = insertedShuffleOrder(stateBefore, insertAt, listOf(song))
 
 		_uiState.update {
 			it.copy(
@@ -1657,11 +1896,13 @@ class MediaPlayer(
 				currentSong = if (it.currentIndex == -1) song else it.currentSong
 			)
 		}
-		controller?.addMediaItem(
-			insertAt,
-			withContext(Dispatchers.Default) { song.toMediaItem() }
-		)
-		if (newOrder.isNotEmpty()) pushShuffleOrder(newOrder)
+		applyQueueMutationToPlayer(
+			callerName = "playNextSingle",
+			stateBefore = stateBefore,
+			updatedState = _uiState.value
+		) { player ->
+			player.addMediaItem(insertAt, mediaItem)
+		}
 		snackBarManager.notifyPlayNext()
 	}
 
@@ -1669,10 +1910,10 @@ class MediaPlayer(
 		val newCollection = collection.sortedSongs()
 		if (newCollection.isEmpty()) return@launch
 		val items = withContext(Dispatchers.Default) { newCollection.map { it.toMediaItem() } }
-		val state = _uiState.value
-		val insertAt = (state.currentIndex + 1).coerceIn(0, state.queue.size)
-		val newQueue = state.queue.toMutableList().apply { addAll(insertAt, newCollection) }
-		val newOrder = insertedShuffleOrder(state, insertAt, newCollection)
+		val stateBefore = _uiState.value
+		val insertAt = (stateBefore.currentIndex + 1).coerceIn(0, stateBefore.queue.size)
+		val newQueue = stateBefore.queue.toMutableList().apply { addAll(insertAt, newCollection) }
+		val newOrder = insertedShuffleOrder(stateBefore, insertAt, newCollection)
 
 		_uiState.update {
 			it.copy(
@@ -1682,8 +1923,13 @@ class MediaPlayer(
 				currentSong = if (it.currentIndex == -1) newCollection.firstOrNull() else it.currentSong
 			)
 		}
-		controller?.addMediaItems(insertAt, items)
-		if (newOrder.isNotEmpty()) pushShuffleOrder(newOrder)
+		applyQueueMutationToPlayer(
+			callerName = "playNext",
+			stateBefore = stateBefore,
+			updatedState = _uiState.value
+		) { player ->
+			player.addMediaItems(insertAt, items)
+		}
 		snackBarManager.notifyPlayNext()
 	}
 
@@ -1770,6 +2016,11 @@ class MediaPlayer(
 				isLoading = true
 			)
 		}
+		if (_uiState.value.isShuffleEnabled) {
+			pushShuffleOrder(listOf(0), listOf(dummyRadioSong))
+		} else {
+			clearShuffleOrder()
+		}
 		ensureProgressAndBufferLoop(immediate = true)
 	}
 
@@ -1806,7 +2057,7 @@ class MediaPlayer(
 		)
 		if (player != null) {
 			player.setMediaItems(items, startIndex, 0L)
-			pushShuffleOrder(order)
+			pushShuffleOrder(order, songs)
 			player.shuffleModeEnabled = true
 			player.prepare()
 			player.play()
@@ -1908,9 +2159,14 @@ class MediaPlayer(
 			pendingState = nextPendingState,
 			forceReplaceTimeline = true
 		) ?: return@launch
-		if (player.mediaItemCount <= 0) {
+		if (player.mediaItemCount <= 0 || !doesTimelineMatchQueue(player, state.queue)) {
 			nextPendingState?.let { targetState ->
-				Logger.w(TAG, "next(): player timeline empty, resyncing queue at index=${targetState.currentIndex}")
+				Logger.w(
+					TAG,
+					"next(): player timeline desynced " +
+						"(playerCount=${player.mediaItemCount}, queueSize=${state.queue.size}), " +
+						"resyncing queue at index=${targetState.currentIndex}"
+				)
 				syncPlayerWithState(targetState, forceReplace = true)
 			}
 			return@launch
@@ -1985,9 +2241,14 @@ class MediaPlayer(
 			pendingState = prevPendingState,
 			forceReplaceTimeline = true
 		) ?: return@launch
-		if (player.mediaItemCount <= 0) {
+		if (player.mediaItemCount <= 0 || !doesTimelineMatchQueue(player, state.queue)) {
 			prevPendingState?.let { targetState ->
-				Logger.w(TAG, "previous(): player timeline empty, resyncing queue at index=${targetState.currentIndex}")
+				Logger.w(
+					TAG,
+					"previous(): player timeline desynced " +
+						"(playerCount=${player.mediaItemCount}, queueSize=${state.queue.size}), " +
+						"resyncing queue at index=${targetState.currentIndex}"
+				)
 				syncPlayerWithState(targetState, forceReplace = true)
 			}
 			return@launch

@@ -38,9 +38,18 @@ sealed interface PreviousTrackAction {
 	data object RestartCurrentTrack : PreviousTrackAction
 }
 
+sealed interface UnexpectedEndedAction {
+	data object NoOp : UnexpectedEndedAction
+	data class AdvanceToIndex(
+		val normalIndex: Int,
+		val needsTimelineResync: Boolean
+	) : UnexpectedEndedAction
+}
+
 object PlaybackRecoveryPolicy {
 	const val MAX_RETRIES_PER_TRACK = 1
 	const val MAX_CONSECUTIVE_AUTO_SKIPS = 3
+	const val MAX_CONSECUTIVE_UNEXPECTED_ENDED = 2
 	const val RETRY_DELAY_MS = 600L
 	const val MAX_AUTO_RECONNECT_ATTEMPTS = 5
 	private const val UNKNOWN_MEDIA_KEY = "__unknown__"
@@ -166,6 +175,53 @@ object PlaybackRecoveryPolicy {
 		}
 
 		return PreviousTrackAction.RestartCurrentTrack
+	}
+
+	fun resolveUnexpectedEndedAction(
+		playWhenReady: Boolean,
+		hasPlayerError: Boolean,
+		repeatMode: Int,
+		currentNormalIndex: Int,
+		queueSize: Int,
+		mediaItemCount: Int,
+		timelineMatchesQueue: Boolean,
+		isShuffled: Boolean,
+		shuffleOrder: List<Int>,
+		consecutiveRecoveryCount: Int
+	): UnexpectedEndedAction {
+		if (
+			!playWhenReady ||
+			hasPlayerError ||
+			repeatMode == Player.REPEAT_MODE_ONE ||
+			queueSize <= 1 ||
+			consecutiveRecoveryCount >= MAX_CONSECUTIVE_UNEXPECTED_ENDED
+		) {
+			return UnexpectedEndedAction.NoOp
+		}
+		if (currentNormalIndex !in 0 until queueSize) {
+			return UnexpectedEndedAction.NoOp
+		}
+		val effectiveActiveIndex = if (isShuffled) {
+			if (shuffleOrder.size != queueSize) return UnexpectedEndedAction.NoOp
+			shuffleOrder.indexOf(currentNormalIndex)
+		} else {
+			currentNormalIndex
+		}
+		if (effectiveActiveIndex !in 0 until (queueSize - 1)) {
+			return UnexpectedEndedAction.NoOp
+		}
+		val nextNormalIndex = if (isShuffled) {
+			shuffleOrder.getOrNull(effectiveActiveIndex + 1)
+		} else {
+			effectiveActiveIndex + 1
+		}
+		if (nextNormalIndex == null || nextNormalIndex !in 0 until queueSize) {
+			return UnexpectedEndedAction.NoOp
+		}
+		return UnexpectedEndedAction.AdvanceToIndex(
+			normalIndex = nextNormalIndex,
+			needsTimelineResync = !timelineMatchesQueue || nextNormalIndex !in 0 until mediaItemCount
+		)
 	}
 
 	fun onPlaybackError(

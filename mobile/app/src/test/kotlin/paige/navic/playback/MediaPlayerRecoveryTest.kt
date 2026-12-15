@@ -489,4 +489,254 @@ class MediaPlayerRecoveryTest {
 		assertEquals(newFuture, gate.connectingFuture)
 		assertEquals(newFuture, gate.activeFuture)
 	}
+
+	@Test
+	fun resolveUnexpectedEndedActionRecoversSequentialAndShuffledQueuesBeforeLastTrack() {
+		// Sequential queue with matching timeline advances directly without resync
+		assertEquals(
+			UnexpectedEndedAction.AdvanceToIndex(
+				normalIndex = 2,
+				needsTimelineResync = false
+			),
+			PlaybackRecoveryPolicy.resolveUnexpectedEndedAction(
+				playWhenReady = true,
+				hasPlayerError = false,
+				repeatMode = Player.REPEAT_MODE_OFF,
+				currentNormalIndex = 1,
+				queueSize = 4,
+				mediaItemCount = 4,
+				timelineMatchesQueue = true,
+				isShuffled = false,
+				shuffleOrder = emptyList(),
+				consecutiveRecoveryCount = 0
+			)
+		)
+
+		// Shuffled queue [2, 0, 3, 1] at normalIndex=0 (activeIndex=1) -> advances to normalIndex=3
+		assertEquals(
+			UnexpectedEndedAction.AdvanceToIndex(
+				normalIndex = 3,
+				needsTimelineResync = false
+			),
+			PlaybackRecoveryPolicy.resolveUnexpectedEndedAction(
+				playWhenReady = true,
+				hasPlayerError = false,
+				repeatMode = Player.REPEAT_MODE_ALL,
+				currentNormalIndex = 0,
+				queueSize = 4,
+				mediaItemCount = 4,
+				timelineMatchesQueue = true,
+				isShuffled = true,
+				shuffleOrder = listOf(2, 0, 3, 1),
+				consecutiveRecoveryCount = 1
+			)
+		)
+
+		// Truncated or desynced timeline flags needsTimelineResync = true
+		assertEquals(
+			UnexpectedEndedAction.AdvanceToIndex(
+				normalIndex = 3,
+				needsTimelineResync = true
+			),
+			PlaybackRecoveryPolicy.resolveUnexpectedEndedAction(
+				playWhenReady = true,
+				hasPlayerError = false,
+				repeatMode = Player.REPEAT_MODE_OFF,
+				currentNormalIndex = 0,
+				queueSize = 4,
+				mediaItemCount = 2,
+				timelineMatchesQueue = false,
+				isShuffled = true,
+				shuffleOrder = listOf(2, 0, 3, 1),
+				consecutiveRecoveryCount = 0
+			)
+		)
+		assertEquals(
+			UnexpectedEndedAction.AdvanceToIndex(
+				normalIndex = 3,
+				needsTimelineResync = true
+			),
+			PlaybackRecoveryPolicy.resolveUnexpectedEndedAction(
+				playWhenReady = true,
+				hasPlayerError = false,
+				repeatMode = Player.REPEAT_MODE_OFF,
+				currentNormalIndex = 0,
+				queueSize = 4,
+				mediaItemCount = 3,
+				timelineMatchesQueue = true,
+				isShuffled = true,
+				shuffleOrder = listOf(2, 0, 3, 1),
+				consecutiveRecoveryCount = 0
+			)
+		)
+	}
+
+	@Test
+	fun resolveUnexpectedEndedActionReturnsNoOpAtTrueEndAndGuardedStates() {
+		// Truly at last track (sequential)
+		assertEquals(
+			UnexpectedEndedAction.NoOp,
+			PlaybackRecoveryPolicy.resolveUnexpectedEndedAction(
+				playWhenReady = true,
+				hasPlayerError = false,
+				repeatMode = Player.REPEAT_MODE_OFF,
+				currentNormalIndex = 3,
+				queueSize = 4,
+				mediaItemCount = 4,
+				timelineMatchesQueue = true,
+				isShuffled = false,
+				shuffleOrder = emptyList(),
+				consecutiveRecoveryCount = 0
+			)
+		)
+
+		// Truly at last track (shuffled: [2, 0, 3, 1], normalIndex=1 is activeIndex=3)
+		assertEquals(
+			UnexpectedEndedAction.NoOp,
+			PlaybackRecoveryPolicy.resolveUnexpectedEndedAction(
+				playWhenReady = true,
+				hasPlayerError = false,
+				repeatMode = Player.REPEAT_MODE_OFF,
+				currentNormalIndex = 1,
+				queueSize = 4,
+				mediaItemCount = 4,
+				timelineMatchesQueue = true,
+				isShuffled = true,
+				shuffleOrder = listOf(2, 0, 3, 1),
+				consecutiveRecoveryCount = 0
+			)
+		)
+
+		// Paused (playWhenReady = false)
+		assertEquals(
+			UnexpectedEndedAction.NoOp,
+			PlaybackRecoveryPolicy.resolveUnexpectedEndedAction(
+				playWhenReady = false,
+				hasPlayerError = false,
+				repeatMode = Player.REPEAT_MODE_OFF,
+				currentNormalIndex = 0,
+				queueSize = 4,
+				mediaItemCount = 4,
+				timelineMatchesQueue = true,
+				isShuffled = false,
+				shuffleOrder = emptyList(),
+				consecutiveRecoveryCount = 0
+			)
+		)
+
+		// Player error present
+		assertEquals(
+			UnexpectedEndedAction.NoOp,
+			PlaybackRecoveryPolicy.resolveUnexpectedEndedAction(
+				playWhenReady = true,
+				hasPlayerError = true,
+				repeatMode = Player.REPEAT_MODE_OFF,
+				currentNormalIndex = 0,
+				queueSize = 4,
+				mediaItemCount = 4,
+				timelineMatchesQueue = true,
+				isShuffled = false,
+				shuffleOrder = emptyList(),
+				consecutiveRecoveryCount = 0
+			)
+		)
+
+		// Single track repeat mode
+		assertEquals(
+			UnexpectedEndedAction.NoOp,
+			PlaybackRecoveryPolicy.resolveUnexpectedEndedAction(
+				playWhenReady = true,
+				hasPlayerError = false,
+				repeatMode = Player.REPEAT_MODE_ONE,
+				currentNormalIndex = 0,
+				queueSize = 4,
+				mediaItemCount = 4,
+				timelineMatchesQueue = true,
+				isShuffled = false,
+				shuffleOrder = emptyList(),
+				consecutiveRecoveryCount = 0
+			)
+		)
+
+		// Queue size <= 1
+		assertEquals(
+			UnexpectedEndedAction.NoOp,
+			PlaybackRecoveryPolicy.resolveUnexpectedEndedAction(
+				playWhenReady = true,
+				hasPlayerError = false,
+				repeatMode = Player.REPEAT_MODE_OFF,
+				currentNormalIndex = 0,
+				queueSize = 1,
+				mediaItemCount = 1,
+				timelineMatchesQueue = true,
+				isShuffled = false,
+				shuffleOrder = emptyList(),
+				consecutiveRecoveryCount = 0
+			)
+		)
+		assertEquals(
+			UnexpectedEndedAction.NoOp,
+			PlaybackRecoveryPolicy.resolveUnexpectedEndedAction(
+				playWhenReady = true,
+				hasPlayerError = false,
+				repeatMode = Player.REPEAT_MODE_OFF,
+				currentNormalIndex = 0,
+				queueSize = 0,
+				mediaItemCount = 0,
+				timelineMatchesQueue = true,
+				isShuffled = false,
+				shuffleOrder = emptyList(),
+				consecutiveRecoveryCount = 0
+			)
+		)
+
+		// Exceeds MAX_CONSECUTIVE_UNEXPECTED_ENDED
+		assertEquals(
+			UnexpectedEndedAction.NoOp,
+			PlaybackRecoveryPolicy.resolveUnexpectedEndedAction(
+				playWhenReady = true,
+				hasPlayerError = false,
+				repeatMode = Player.REPEAT_MODE_OFF,
+				currentNormalIndex = 0,
+				queueSize = 4,
+				mediaItemCount = 4,
+				timelineMatchesQueue = true,
+				isShuffled = false,
+				shuffleOrder = emptyList(),
+				consecutiveRecoveryCount = PlaybackRecoveryPolicy.MAX_CONSECUTIVE_UNEXPECTED_ENDED
+			)
+		)
+
+		// Invalid index or invalid shuffleOrder
+		assertEquals(
+			UnexpectedEndedAction.NoOp,
+			PlaybackRecoveryPolicy.resolveUnexpectedEndedAction(
+				playWhenReady = true,
+				hasPlayerError = false,
+				repeatMode = Player.REPEAT_MODE_OFF,
+				currentNormalIndex = -1,
+				queueSize = 4,
+				mediaItemCount = 4,
+				timelineMatchesQueue = true,
+				isShuffled = false,
+				shuffleOrder = emptyList(),
+				consecutiveRecoveryCount = 0
+			)
+		)
+		assertEquals(
+			UnexpectedEndedAction.NoOp,
+			PlaybackRecoveryPolicy.resolveUnexpectedEndedAction(
+				playWhenReady = true,
+				hasPlayerError = false,
+				repeatMode = Player.REPEAT_MODE_OFF,
+				currentNormalIndex = 0,
+				queueSize = 4,
+				mediaItemCount = 4,
+				timelineMatchesQueue = true,
+				isShuffled = true,
+				shuffleOrder = listOf(0, 1),
+				consecutiveRecoveryCount = 0
+			)
+		)
+	}
 }
