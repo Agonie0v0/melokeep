@@ -24,6 +24,7 @@ import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
 import androidx.media3.common.TrackSelectionParameters
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.AudioProcessorChain
@@ -65,6 +66,8 @@ import org.koin.core.component.inject
 import paige.navic.domain.manager.runtime.PreferenceManager
 import paige.navic.domain.manager.runtime.StorageManager
 import paige.navic.domain.manager.session.SessionManager
+import paige.navic.playback.ShuffleOrderSync
+import paige.navic.playback.ShuffleOrderSyncCoordinator
 import paige.navic.playback.exoplayer.impl.cache.NavicDataSource
 import paige.navic.playback.exoplayer.impl.listeners.ExoDiscordIntegration
 import paige.navic.playback.exoplayer.impl.playback.ExoAudioGainProcessor
@@ -81,6 +84,7 @@ class ExoStateHolder : KoinComponent {
 	private val imageLoader: ImageLoader by inject()
 	private val storageManager: StorageManager by inject()
 	private val mutex = Mutex()
+	private val shuffleOrderSync = ShuffleOrderSyncCoordinator()
 
 	@Volatile
 	private var isInitialized = false
@@ -155,15 +159,29 @@ class ExoStateHolder : KoinComponent {
 
 				COMMAND_SET_SHUFFLE_ORDER -> {
 					val order = args.getIntArray(KEY_SHUFFLE_ORDER)
-					if (order != null && order.size == player.mediaItemCount) {
-						player.setShuffleOrder(
-							ShuffleOrder.DefaultShuffleOrder(order, System.nanoTime())
-						)
+					val fingerprint = if (args.containsKey(KEY_QUEUE_FINGERPRINT)) {
+						args.getLong(KEY_QUEUE_FINGERPRINT)
+					} else {
+						null
+					}
+					if (order == null || order.isEmpty()) {
+						shuffleOrderSync.clear()
+					} else {
+						shuffleOrderSync.updateDesiredOrder(order, fingerprint)
+						applyDesiredShuffleOrderIfNeeded(player)
 					}
 				}
 			}
 
 			return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+		}
+
+		override fun onPlayerInteractionFinished(
+			session: MediaSession,
+			controllerInfo: MediaSession.ControllerInfo,
+			playerCommands: Player.Commands
+		) {
+			applyDesiredShuffleOrderIfNeeded(player)
 		}
 	}
 
@@ -313,8 +331,21 @@ class ExoStateHolder : KoinComponent {
 				applyPlaybackEnginePreferencesTo(player)
 
 				player.addListener(object : Player.Listener {
+					override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+						if (player.mediaItemCount == 0) {
+							shuffleOrderSync.clear()
+						} else {
+							applyDesiredShuffleOrderIfNeeded(player)
+						}
+					}
+
 					override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
 						mediaSession.setCustomLayout(makeButtons(player))
+						if (!shuffleModeEnabled) {
+							shuffleOrderSync.clear()
+						} else {
+							applyDesiredShuffleOrderIfNeeded(player)
+						}
 					}
 
 					override fun onRepeatModeChanged(repeatMode: Int) {
@@ -376,6 +407,7 @@ class ExoStateHolder : KoinComponent {
 	fun destroySession() {
 		if (!isInitialized) return
 
+		shuffleOrderSync.clear()
 		activePlayer = null
 		mediaSession.let {
 			it.player.stop()
@@ -437,8 +469,32 @@ class ExoStateHolder : KoinComponent {
 		val position = player.currentPosition.coerceAtLeast(0L)
 		val playWhenReady = player.playWhenReady
 		player.replaceMediaItem(mediaItemIndex, mediaItem)
+		applyDesiredShuffleOrderIfNeeded(player)
 		player.seekTo(mediaItemIndex, position)
 		player.playWhenReady = playWhenReady
+	}
+
+	private fun applyDesiredShuffleOrderIfNeeded(player: ExoPlayer) {
+		val count = player.mediaItemCount
+		if (count <= 0) {
+			return
+		}
+		val timeline = player.currentTimeline
+		if (timeline.isEmpty || timeline.windowCount != count) {
+			return
+		}
+		val timelineFingerprint = ShuffleOrderSync.computeQueueFingerprint(count) {
+			player.getMediaItemAt(it).mediaId
+		}
+		val currentOrder = ShuffleOrderSync.extractTimelineShuffleOrder(timeline)
+		val orderToApply = shuffleOrderSync.resolveOrderToApply(
+			mediaItemCount = count,
+			timelineFingerprint = timelineFingerprint,
+			currentTimelineOrder = currentOrder
+		) ?: return
+		player.setShuffleOrder(
+			ShuffleOrder.DefaultShuffleOrder(orderToApply, System.nanoTime())
+		)
 	}
 
 	fun refreshCustomLayout() {
@@ -469,6 +525,7 @@ class ExoStateHolder : KoinComponent {
 		const val COMMAND_REPEAT = "COMMAND_REPEAT"
 		const val COMMAND_SET_SHUFFLE_ORDER = "COMMAND_SET_SHUFFLE_ORDER"
 		const val KEY_SHUFFLE_ORDER = "KEY_SHUFFLE_ORDER"
+		const val KEY_QUEUE_FINGERPRINT = "KEY_QUEUE_FINGERPRINT"
 		private val GAPLESS_PRELOAD_DURATION = 5.seconds
 
 		internal fun buildPreloadConfiguration(gaplessPlayback: Boolean): ExoPlayer.PreloadConfiguration {
